@@ -72,9 +72,9 @@ struct TraceParams {
 // Stored as the limit of a footprint that reaches the sky (km).
 const CLOUD_UNLIMITED: f32 = 60000.0;
 // Primary steps: at least, at most, and per layer thickness.
-const CLOUD_MIN_STEPS: f32 = 24.0;
-const CLOUD_MAX_STEPS: f32 = 96.0;
-const CLOUD_STEPS_PER_THICKNESS: f32 = 40.0;
+override CLOUD_MIN_STEPS: f32 = 24.0;
+override CLOUD_MAX_STEPS: f32 = 96.0;
+override CLOUD_STEPS_PER_THICKNESS: f32 = 40.0;
 // The farthest span marched (km): grazing rays along the layer stop there.
 const CLOUD_MAX_SPAN_THICKNESSES: f32 = 40.0;
 // Steps towards the sun, the first (in layer thicknesses) and the growth of

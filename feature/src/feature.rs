@@ -7,11 +7,16 @@
 //! at [`Slot::Lighting`] (before the overlays, which are not seen through
 //! the air).
 
-use helio_feature_api::{Feature, FeatureRegistrar, NodeDescriptor, ParamDesc};
+use helio_feature_api::{BuildEnv, Feature, FeatureRegistrar, NodeDescriptor, ParamDesc};
 use helio_frame_api::lighting::sun_transmittance;
 use helio_frame_api::{FrameNode, Slot};
 
-use crate::{AtmosphereCompositePass, AtmospherePass, CloudTracePass};
+use crate::{AtmosphereCompositePass, AtmospherePass, CloudTracePass, SkySettings};
+
+/// The sky's settings in the graph being built.
+fn sky_settings(env: &BuildEnv<'_>) -> SkySettings {
+    env.setting::<SkySettings>().copied().unwrap_or_default()
+}
 
 /// Atmosphere and clouds ([`crate`]).
 pub struct SkyFeature;
@@ -37,7 +42,10 @@ impl Feature for SkyFeature {
                 |build| {
                     build
                         .graph
-                        .add_pass(Box::new(AtmospherePass::new(build.env.device)));
+                        .add_pass(Box::new(AtmospherePass::with_cloud_quality(
+                        build.env.device,
+                        sky_settings(build.env).cloud_quality,
+                    )));
                     sun_transmittance::publish(build.env, crate::clouds::SUN_TRANSMITTANCE);
                     Ok(())
                 },
@@ -56,7 +64,10 @@ impl Feature for SkyFeature {
                 |build| {
                     build
                         .graph
-                        .add_pass(Box::new(CloudTracePass::new(build.env.device)));
+                        .add_pass(Box::new(CloudTracePass::with_quality(
+                        build.env.device,
+                        sky_settings(build.env).cloud_quality,
+                    )));
                     Ok(())
                 },
             )

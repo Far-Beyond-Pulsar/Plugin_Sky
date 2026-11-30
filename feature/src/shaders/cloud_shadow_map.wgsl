@@ -29,7 +29,7 @@ const CLOUD_SHADOW_FAR_MIN: f32 = 4.0;
 // The longest path through the layer a texel marches (km): a low sun's
 // grazing lines are cut to it.
 const CLOUD_SHADOW_MAX_PATH_KM: f32 = 40.0;
-const CLOUD_SHADOW_STEPS: u32 = 40u;
+override CLOUD_SHADOW_STEPS: u32 = 40u;
 // Stored where a line meets no cloud: its clouds begin past any point.
 const CLOUD_SHADOW_NONE: f32 = 60000.0;
 // A far texel's clouds: their mean density (of the full extinction) where

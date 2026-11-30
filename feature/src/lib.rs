@@ -14,17 +14,19 @@
 
 pub mod atmosphere;
 pub mod clouds;
-pub mod night;
 mod feature;
-mod steps;
 #[cfg(feature = "host-rows")]
 pub mod host_rows;
+pub mod night;
 pub mod scene_rows;
 pub mod sky_texture;
+mod steps;
 pub use atmosphere::ATMOSPHERES;
 pub use atmosphere::{
     AtmosphereCompositePass, AtmospherePass, AtmosphereRow, CloudLayer, CloudRepresentation,
     PlanetWeather,
 };
 pub use clouds::CloudTracePass;
+mod settings;
 pub use feature::SkyFeature;
+pub use settings::{CloudQuality, SkySettings, SKY};

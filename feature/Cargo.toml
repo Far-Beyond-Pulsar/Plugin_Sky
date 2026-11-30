@@ -21,6 +21,7 @@ helio-frame-api = { workspace = true }
 # The sky texture decodes as a job on the host's task system.
 helio-tasks = { workspace = true }
 helio-feature-api = { workspace = true }
+helio-settings = { workspace = true }
 pulsar_reflection = { workspace = true }
 helio-core = { workspace = true }
 wgpu = { workspace = true }

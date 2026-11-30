@@ -39,16 +39,17 @@
 //! ([`ATMOSPHERE_CLOUDS`], [`ATMOSPHERE_CLOUD_DEPTH`]). The atmosphere
 //! composite puts them behind geometry, with the air in front of them.
 
+use crate::CloudQuality;
 use bytemuck::{Pod, Zeroable};
 use helio_core::graph::ResourceBuilder;
 use helio_core::{PassContext, PrepareContext, RenderPass, ResourceKey, Result as HelioResult};
 
-use crate::steps::Steps;
 use crate::atmosphere::{
-    plan_args_offset, SKY_PLAN_WEATHER,
-    ATMOSPHERE_AERIAL, ATMOSPHERE_MULTI_SCATTERING, ATMOSPHERE_TRANSMITTANCE, SKY_FRAME,
-    SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_SNIPPET, SKY_TABLE, SKY_TABLE_SNIPPET,
+    plan_args_offset, ATMOSPHERE_AERIAL, ATMOSPHERE_MULTI_SCATTERING, ATMOSPHERE_TRANSMITTANCE,
+    SKY_FRAME, SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_PLAN_WEATHER, SKY_SNIPPET, SKY_TABLE,
+    SKY_TABLE_SNIPPET,
 };
+use crate::steps::Steps;
 
 use helio_frame_api::lighting::sun_transmittance::{
     SunTransmittance, FORMAT as CLOUD_SHADOW_FORMAT, FRAME_BYTES as CLOUD_SHADOW_FRAME_BYTES,
@@ -176,6 +177,17 @@ fn compute_pipeline(
     layout: &wgpu::BindGroupLayout,
     entry_point: &str,
 ) -> helio_core::shader::DeferredCompute {
+    compute_pipeline_with(device, module, layout, entry_point, &[])
+}
+
+/// [`compute_pipeline`] with the module's overrides set to `constants`.
+fn compute_pipeline_with(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    layout: &wgpu::BindGroupLayout,
+    entry_point: &str,
+    constants: &[(&str, f64)],
+) -> helio_core::shader::DeferredCompute {
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(entry_point),
         bind_group_layouts: &[Some(layout)],
@@ -188,7 +200,10 @@ fn compute_pipeline(
             layout: Some(&pipeline_layout),
             module,
             entry_point: Some(entry_point),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants,
+                ..Default::default()
+            },
             cache: None,
         },
     )
@@ -273,6 +288,7 @@ impl CloudVolumes {
         frame: &wgpu::Buffer,
         layers: &wgpu::Buffer,
         plan: &wgpu::Buffer,
+        quality: CloudQuality,
     ) -> Self {
         let noise = helio_core::shader::module_with(
             device,
@@ -293,63 +309,65 @@ impl CloudVolumes {
         let downsample_spread =
             compute_pipeline(device, &noise, &downsample_layout, "downsample_spread");
         let mut build = Vec::new();
-        let mut volume = |label: &str,
-                          side: u32,
-                          mips: u32,
-                          kernel: &str,
-                          downsample: &helio_core::shader::DeferredCompute| {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: side,
-                    height: side,
-                    depth_or_array_layers: side,
-                },
-                mip_level_count: mips,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D3,
-                format: NOISE_FORMAT,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
-                view_formats: &[],
-            });
-            let level = |mip: u32| {
-                texture.create_view(&wgpu::TextureViewDescriptor {
-                    base_mip_level: mip,
-                    mip_level_count: Some(1),
-                    ..Default::default()
-                })
-            };
-            let top = level(0);
-            build.push(Dispatch {
-                scope: "Clouds: noise volumes",
-                pipeline: compute_pipeline(device, &noise, &generate_layout, kernel),
-                group: bind_group(
-                    device,
-                    label,
-                    &generate_layout,
-                    &[(0, wgpu::BindingResource::TextureView(&top))],
-                ),
-                groups: [side.div_ceil(4); 3],
-            });
-            for mip in 1..mips {
-                let (out, input) = (level(mip), level(mip - 1));
+        let mut volume =
+            |label: &str,
+             side: u32,
+             mips: u32,
+             kernel: &str,
+             downsample: &helio_core::shader::DeferredCompute| {
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: side,
+                        height: side,
+                        depth_or_array_layers: side,
+                    },
+                    mip_level_count: mips,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D3,
+                    format: NOISE_FORMAT,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::STORAGE_BINDING,
+                    view_formats: &[],
+                });
+                let level = |mip: u32| {
+                    texture.create_view(&wgpu::TextureViewDescriptor {
+                        base_mip_level: mip,
+                        mip_level_count: Some(1),
+                        ..Default::default()
+                    })
+                };
+                let top = level(0);
                 build.push(Dispatch {
                     scope: "Clouds: noise volumes",
-                    pipeline: downsample.clone(),
+                    pipeline: compute_pipeline(device, &noise, &generate_layout, kernel),
                     group: bind_group(
                         device,
                         label,
-                        &downsample_layout,
-                        &[
-                            (0, wgpu::BindingResource::TextureView(&out)),
-                            (1, wgpu::BindingResource::TextureView(&input)),
-                        ],
+                        &generate_layout,
+                        &[(0, wgpu::BindingResource::TextureView(&top))],
                     ),
-                    groups: [(side >> mip).max(1).div_ceil(4); 3],
+                    groups: [side.div_ceil(4); 3],
                 });
-            }
-            texture.create_view(&Default::default())
-        };
+                for mip in 1..mips {
+                    let (out, input) = (level(mip), level(mip - 1));
+                    build.push(Dispatch {
+                        scope: "Clouds: noise volumes",
+                        pipeline: downsample.clone(),
+                        group: bind_group(
+                            device,
+                            label,
+                            &downsample_layout,
+                            &[
+                                (0, wgpu::BindingResource::TextureView(&out)),
+                                (1, wgpu::BindingResource::TextureView(&input)),
+                            ],
+                        ),
+                        groups: [(side >> mip).max(1).div_ceil(4); 3],
+                    });
+                }
+                texture.create_view(&Default::default())
+            };
         let weather = volume(
             "Cloud weather",
             WEATHER_SIDE,
@@ -512,22 +530,24 @@ impl CloudVolumes {
         let shadow = [
             Dispatch {
                 scope: "Clouds: shadow resolve",
-                pipeline: compute_pipeline(
+                pipeline: compute_pipeline_with(
                     device,
                     &shadow_module,
                     &shadow_layout,
                     "cloud_shadow_resolve",
+                    &quality.shadow_constants(),
                 ),
                 group: shadow_group.clone(),
                 groups: [1, 1, 1],
             },
             Dispatch {
                 scope: "Clouds: shadow map",
-                pipeline: compute_pipeline(
+                pipeline: compute_pipeline_with(
                     device,
                     &shadow_module,
                     &shadow_layout,
                     "cloud_shadow_kernel",
+                    &quality.shadow_constants(),
                 ),
                 group: shadow_group,
                 groups: [
@@ -589,7 +609,11 @@ impl CloudVolumes {
             steps.step(dispatch.scope, |pass| {
                 pass.set_pipeline(&dispatch.pipeline);
                 pass.set_bind_group(0, Some(&dispatch.group), &[]);
-                pass.dispatch_workgroups(dispatch.groups[0], dispatch.groups[1], dispatch.groups[2]);
+                pass.dispatch_workgroups(
+                    dispatch.groups[0],
+                    dispatch.groups[1],
+                    dispatch.groups[2],
+                );
             });
         };
         if !self.built {
@@ -723,6 +747,11 @@ pub struct CloudTracePass {
 
 impl CloudTracePass {
     pub fn new(device: &wgpu::Device) -> Self {
+        Self::with_quality(device, CloudQuality::default())
+    }
+
+    /// The pass marching the clouds as finely as `quality`.
+    pub fn with_quality(device: &wgpu::Device, quality: CloudQuality) -> Self {
         let module = helio_core::shader::module_with(
             device,
             "Cloud trace",
@@ -797,7 +826,14 @@ impl CloudTracePass {
                 storage_texture(24, CLOUD_FORMAT, d2),
             ],
         });
-        let visibility = compute_pipeline(device, &module, &visibility_layout, "sun_visibility");
+        let steps = quality.trace_constants();
+        let visibility = compute_pipeline_with(
+            device,
+            &module,
+            &visibility_layout,
+            "sun_visibility",
+            &steps,
+        );
         let no_terrain = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("No terrain sun visibility"),
@@ -814,8 +850,9 @@ impl CloudTracePass {
                 view_formats: &[],
             })
             .create_view(&Default::default());
-        let trace = compute_pipeline(device, &module, &trace_layout, "trace");
-        let reconstruct = compute_pipeline(device, &module, &reconstruct_layout, "reconstruct");
+        let trace = compute_pipeline_with(device, &module, &trace_layout, "trace", &steps);
+        let reconstruct =
+            compute_pipeline_with(device, &module, &reconstruct_layout, "reconstruct", &steps);
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Cloud trace params"),
             size: std::mem::size_of::<TraceParams>() as u64,

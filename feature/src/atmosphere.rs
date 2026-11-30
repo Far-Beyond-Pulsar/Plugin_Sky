@@ -730,6 +730,11 @@ pub struct AtmospherePass {
 
 impl AtmospherePass {
     pub fn new(device: &wgpu::Device) -> Self {
+        Self::with_cloud_quality(device, crate::CloudQuality::default())
+    }
+
+    /// The pass marching the clouds' shadow map as finely as `quality`.
+    pub fn with_cloud_quality(device: &wgpu::Device, quality: crate::CloudQuality) -> Self {
         let module = helio_core::shader::module_with(
             device,
             "Atmosphere LUTs",
@@ -989,7 +994,7 @@ impl AtmospherePass {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let clouds = CloudVolumes::new(device, &frame, &layers, &plan);
+        let clouds = CloudVolumes::new(device, &frame, &layers, &plan, quality);
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Atmosphere resolve"),
             size: std::mem::size_of::<ResolveUniform>() as u64,

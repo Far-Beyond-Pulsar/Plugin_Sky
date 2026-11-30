@@ -1,0 +1,145 @@
+//! The sky's host settings, described once (as `helio_settings` describes
+//! the renderer's). What a sky looks like is its component's.
+
+use helio_settings::{choice, pick, Choice, Group, Resolved};
+
+const QUALITIES: &[Choice] = &[
+    choice("low", "Low"),
+    choice("medium", "Medium"),
+    choice("high", "High"),
+    choice("ultra", "Ultra"),
+];
+
+/// The sky's quality. A host lists it with its other settings groups.
+pub static SKY: Group = Group {
+    key: "sky",
+    title: "Sky",
+    description: "How finely the clouds are marched",
+    settings: &[pick(
+        "cloud_quality",
+        "Cloud Quality",
+        "Clouds",
+        QUALITIES,
+        "high",
+        "Steps along each view ray through the clouds and along the sun through their shadow \
+         map: Low about half of High, Ultra about half again. More resolve thinner shapes and \
+         cost more",
+    )],
+};
+
+/// How finely the clouds are marched: the overrides of `cloud_trace.wgsl`
+/// and `cloud_shadow_map.wgsl`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CloudQuality {
+    Low,
+    Medium,
+    #[default]
+    High,
+    Ultra,
+}
+
+impl CloudQuality {
+    pub const ALL: [Self; 4] = [Self::Low, Self::Medium, Self::High, Self::Ultra];
+
+    /// A view ray's steps: at least, at most, and per layer thickness.
+    pub(crate) fn trace_constants(self) -> [(&'static str, f64); 3] {
+        let (least, most, per_thickness) = match self {
+            Self::Low => (16.0, 48.0, 24.0),
+            Self::Medium => (20.0, 64.0, 32.0),
+            Self::High => (24.0, 96.0, 40.0),
+            Self::Ultra => (32.0, 144.0, 56.0),
+        };
+        [
+            ("CLOUD_MIN_STEPS", least),
+            ("CLOUD_MAX_STEPS", most),
+            ("CLOUD_STEPS_PER_THICKNESS", per_thickness),
+        ]
+    }
+
+    /// A shadow map texel's steps towards the sun.
+    pub(crate) fn shadow_constants(self) -> [(&'static str, f64); 1] {
+        let steps = match self {
+            Self::Low => 20.0,
+            Self::Medium => 28.0,
+            Self::High => 40.0,
+            Self::Ultra => 56.0,
+        };
+        [("CLOUD_SHADOW_STEPS", steps)]
+    }
+}
+
+/// The sky's settings in a graph build ([`SKY`] describes them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SkySettings {
+    pub cloud_quality: CloudQuality,
+}
+
+impl SkySettings {
+    /// The settings `settings` (of [`SKY`]) hold.
+    pub fn from_settings(settings: &Resolved) -> Self {
+        debug_assert!(std::ptr::eq(settings.group(), &SKY));
+        Self {
+            cloud_quality: match settings.text("cloud_quality") {
+                "low" => CloudQuality::Low,
+                "medium" => CloudQuality::Medium,
+                "ultra" => CloudQuality::Ultra,
+                _ => CloudQuality::High,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helio_settings::Value;
+
+    #[test]
+    fn host_defaults_are_the_default_settings() {
+        assert_eq!(
+            SkySettings::from_settings(&SKY.defaults()),
+            SkySettings::default()
+        );
+    }
+
+    #[test]
+    fn every_choice_is_its_own_quality_and_steps_rise_with_it() {
+        let qualities: Vec<CloudQuality> = QUALITIES
+            .iter()
+            .map(|option| {
+                let settings = SKY.resolve(|_| Some(Value::Text(option.value.into())));
+                SkySettings::from_settings(&settings).cloud_quality
+            })
+            .collect();
+        assert_eq!(qualities, CloudQuality::ALL);
+        for pair in CloudQuality::ALL.windows(2) {
+            for (lower, higher) in pair[0]
+                .trace_constants()
+                .iter()
+                .zip(pair[1].trace_constants())
+            {
+                assert!(lower.1 < higher.1, "{pair:?} {}", lower.0);
+            }
+            assert!(pair[0].shadow_constants()[0].1 < pair[1].shadow_constants()[0].1);
+        }
+    }
+
+    /// The default quality's steps are the shaders' own defaults.
+    #[test]
+    fn the_default_quality_is_the_shaders_default() {
+        let trace = include_str!("shaders/cloud_trace.wgsl");
+        let shadow = include_str!("shaders/cloud_shadow_map.wgsl");
+        let high = CloudQuality::default();
+        for (name, value) in high.trace_constants() {
+            assert!(
+                trace.contains(&format!("override {name}: f32 = {value:.1};")),
+                "{name}"
+            );
+        }
+        let (name, value) = high.shadow_constants()[0];
+        assert!(
+            shadow.contains(&format!("override {name}: u32 = {value}u;")),
+            "{name}"
+        );
+    }
+}
