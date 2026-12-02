@@ -1,3 +1,4 @@
+//!use frame_hash
 // The clouds' noise volumes (`clouds_common.wgsl`), built once: each tiles
 // (every lattice wraps at the volume's edge), so the layer repeats it
 // seamlessly; the planet's weather (`cloud_planet_weather.wgsl`) and the
@@ -18,22 +19,10 @@
 @group(0) @binding(0) var noise_out: texture_storage_3d<rgba8unorm, write>;
 @group(0) @binding(1) var noise_in: texture_3d<f32>;
 
-fn pcg3d(v0: vec3<u32>) -> vec3<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * v.z;
-    v.y += v.z * v.x;
-    v.z += v.x * v.y;
-    v ^= v >> vec3<u32>(16u);
-    v.x += v.y * v.z;
-    v.y += v.z * v.x;
-    v.z += v.x * v.y;
-    return v;
-}
-
 // Uniform in [0, 1)^3 for lattice cell `cell` wrapped to `period`.
 fn lattice_random(cell: vec3<i32>, period: i32, seed: u32) -> vec3<f32> {
     let wrapped = vec3<u32>(((cell % period) + period) % period);
-    return vec3<f32>(pcg3d(wrapped + vec3<u32>(seed, seed * 7u, seed * 13u)) >> vec3<u32>(8u)) / 16777216.0;
+    return vec3<f32>(frame_hash3(wrapped + vec3<u32>(seed, seed * 7u, seed * 13u)) >> vec3<u32>(8u)) / 16777216.0;
 }
 
 // Gradient noise over `period` cells across the volume (p in cells), about
