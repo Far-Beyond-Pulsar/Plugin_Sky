@@ -223,14 +223,25 @@ fn storage(gpu: &Gpu, label: &str, bytes: &[u8]) -> wgpu::Buffer {
 }
 
 /// A sun `elevation` degrees above the horizon (azimuth `azimuth` degrees
-/// from +x towards +z), of radiance `energy`.
+/// from +x towards +z), of radiance `energy` at `light_row`.
 fn sun(elevation: f32, azimuth: f32, energy: [f32; 3]) -> DirectionalLight {
+    sun_with_row(elevation, azimuth, energy, None)
+}
+
+fn sun_with_row(
+    elevation: f32,
+    azimuth: f32,
+    energy: [f32; 3],
+    row: Option<u32>,
+) -> DirectionalLight {
     let (e, a) = (elevation.to_radians(), azimuth.to_radians());
-    DirectionalLight {
+    let mut light = DirectionalLight {
         toward: [e.cos() * a.cos(), e.sin(), e.cos() * a.sin(), 1.0],
         radiance: [energy[0], energy[1], energy[2], 0.0],
         disk: [0.0; 4],
-    }
+    };
+    light.set_light_row(row);
+    light
 }
 
 /// For every direction: the sky the pass draws, the sky a miss takes; and
@@ -587,4 +598,105 @@ fn a_miss_takes_the_sky_the_pass_draws() {
         failures.is_empty(),
         "the miss's sky is not the drawn sky: {failures:?}"
     );
+}
+
+#[test]
+fn atmosphere_selects_sun_by_light_id_and_falls_back_to_brightest() {
+    let Some(gpu) = gpu() else { return };
+    let dim = sun_with_row(20.0, 40.0, [2.0, 2.0, 2.0], Some(2));
+    let bright = sun_with_row(60.0, 170.0, [20.0, 20.0, 20.0], Some(5));
+    let run_case = |row: AtmosphereRow| -> ([f32; 4], [u32; 4]) {
+        let mut lights = DirectionalLights::zeroed();
+        lights.lights[0] = dim;
+        lights.lights[1] = bright;
+        lights.count = [2, 0, 0, 0];
+        let atmospheres = storage(gpu, "atmospheres", bytemuck::bytes_of(&row));
+        let directional = storage(gpu, "directional", bytemuck::bytes_of(&lights));
+        let mut camera = GpuCameraUniforms::zeroed();
+        camera.view = glam::Mat4::IDENTITY.to_cols_array();
+        camera.proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.0, 0.1)
+            .to_cols_array();
+        camera.view_proj = camera.proj;
+        camera.inv_view_proj = glam::Mat4::from_cols_array(&camera.proj)
+            .inverse()
+            .to_cols_array();
+        camera.position_near = [0.0, 2.0, 0.0, 0.1];
+        let cameras = storage(gpu, "cameras", bytemuck::cast_slice(&[camera, camera]));
+        let handle = |buffer: &wgpu::Buffer, row_bytes| BufferHandle {
+            buffer: buffer.clone(),
+            epoch: 0,
+            row_bytes,
+            content_generation: 1,
+        };
+        let scene_buffers = SceneBufferProjection::from_handles([
+            (
+                BufferKey::of("atmospheres"),
+                handle(&atmospheres, std::mem::size_of::<AtmosphereRow>() as u64),
+            ),
+            (
+                BufferKey::of(DIRECTIONAL_LIGHTS),
+                handle(
+                    &directional,
+                    std::mem::size_of::<DirectionalLights>() as u64,
+                ),
+            ),
+        ]);
+        let mut graph = RenderGraph::new(&gpu.device, &gpu.queue);
+        graph.add_pass(Box::new(AtmospherePass::new(&gpu.device)));
+        graph.lock(16, 16);
+        let tex = |format| {
+            gpu.device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d {
+                        width: 16,
+                        height: 16,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let (target, depth) = (
+            tex(wgpu::TextureFormat::Rgba8Unorm),
+            tex(wgpu::TextureFormat::Depth32Float),
+        );
+        let input = Input {
+            gpu,
+            camera: cameras,
+            camera_data: camera,
+            buffers: scene_buffers,
+            frame: 0,
+        };
+        let mut resources = helio_core::ResourceRegistry::empty();
+        graph
+            .execute_with_registry(&input, &target, &depth, &mut resources)
+            .expect("atmosphere pass renders");
+        let sky_buf = resources
+            .buffer(helio_core::ResourceKey::<&wgpu::Buffer>::new(SKY_FRAME))
+            .expect("sky_frame published")
+            .clone();
+        let words = read(gpu, &sky_buf);
+        let sun_vec = words[1];
+        let count_vec: [u32; 4] = bytemuck::cast(words[words.len() - 1]);
+        (sun_vec, count_vec)
+    };
+
+    // Unspecified (`sun_light = 0`): picks brightest (`bright` at row 5 -> id 6).
+    let (sun_default, count_default) = run_case(AtmosphereRow::earth());
+    assert_eq!(count_default[0], 2);
+    assert_eq!(count_default[1], 6);
+    assert!((sun_default[1] - bright.toward[1]).abs() < 1e-4);
+
+    // Explicit `sun_light` naming row 2 (`id = 3`): picks `dim` instead of `lights[0]` / brightest.
+    let (sun_named, count_named) = run_case(AtmosphereRow::earth().with_sun_light(Some(2)));
+    assert_eq!(count_named[0], 2);
+    assert_eq!(count_named[1], 3);
+    assert!((sun_named[1] - dim.toward[1]).abs() < 1e-4);
 }
