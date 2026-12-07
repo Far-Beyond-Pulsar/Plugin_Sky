@@ -287,7 +287,7 @@ fn planet_weather(@builtin(global_invocation_id) id: vec3<u32>) {
     let stride = select(bake.stride, 1u, whole);
     let row = id.y * stride + select(bake.phase, 0u, whole);
     if id.x >= size || row >= size || id.z >= 6u { return; }
-    if !sky_has_clouds(frame, layers) { return; }
+    if !sky_has_clouds(frame.planet, layers) { return; }
     let p = frame.params;
     let l = layers.params;
     // While the weather holds still, rows are written only when the map is

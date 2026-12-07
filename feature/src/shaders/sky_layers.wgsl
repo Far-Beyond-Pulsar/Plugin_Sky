@@ -140,9 +140,10 @@ struct SkyPlan {
     args: array<vec4<u32>, 5>,
 }
 
-// Whether the frame draws clouds.
-fn sky_has_clouds(frame: SkyFrame, layers: SkyLayersFrame) -> bool {
-    return frame.planet.w > 0.5 && layers.params.clouds_enabled != 0u
+// Whether the frame draws clouds; `planet` is `SkyFrame.planet` (a function
+// taking the whole frame by value fails to link on Adreno drivers).
+fn sky_has_clouds(planet: vec4<f32>, layers: SkyLayersFrame) -> bool {
+    return planet.w > 0.5 && layers.params.clouds_enabled != 0u
         && (layers.params.cloud_coverage > 0.0 || layers.params.cloud_cirrus > 0.0)
         && layers.params.cloud_extinction > 0.0 && layers.params.cloud_top > layers.params.cloud_bottom;
 }

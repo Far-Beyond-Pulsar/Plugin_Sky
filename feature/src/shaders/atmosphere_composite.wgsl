@@ -98,7 +98,7 @@ fn march_from_space(eye: vec3<f32>, d: vec3<f32>, limit: f32) -> Scattering {
 // a texel's clouds count only where their front is nearer than the
 // geometry.
 fn clouds_in_front(uv: vec2<f32>, distance: f32) -> vec4<f32> {
-    if !sky_has_clouds(frame, layers) { return vec4<f32>(0.0); }
+    if !sky_has_clouds(frame.planet, layers) { return vec4<f32>(0.0); }
     let size = vec2<i32>(textureDimensions(cloud_color));
     let at = uv * vec2<f32>(size) - 0.5;
     let base = vec2<i32>(floor(at));
@@ -437,12 +437,11 @@ fn fs_composite(in: VertexOut) -> @location(0) vec4<f32> {
         return vec4<f32>(air.radiance * clear + clouds.rgb, dot(air.transmittance, vec3<f32>(1.0 / 3.0)) * clear);
     }
     let range = frame.sun_illuminance.w;
-    // Slices hold values at their centres; the first fades in from the eye.
+    // Slices hold values at their centres; the first fades in from the eye
+    // (`aerial_near_fade`).
     let slice = aerial_slice(distance, range) * AERIAL_SLICES - 0.5;
     var aerial = textureSampleLevel(aerial_lut, lut_sampler,
         vec3<f32>(in.uv, (max(slice, 0.0) + 0.5) / AERIAL_SLICES), 0.0);
-    if slice < 0.0 {
-        aerial = mix(vec4<f32>(0.0, 0.0, 0.0, 1.0), aerial, clamp(slice + 1.0, 0.0, 1.0));
-    }
+    aerial = mix(vec4<f32>(0.0, 0.0, 0.0, 1.0), aerial, aerial_near_fade(slice));
     return vec4<f32>(aerial.rgb * clear + clouds.rgb, aerial.a * clear);
 }

@@ -219,7 +219,7 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32) -> CloudTr
     var out: CloudTrace;
     out.color = vec4<f32>(0.0);
     out.front = limit;
-    let c = cloud_layer_params(sky_frame, layers);
+    let c = cloud_layer_params(sky_frame.params, layers);
     let eye = sky_frame.eye.xyz;
     // Radians between traced rays (a quarter-resolution pixel), for the
     // noise's mips: finer noise would alias between them.
@@ -338,7 +338,7 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32) -> CloudTr
     } else {
         let slice = aerial_slice(out.front, sky_frame.sun_illuminance.w) * AERIAL_SLICES - 0.5;
         var aerial = textureSampleLevel(aerial_lut, lut_sampler, vec3<f32>(uv, (max(slice, 0.0) + 0.5) / AERIAL_SLICES), 0.0);
-        if slice < 0.0 { aerial = mix(vec4<f32>(0.0, 0.0, 0.0, 1.0), aerial, clamp(slice + 1.0, 0.0, 1.0)); }
+        aerial = mix(vec4<f32>(0.0, 0.0, 0.0, 1.0), aerial, aerial_near_fade(slice));
         air_radiance = aerial.rgb;
         air_transmittance = aerial.a;
     }
@@ -355,7 +355,7 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
     var result: CloudTrace;
     result.color = vec4<f32>(0.0);
     result.front = limit;
-    if sky_has_clouds(sky_frame, layers) {
+    if sky_has_clouds(sky_frame.planet, layers) {
         // A different start along the ray each time the pixel is traced.
         let jitter = fract(interleaved_gradient(vec2<f32>(p)) + f32(params.frame >> 2u) * 0.618034);
         let uv = (vec2<f32>(p) + 0.5) / vec2<f32>(params.half);
