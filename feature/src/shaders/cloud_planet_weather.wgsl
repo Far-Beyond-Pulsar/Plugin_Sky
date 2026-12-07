@@ -1,5 +1,6 @@
 //!use frame_sky
 //!use sky_layers
+//!use frame_hash
 // The planet's weather (`clouds` module docs): a cube map over the
 // directions from the planet's centre, the large scales of the clouds'
 // cover, which `clouds_common.wgsl` refines with the mesoscale cells, the
@@ -57,16 +58,7 @@ const SYSTEM_SPACING: f32 = 1.6;
 const OCTAVE_TURN: mat3x3<f32> = mat3x3<f32>(0.0, 0.8, 0.6, -0.8, 0.36, -0.48, -0.6, -0.48, 0.64);
 
 fn hash4(cell: vec3<i32>, seed: u32) -> vec4<f32> {
-    var v = vec4<u32>(bitcast<vec3<u32>>(cell), seed) * 1664525u + 1013904223u;
-    v.x += v.y * v.w;
-    v.y += v.z * v.x;
-    v.z += v.x * v.y;
-    v.w += v.y * v.z;
-    v ^= v >> vec4<u32>(16u);
-    v.x += v.y * v.w;
-    v.y += v.z * v.x;
-    v.z += v.x * v.y;
-    v.w += v.y * v.z;
+    let v = frame_hash4(vec4<u32>(bitcast<vec3<u32>>(cell), seed));
     return vec4<f32>(v >> vec4<u32>(8u)) / 16777216.0;
 }
 

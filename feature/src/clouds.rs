@@ -294,7 +294,7 @@ impl CloudVolumes {
             device,
             "Cloud noise",
             helio_core::include_wgsl!("shaders/cloud_noise.wgsl"),
-            &[],
+            &[helio_frame_api::sampling::HASH_SNIPPET],
         );
         let d3 = wgpu::TextureViewDimension::D3;
         let generate_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -416,7 +416,11 @@ impl CloudVolumes {
             device,
             "Cloud planet weather",
             helio_core::include_wgsl!("shaders/cloud_planet_weather.wgsl"),
-            &[SKY_SNIPPET, SKY_LAYERS_SNIPPET],
+            &[
+                SKY_SNIPPET,
+                SKY_LAYERS_SNIPPET,
+                helio_frame_api::sampling::HASH_SNIPPET,
+            ],
         );
         let bake_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Cloud planet weather"),
