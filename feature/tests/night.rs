@@ -97,3 +97,13 @@ fn the_clouds_read_the_night_where_the_wgsl_has_it() {
     assert_eq!(TRACE.matches("c.night_fill").count(), 2);
     assert_eq!(TRACE.matches("sky_is_celestial(").count(), 2);
 }
+
+#[test]
+fn earth_mie_absorption_is_extinction_minus_scattering() {
+    // Hillaire 2020: Mie extinction 4.4e-3 per km, scattering 3.996e-3.
+    let earth = AtmosphereRow::earth();
+    for c in 0..3 {
+        let absorption = 4.4e-3 - earth.mie_scattering[c];
+        assert!((earth.mie_absorption[c] - absorption).abs() < 1e-6);
+    }
+}

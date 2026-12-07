@@ -257,7 +257,7 @@ impl AtmosphereRow {
             rayleigh_scale_height: 8.0,
             mie_scattering: [3.996e-3; 3],
             mie_scale_height: 1.2,
-            mie_absorption: [4.4e-3; 3],
+            mie_absorption: [0.404e-3; 3], // extinction 4.4e-3 minus scattering 3.996e-3
             mie_g: 0.8,
             ozone_absorption: [0.65e-3, 1.881e-3, 0.085e-3],
             ozone_center: 25.0,
