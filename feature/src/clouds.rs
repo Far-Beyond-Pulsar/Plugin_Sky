@@ -45,7 +45,7 @@ use helio_core::graph::ResourceBuilder;
 use helio_core::{PassContext, PrepareContext, RenderPass, ResourceKey, Result as HelioResult};
 
 use crate::atmosphere::{
-    plan_args_offset, ATMOSPHERE_AERIAL, ATMOSPHERE_MULTI_SCATTERING, ATMOSPHERE_TRANSMITTANCE,
+    plan_args_offset, SKY_AERIAL, ATMOSPHERE_MULTI_SCATTERING, ATMOSPHERE_TRANSMITTANCE,
     SKY_FRAME, SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_PLAN_WEATHER, SKY_SNIPPET, SKY_TABLE,
     SKY_TABLE_SNIPPET,
 };
@@ -602,6 +602,10 @@ impl CloudVolumes {
         &self.shadow_frame
     }
 
+    /// The shadow map itself (`sun_transmittance::FORMAT`).
+    pub(crate) fn shadow_map(&self) -> &wgpu::TextureView {
+        &self.shadow_map
+    }
     /// Builds the noise (the first time) and this frame's shadow map, after
     /// the atmosphere's frame is resolved.
     pub(crate) fn record(&mut self, steps: &mut Steps<'_, '_>) {
@@ -918,7 +922,7 @@ impl RenderPass for CloudTracePass {
             SKY_TABLE,
             ATMOSPHERE_TRANSMITTANCE,
             ATMOSPHERE_MULTI_SCATTERING,
-            ATMOSPHERE_AERIAL,
+            SKY_AERIAL,
             ATMOSPHERE_CLOUD_PLANET_WEATHER,
             ATMOSPHERE_CLOUD_WEATHER,
             ATMOSPHERE_CLOUD_SHAPE,
@@ -972,7 +976,7 @@ impl RenderPass for CloudTracePass {
             registry.get::<&wgpu::Buffer>(ResourceKey::new(SKY_TABLE)),
             registry.texture_view(ResourceKey::new(ATMOSPHERE_TRANSMITTANCE)),
             registry.texture_view(ResourceKey::new(ATMOSPHERE_MULTI_SCATTERING)),
-            registry.texture_view(ResourceKey::new(ATMOSPHERE_AERIAL)),
+            registry.texture_view(ResourceKey::new(SKY_AERIAL)),
             registry.texture_binding(ATMOSPHERE_CLOUD_PLANET_WEATHER),
             registry.texture_binding(ATMOSPHERE_CLOUD_WEATHER),
             registry.texture_binding(ATMOSPHERE_CLOUD_SHAPE),

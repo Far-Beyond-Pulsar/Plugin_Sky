@@ -40,7 +40,10 @@ fn the_composite_pipeline_builds_on_a_device() {
         eprintln!("no GPU adapter; skipping");
         return;
     };
-    let _pass = AtmosphereCompositePass::new(&device, wgpu::TextureFormat::Rgba16Float);
+    // The single grey draw and the colour path's two draws.
+    for colour in [false, true] {
+        let _pass = AtmosphereCompositePass::new(&device, wgpu::TextureFormat::Rgba16Float, colour);
+    }
 }
 
 #[test]

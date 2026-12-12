@@ -36,6 +36,9 @@
 @group(0) @binding(12) var sky_sampler: sampler;
 // The sky's own layers (`helio_pass_sky::SKY_LAYERS`).
 @group(0) @binding(13) var<storage, read> layers: SkyLayersFrame;
+// The air's transmittance per channel (`SKY_AERIAL_TRANSMITTANCE`), for the
+// colour path (`fs_attenuate`).
+@group(0) @binding(14) var aerial_transmittance_lut: texture_3d<f32>;
 
 
 // A cloud footprint reaching the sky (`cloud_trace.wgsl`), km.
@@ -384,8 +387,13 @@ fn emitter_disk_radiance(d: vec3<f32>) -> vec3<f32> {
     return radiance;
 }
 
+// The single-draw composite (dst * alpha + src; grey transmittance).
 @fragment
 fn fs_composite(in: VertexOut) -> @location(0) vec4<f32> {
+    return composite(in);
+}
+
+fn composite(in: VertexOut) -> vec4<f32> {
     if frame.planet.w < 0.5 { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     let camera = cameras[0];
     let pixel = vec2<i32>(in.position.xy);
@@ -436,12 +444,37 @@ fn fs_composite(in: VertexOut) -> @location(0) vec4<f32> {
         let air = march_from_space(eye, d, distance);
         return vec4<f32>(air.radiance * clear + clouds.rgb, dot(air.transmittance, vec3<f32>(1.0 / 3.0)) * clear);
     }
-    let range = frame.sun_illuminance.w;
     // Slices hold values at their centres; the first fades in from the eye
     // (`aerial_near_fade`).
-    let slice = aerial_slice(distance, range) * AERIAL_SLICES - 0.5;
-    var aerial = textureSampleLevel(aerial_lut, lut_sampler,
-        vec3<f32>(in.uv, (max(slice, 0.0) + 0.5) / AERIAL_SLICES), 0.0);
-    aerial = mix(vec4<f32>(0.0, 0.0, 0.0, 1.0), aerial, aerial_near_fade(slice));
+    let aerial = aerial_perspective_at(aerial_lut, lut_sampler, in.uv, distance, frame.sun_illuminance.w);
     return vec4<f32>(aerial.rgb * clear + clouds.rgb, aerial.a * clear);
+}
+
+// The colour path (`sky.aerial_colour_transmittance`): the scene behind the
+// air is scaled per channel, which one blend of `dst * alpha + src` cannot
+// do. Two draws with plain blending instead (no device feature): this one
+// multiplies the scene by the air's transmittance per channel (blend
+// `dst * src`; 0 on sky pixels, which the next draw fills), then
+// `fs_composite_add` adds what `fs_composite` adds (blend `dst + src`).
+@fragment
+fn fs_attenuate(in: VertexOut) -> @location(0) vec4<f32> {
+    if frame.planet.w < 0.5 { return vec4<f32>(1.0); }
+    let camera = cameras[0];
+    let depth = textureLoad(depth_texture, vec2<i32>(in.position.xy), 0);
+    if helio_is_sky(depth) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+    let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
+    let ray = sky_view_ray(camera.view, camera.proj, ndc);
+    let distance = length(ray) * helio_view_depth(camera.proj, depth) * 0.001;
+    let clear = 1.0 - clouds_in_front(in.uv, distance).a;
+    let eye = frame.eye.xyz;
+    if length(eye) > frame.params.top_radius {
+        return vec4<f32>(march_from_space(eye, normalize(ray), distance).transmittance * clear, 1.0);
+    }
+    let through = aerial_transmittance_at(aerial_transmittance_lut, lut_sampler, in.uv, distance, frame.sun_illuminance.w);
+    return vec4<f32>(through * clear, 1.0);
+}
+
+@fragment
+fn fs_composite_add(in: VertexOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(composite(in).rgb, 0.0);
 }

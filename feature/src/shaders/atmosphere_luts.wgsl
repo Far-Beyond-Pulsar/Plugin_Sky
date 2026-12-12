@@ -2,6 +2,7 @@
 //!use frame_sky
 //!use sky_layers
 //!use light_list
+//!use sun_transmittance
 // Atmosphere LUT kernels (see frame_sky.wgsl). Every kernel reads
 // the frame `resolve` wrote; all leave their outputs untouched while no
 // atmosphere is active.
@@ -49,6 +50,11 @@ struct Resolve {
 @group(1) @binding(9) var sky_radiance_lut: texture_3d<f32>;
 // `resolve`'s group 1: the frame's plan.
 @group(1) @binding(10) var<storage, read_write> plan: SkyPlan;
+// The aerial volume's transmittance per channel (`SKY_AERIAL_TRANSMITTANCE`).
+@group(1) @binding(11) var aerial_transmittance_out: texture_storage_3d<rgba16float, write>;
+// The clouds' shadow along the sun (`sun_transmittance_at`; last frame's map).
+@group(1) @binding(12) var<storage, read> sun_transmittance_frame: SunTransmittanceFrame;
+@group(1) @binding(13) var sun_transmittance_map: texture_2d<f32>;
 
 const NO_ROW: u32 = 0xffffffffu;
 const RESOLVE_THREADS: u32 = 256u;
@@ -329,7 +335,13 @@ fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
             for (var i = 0u; i < frame.directional_light_count.x; i++) {
                 let base = i * 3u;
                 let s = integrate(frame.directional_lights[base].xyz, eye, d, a, b, 4.0);
-                step_radiance += s.radiance * frame.directional_lights[base + 1u].rgb;
+                // The sun's single scattering is shadowed by the clouds over the
+                // step's middle (camera-relative metres); without a shadow map, 1.
+                var lit = 1.0;
+                if i == 0u {
+                    lit = sun_transmittance_at(d * ((a + b) * 500.0));
+                }
+                step_radiance += s.radiance * frame.directional_lights[base + 1u].rgb * lit;
                 if i == 0u { step_transmittance = s.transmittance; }
             }
             radiance += throughput * step_radiance;
@@ -338,6 +350,7 @@ fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
         t_prev = t;
         let mean = dot(throughput, vec3<f32>(1.0 / 3.0));
         textureStore(aerial_out, vec3<i32>(vec2<i32>(id.xy), i32(k)), vec4<f32>(radiance, mean));
+        textureStore(aerial_transmittance_out, vec3<i32>(vec2<i32>(id.xy), i32(k)), vec4<f32>(throughput, 1.0));
     }
 }
 

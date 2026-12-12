@@ -336,9 +336,7 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32) -> CloudTr
             }
         }
     } else {
-        let slice = aerial_slice(out.front, sky_frame.sun_illuminance.w) * AERIAL_SLICES - 0.5;
-        var aerial = textureSampleLevel(aerial_lut, lut_sampler, vec3<f32>(uv, (max(slice, 0.0) + 0.5) / AERIAL_SLICES), 0.0);
-        aerial = mix(vec4<f32>(0.0, 0.0, 0.0, 1.0), aerial, aerial_near_fade(slice));
+        let aerial = aerial_perspective_at(aerial_lut, lut_sampler, uv, out.front, sky_frame.sun_illuminance.w);
         air_radiance = aerial.rgb;
         air_transmittance = aerial.a;
     }
