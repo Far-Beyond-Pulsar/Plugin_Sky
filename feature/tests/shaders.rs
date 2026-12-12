@@ -15,6 +15,21 @@ fn validate(label: &str, source: &str) {
     .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(source)));
 }
 
+/// The LUT kernels with exactly the snippets their pass builds them with
+/// (`LUT_SNIPPETS`), not the union below: a snippet the shader uses that the
+/// pass does not pass made the module invalid on every device while the
+/// union still validated.
+#[test]
+fn the_lut_kernels_validate_with_their_pass_snippets() {
+    validate(
+        "atmosphere_luts (the pass's snippets)",
+        &helio_core::shader::resolve_with(
+            include_str!("../src/shaders/atmosphere_luts.wgsl"),
+            &helio_pass_sky::atmosphere::LUT_SNIPPETS,
+        ),
+    );
+}
+
 #[test]
 fn sky_shaders_validate() {
     let snippets = [

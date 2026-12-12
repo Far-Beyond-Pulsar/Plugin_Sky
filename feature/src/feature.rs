@@ -82,8 +82,11 @@ impl Feature for SkyFeature {
                 "Passes: Overlays",
                 "Composites the sky and aerial perspective over the lit scene.",
                 |build| {
-                    let pass =
-                        AtmosphereCompositePass::new(build.env.device, build.env.scene_format());
+                    let pass = AtmosphereCompositePass::new(
+                        build.env.device,
+                        build.env.scene_format(),
+                        sky_settings(build.env).aerial_colour_transmittance,
+                    );
                     build.graph.add_pass(Box::new(pass));
                     Ok(())
                 },

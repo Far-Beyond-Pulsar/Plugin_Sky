@@ -1,7 +1,7 @@
 //! The sky's host settings, described once (as `helio_settings` describes
 //! the renderer's). What a sky looks like is its component's.
 
-use helio_settings::{choice, pick, Choice, Group, Resolved};
+use helio_settings::{choice, pick, toggle, Choice, Group, Resolved};
 
 const QUALITIES: &[Choice] = &[
     choice("low", "Low"),
@@ -14,8 +14,9 @@ const QUALITIES: &[Choice] = &[
 pub static SKY: Group = Group {
     key: "sky",
     title: "Sky",
-    description: "How finely the clouds are marched",
-    settings: &[pick(
+    description: "How finely the clouds are marched, and how the air in front of far land is applied",
+    settings: &[
+        pick(
         "cloud_quality",
         "Cloud Quality",
         "Clouds",
@@ -24,7 +25,15 @@ pub static SKY: Group = Group {
         "Steps along each view ray through the clouds and along the sun through their shadow \
          map: Low about half of High, Ultra about half again. More resolve thinner shapes and \
          cost more",
-    )],
+        ),
+        toggle(
+            "aerial_colour_transmittance",
+            "Aerial Perspective In Colour",
+            "Air",
+            true,
+            "Dim far land by the air's transmittance per colour (the air takes blue first, so far rock keeps its warm red and browns): two plain full-screen blends instead of one, about one more read and write of the lit picture. Off: one grey transmittance, their mean, which turns far land bluer and flatter",
+        ),
+    ],
 };
 
 /// How finely the clouds are marched: the overrides of `cloud_trace.wgsl`
@@ -69,9 +78,21 @@ impl CloudQuality {
 }
 
 /// The sky's settings in a graph build ([`SKY`] describes them).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SkySettings {
     pub cloud_quality: CloudQuality,
+    /// The air's transmittance per colour in the composite (two draws);
+    /// off, one grey number (one draw).
+    pub aerial_colour_transmittance: bool,
+}
+
+impl Default for SkySettings {
+    fn default() -> Self {
+        Self {
+            cloud_quality: CloudQuality::default(),
+            aerial_colour_transmittance: true,
+        }
+    }
 }
 
 impl SkySettings {
@@ -85,6 +106,7 @@ impl SkySettings {
                 "ultra" => CloudQuality::Ultra,
                 _ => CloudQuality::High,
             },
+            aerial_colour_transmittance: settings.bool("aerial_colour_transmittance"),
         }
     }
 }
@@ -107,7 +129,7 @@ mod tests {
         let qualities: Vec<CloudQuality> = QUALITIES
             .iter()
             .map(|option| {
-                let settings = SKY.resolve(|_| Some(Value::Text(option.value.into())));
+                let settings = SKY.resolve(|key| (key == "cloud_quality").then(|| Value::Text(option.value.into())));
                 SkySettings::from_settings(&settings).cloud_quality
             })
             .collect();
@@ -122,6 +144,14 @@ mod tests {
             }
             assert!(pair[0].shadow_constants()[0].1 < pair[1].shadow_constants()[0].1);
         }
+    }
+
+    /// The air's colour transmittance is on unless a project turns it off.
+    #[test]
+    fn the_colour_transmittance_is_on_by_default_and_reaches_the_settings() {
+        assert!(SkySettings::default().aerial_colour_transmittance);
+        let off = SKY.resolve(|key| (key == "aerial_colour_transmittance").then_some(Value::Bool(false)));
+        assert!(!SkySettings::from_settings(&off).aerial_colour_transmittance);
     }
 
     /// The default quality's steps are the shaders' own defaults.
