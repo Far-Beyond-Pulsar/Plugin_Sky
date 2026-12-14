@@ -109,8 +109,9 @@ fn cloud_logistic(x: f32) -> f32 {
     return 1.0 / (1.0 + exp(-clamp(x, -30.0, 30.0)));
 }
 
-fn cloud_layer_params(frame: SkyFrame, layers: SkyLayersFrame) -> CloudLayerParams {
-    let p = frame.params;
+// `p` is `SkyFrame.params`, not the frame: a function taking the whole frame
+// by value fails to link on Adreno drivers.
+fn cloud_layer_params(p: SkyMedium, layers: SkyLayersFrame) -> CloudLayerParams {
     let l = layers.params;
     var c: CloudLayerParams;
     c.planet_radius = p.bottom_radius;
