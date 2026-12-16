@@ -235,6 +235,10 @@ pub struct AtmosphereComponent {
     /// Rolls the panorama about the view axis, in degrees.
     #[property(min = -180.0, max = 180.0, step = 0.5, category = "Sky Texture")]
     pub sky_texture_roll_deg: f32,
+    /// One-based scene light-list row (`row + 1`) of the directional light
+    /// driving the sky and cloud shadows (`0` = brightest directional light).
+    #[property(category = "Atmosphere")]
+    pub sun_light: u32,
 }
 
 impl Default for AtmosphereComponent {
@@ -313,6 +317,7 @@ impl AtmosphereComponent {
             sky_texture_yaw_deg: row.sky_texture_yaw.to_degrees(),
             sky_texture_pitch_deg: row.sky_texture_pitch.to_degrees(),
             sky_texture_roll_deg: row.sky_texture_roll.to_degrees(),
+            sun_light: row.sun_light,
         }
     }
 
@@ -452,6 +457,7 @@ impl AtmosphereComponent {
             sky_texture_yaw: self.sky_texture_yaw_deg.to_radians(),
             sky_texture_pitch: self.sky_texture_pitch_deg.to_radians(),
             sky_texture_roll: self.sky_texture_roll_deg.to_radians(),
+            sun_light: self.sun_light,
             ..AtmosphereRow::earth()
         }
         .with_clouds(self.cloud_layer());

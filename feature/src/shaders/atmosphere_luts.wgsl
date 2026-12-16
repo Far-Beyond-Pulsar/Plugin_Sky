@@ -116,10 +116,32 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     // below is evaluated by summing the actual directional lights.
     var sun = vec3<f32>(0.0, 1.0, 0.0);
     var illuminance = vec3<f32>(0.0);
+    var sun_id = 0u;
     let directional_count = min(directional.count.x, MAX_DIRECTIONAL_LIGHTS);
     if directional_count > 0u {
-        sun = directional.lights[0].toward.xyz;
-        illuminance = directional.lights[0].radiance.rgb;
+        var chosen_idx = 0xffffffffu;
+        if own.sun_light != 0u {
+            for (var i = 0u; i < directional_count; i++) {
+                if directional_light_row_id(directional.lights[i]) == own.sun_light {
+                    chosen_idx = i;
+                    break;
+                }
+            }
+        }
+        if chosen_idx == 0xffffffffu {
+            var best_lum = -1.0;
+            for (var i = 0u; i < directional_count; i++) {
+                let lum = dot(directional.lights[i].radiance.rgb, SKY_LUMINANCE);
+                if lum > best_lum {
+                    best_lum = lum;
+                    chosen_idx = i;
+                }
+            }
+        }
+        let chosen = directional.lights[chosen_idx];
+        sun = chosen.toward.xyz;
+        illuminance = chosen.radiance.rgb;
+        sun_id = directional_light_row_id(chosen);
     }
     var daylight = 0.0;
     for (var i = 0u; i < directional_count; i++) {
@@ -128,10 +150,10 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
         daylight += dot(light.radiance.rgb, SKY_LUMINANCE)
             * smoothstep(SKY_HORIZON_FADE.x, SKY_HORIZON_FADE.y, light.toward.y);
         frame.directional_lights[packed] = vec4<f32>(light.toward.xyz, 0.0);
-        frame.directional_lights[packed + 1u] = vec4<f32>(light.radiance.rgb, 0.0);
+        frame.directional_lights[packed + 1u] = light.radiance;
         frame.directional_lights[packed + 2u] = light.disk;
     }
-    frame.directional_light_count = vec4<u32>(directional_count, 0u, 0u, 0u);
+    frame.directional_light_count = vec4<u32>(directional_count, sun_id, 0u, 0u);
     var center = params.center;
     if params.placement == 0u { center = vec3<f32>(0.0, -params.bottom_radius * 1000.0, 0.0); }
     let camera = cameras[0].position_near.xyz;

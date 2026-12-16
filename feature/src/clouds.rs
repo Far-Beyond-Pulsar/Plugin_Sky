@@ -55,7 +55,9 @@ use helio_frame_api::lighting::sun_transmittance::{
     SunTransmittance, FORMAT as CLOUD_SHADOW_FORMAT, FRAME_BYTES as CLOUD_SHADOW_FRAME_BYTES,
     SNIPPET as CLOUD_SHADOW_SNIPPET,
 };
-pub use helio_frame_api::lighting::{DIRECTIONAL_VISIBILITY, SUN_VISIBILITY};
+pub use helio_frame_api::lighting::{
+    DIRECTIONAL_VISIBILITY, DIRECTIONAL_VISIBILITY_LIGHTS, SUN_VISIBILITY,
+};
 
 /// Graph key of the clouds' shadow map (texture,
 /// `sun_transmittance::FORMAT`).
@@ -294,7 +296,7 @@ impl CloudVolumes {
             device,
             "Cloud noise",
             helio_core::include_wgsl!("shaders/cloud_noise.wgsl"),
-            &[],
+            &[helio_frame_api::sampling::HASH_SNIPPET],
         );
         let d3 = wgpu::TextureViewDimension::D3;
         let generate_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -416,7 +418,11 @@ impl CloudVolumes {
             device,
             "Cloud planet weather",
             helio_core::include_wgsl!("shaders/cloud_planet_weather.wgsl"),
-            &[SKY_SNIPPET, SKY_LAYERS_SNIPPET],
+            &[
+                SKY_SNIPPET,
+                SKY_LAYERS_SNIPPET,
+                helio_frame_api::sampling::HASH_SNIPPET,
+            ],
         );
         let bake_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Cloud planet weather"),
@@ -733,8 +739,10 @@ pub struct CloudTracePass {
     reconstruct: helio_core::shader::DeferredCompute,
     visibility: helio_core::shader::DeferredCompute,
     visibility_group: Option<(Vec<wgpu::TextureView>, Vec<wgpu::Buffer>, wgpu::BindGroup)>,
-    /// A 1x1 zero texture: no terrain visibility.
+    /// A 1x1x1 zero array texture: no terrain visibility.
     no_terrain: wgpu::TextureView,
+    /// A 16-byte zeroed storage buffer: 0 active visibility layers.
+    no_terrain_lights: wgpu::Buffer,
     params: wgpu::Buffer,
     noise_sampler: wgpu::Sampler,
     lut_sampler: wgpu::Sampler,
@@ -826,8 +834,9 @@ impl CloudTracePass {
                 buffer(12, wgpu::BufferBindingType::Uniform),
                 buffer(21, wgpu::BufferBindingType::Uniform),
                 sampled(22, d2),
-                sampled(23, d2),
+                sampled(23, wgpu::TextureViewDimension::D2Array),
                 storage_texture(24, CLOUD_FORMAT, d2),
+                buffer(27, read_only),
             ],
         });
         let steps = quality.trace_constants();
@@ -853,7 +862,16 @@ impl CloudTracePass {
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             })
-            .create_view(&Default::default());
+            .create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+        let no_terrain_lights = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("No directional visibility lights"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         let trace = compute_pipeline_with(device, &module, &trace_layout, "trace", &steps);
         let reconstruct =
             compute_pipeline_with(device, &module, &reconstruct_layout, "reconstruct", &steps);
@@ -878,6 +896,7 @@ impl CloudTracePass {
             visibility,
             visibility_group: None,
             no_terrain,
+            no_terrain_lights,
             params,
             noise_sampler: noise_sampler(device),
             lut_sampler,
@@ -929,7 +948,6 @@ impl RenderPass for CloudTracePass {
             ATMOSPHERE_CLOUD_DETAIL,
             CLOUD_SHADOW_MAP,
             CLOUD_SHADOW_FRAME,
-            DIRECTIONAL_VISIBILITY,
         ]
     }
 
@@ -937,7 +955,10 @@ impl RenderPass for CloudTracePass {
         &[ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH, SUN_VISIBILITY]
     }
 
-    fn declare_resources(&self, _builder: &mut ResourceBuilder) {}
+    fn declare_resources(&self, builder: &mut ResourceBuilder) {
+        builder.read_optional(DIRECTIONAL_VISIBILITY);
+        builder.read_optional(DIRECTIONAL_VISIBILITY_LIGHTS);
+    }
 
     fn render_pass_descriptor<'a>(
         &'a self,
@@ -1101,8 +1122,16 @@ impl RenderPass for CloudTracePass {
         let terrain = registry
             .texture_binding(DIRECTIONAL_VISIBILITY)
             .unwrap_or(&self.no_terrain);
+        let terrain_lights = registry
+            .buffer_binding(DIRECTIONAL_VISIBILITY_LIGHTS)
+            .unwrap_or(&self.no_terrain_lights);
         let views = vec![ctx.depth.clone(), shadow_map.clone(), terrain.clone()];
-        let buffers = vec![ctx.camera.clone(), frame.clone(), shadow_frame.clone()];
+        let buffers = vec![
+            ctx.camera.clone(),
+            frame.clone(),
+            shadow_frame.clone(),
+            terrain_lights.clone(),
+        ];
         if self
             .visibility_group
             .as_ref()
@@ -1122,6 +1151,7 @@ impl RenderPass for CloudTracePass {
                     (22, view(shadow_map)),
                     (23, view(terrain)),
                     (24, view(&targets.sun_visibility)),
+                    (27, terrain_lights.as_entire_binding()),
                 ],
             );
             self.visibility_group = Some((views, buffers, group));

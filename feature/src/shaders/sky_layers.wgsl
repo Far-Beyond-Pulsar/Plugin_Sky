@@ -61,6 +61,11 @@ struct SkyLayers {
     sky_texture_yaw: f32,
     sky_texture_pitch: f32,
     sky_texture_roll: f32,
+    // One-based scene light-list row (`row + 1`) of the sky's sun (`0` = brightest default).
+    sun_light: u32,
+    _sun_pad0: u32,
+    _sun_pad1: u32,
+    _sun_pad2: u32,
 }
 
 // An atmosphere row as the sky's component stores it: the frame's medium,

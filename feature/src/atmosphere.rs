@@ -53,12 +53,12 @@ use helio_core::graph::ResourceBuilder;
 use helio_core::{PassContext, PrepareContext, RenderPass, ResourceKey, Result as HelioResult};
 use pulsar_scenedb::gpu::BufferKey;
 
-use crate::steps::Steps;
 use crate::clouds::{
     CloudVolumes, ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH, ATMOSPHERE_CLOUD_DETAIL,
     ATMOSPHERE_CLOUD_PLANET_WEATHER, ATMOSPHERE_CLOUD_SHAPE, ATMOSPHERE_CLOUD_WEATHER,
     CLOUD_SHADOW_FRAME, CLOUD_SHADOW_MAP,
 };
+use crate::steps::Steps;
 
 pub use helio_frame_api::lighting::sky::{
     SKY_FRAME, SKY_FRAME_BYTES, SKY_MARKER, SKY_RADIANCE, SKY_RADIANCE_FORMAT, SKY_RADIANCE_MARKER,
@@ -75,7 +75,7 @@ pub const SKY_LAYERS: &str = "sky_layers";
 pub const SKY_LAYERS_BYTES: u64 = SKY_LAYERS_PARAMS_BYTES + 6 * 16;
 /// Bytes of the row's layers (`SkyLayers`): what follows the frame's medium
 /// in an [`AtmosphereRow`].
-pub const SKY_LAYERS_PARAMS_BYTES: u64 = 192;
+pub const SKY_LAYERS_PARAMS_BYTES: u64 = 208;
 /// Bytes of the frame's medium (`SkyMedium`) at the head of an
 /// [`AtmosphereRow`].
 pub const SKY_MEDIUM_BYTES: u64 = 112;
@@ -238,6 +238,10 @@ pub struct AtmosphereRow {
     pub sky_texture_yaw: f32,
     pub sky_texture_pitch: f32,
     pub sky_texture_roll: f32,
+    /// One-based scene light-list row (`row + 1`) of the directional light
+    /// this atmosphere uses as its sky/cloud sun (`0` = brightest default).
+    pub sun_light: u32,
+    pub _pad_sun_light: [u32; 3],
 }
 
 // SAFETY: a `#[repr(C)]` bytemuck `Pod` row: no padding bytes, any bit
@@ -249,7 +253,7 @@ unsafe impl pulsar_scenedb::Pod for AtmosphereRow {}
 pub const ATMOSPHERES: helio_core::BufferContract<AtmosphereRow> =
     helio_core::BufferContract::new("atmospheres");
 
-const _: () = assert!(std::mem::size_of::<AtmosphereRow>() == 304);
+const _: () = assert!(std::mem::size_of::<AtmosphereRow>() == 320);
 
 impl Default for AtmosphereRow {
     fn default() -> Self {
@@ -312,6 +316,13 @@ impl AtmosphereRow {
     /// This atmosphere with `clouds` (enabled).
     pub fn with_clouds(mut self, clouds: CloudLayer) -> Self {
         clouds.write(&mut self);
+        self
+    }
+
+    /// This atmosphere paired with the directional light at `row` (`None`
+    /// selects the brightest directional light automatically).
+    pub fn with_sun_light(mut self, row: Option<u32>) -> Self {
+        self.sun_light = row.map_or(0, |r| r + 1);
         self
     }
 
@@ -919,29 +930,35 @@ impl AtmospherePass {
         });
         let clouds = CloudVolumes::new(device, &frame, &layers, &plan, quality);
         let kernels = vec![
-            gated(SKY_PLAN_TRANSMITTANCE, kernel(
-                "Atmosphere: transmittance LUT",
-                "transmittance_lut_kernel",
-                &[(storage_texture(0, d2), view(&transmittance))],
-                [
-                    TRANSMITTANCE[0].div_ceil(8),
-                    TRANSMITTANCE[1].div_ceil(8),
-                    1,
-                ],
-            )),
-            gated(SKY_PLAN_MULTI_SCATTERING, kernel(
-                "Atmosphere: multi-scattering LUT",
-                "multi_scattering_kernel",
-                &[
-                    (sampled_texture(1, compute, d2), view(&transmittance)),
-                    (storage_texture(2, d2), view(&multi)),
-                ],
-                [
-                    MULTI_SCATTERING.div_ceil(8),
-                    MULTI_SCATTERING.div_ceil(8),
-                    1,
-                ],
-            )),
+            gated(
+                SKY_PLAN_TRANSMITTANCE,
+                kernel(
+                    "Atmosphere: transmittance LUT",
+                    "transmittance_lut_kernel",
+                    &[(storage_texture(0, d2), view(&transmittance))],
+                    [
+                        TRANSMITTANCE[0].div_ceil(8),
+                        TRANSMITTANCE[1].div_ceil(8),
+                        1,
+                    ],
+                ),
+            ),
+            gated(
+                SKY_PLAN_MULTI_SCATTERING,
+                kernel(
+                    "Atmosphere: multi-scattering LUT",
+                    "multi_scattering_kernel",
+                    &[
+                        (sampled_texture(1, compute, d2), view(&transmittance)),
+                        (storage_texture(2, d2), view(&multi)),
+                    ],
+                    [
+                        MULTI_SCATTERING.div_ceil(8),
+                        MULTI_SCATTERING.div_ceil(8),
+                        1,
+                    ],
+                ),
+            ),
             kernel(
                 "Atmosphere: sky view",
                 "sky_view_kernel",
@@ -986,39 +1003,45 @@ impl AtmospherePass {
                 &[(sampled_texture(5, compute, d2), view(&sky_view))],
                 [1, 1, 1],
             ),
-            gated(SKY_PLAN_SKY_RADIANCE, kernel(
-                "Atmosphere: sky radiance",
-                "sky_radiance_kernel",
-                &[
-                    (sampled_texture(1, compute, d2), view(&transmittance)),
-                    (sampled_texture(3, compute, d2), view(&multi)),
-                    (
-                        storage_texture(8, wgpu::TextureViewDimension::D3),
-                        view(&sky_radiance),
-                    ),
-                ],
-                [
-                    SKY_RADIANCE_SIZE[0].div_ceil(8),
-                    SKY_RADIANCE_SIZE[1].div_ceil(8),
-                    SKY_RADIANCE_SIZE[2],
-                ],
-            )),
+            gated(
+                SKY_PLAN_SKY_RADIANCE,
+                kernel(
+                    "Atmosphere: sky radiance",
+                    "sky_radiance_kernel",
+                    &[
+                        (sampled_texture(1, compute, d2), view(&transmittance)),
+                        (sampled_texture(3, compute, d2), view(&multi)),
+                        (
+                            storage_texture(8, wgpu::TextureViewDimension::D3),
+                            view(&sky_radiance),
+                        ),
+                    ],
+                    [
+                        SKY_RADIANCE_SIZE[0].div_ceil(8),
+                        SKY_RADIANCE_SIZE[1].div_ceil(8),
+                        SKY_RADIANCE_SIZE[2],
+                    ],
+                ),
+            ),
             // After the radiance table: the irradiance is its integral.
-            gated(SKY_PLAN_SKY_TABLE, kernel(
-                "Atmosphere: sky table",
-                "sky_table_kernel",
-                &[
-                    (
-                        sampled_texture(9, compute, wgpu::TextureViewDimension::D3),
-                        view(&sky_radiance),
-                    ),
-                    (
-                        buffer_entry(7, compute, storage(false)),
-                        sky_table.as_entire_binding(),
-                    ),
-                ],
-                [SKY_TABLE_ENTRIES as u32, 1, 1],
-            )),
+            gated(
+                SKY_PLAN_SKY_TABLE,
+                kernel(
+                    "Atmosphere: sky table",
+                    "sky_table_kernel",
+                    &[
+                        (
+                            sampled_texture(9, compute, wgpu::TextureViewDimension::D3),
+                            view(&sky_radiance),
+                        ),
+                        (
+                            buffer_entry(7, compute, storage(false)),
+                            sky_table.as_entire_binding(),
+                        ),
+                    ],
+                    [SKY_TABLE_ENTRIES as u32, 1, 1],
+                ),
+            ),
         ];
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Atmosphere resolve"),

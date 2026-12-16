@@ -57,6 +57,9 @@ pub struct AtmosphereSourceRow {
     pub weather: [f32; 16],
     #[gpu]
     pub night: [f32; 16],
+    /// `[sun_light, 0, 0, 0]` (`sun_light = row + 1`, `0` = brightest).
+    #[gpu]
+    pub sun_light: [u32; 4],
 }
 
 impl AtmosphereSourceRow {
@@ -177,8 +180,8 @@ mod tests {
 
     #[test]
     fn rows_have_the_documented_word_counts() {
-        assert_eq!(std::mem::size_of::<AtmosphereSourceRow>(), 76 * 4);
-        assert_eq!(std::mem::size_of::<helio_pass_sky::AtmosphereRow>(), 76 * 4);
+        assert_eq!(std::mem::size_of::<AtmosphereSourceRow>(), 80 * 4);
+        assert_eq!(std::mem::size_of::<helio_pass_sky::AtmosphereRow>(), 80 * 4);
         assert_eq!(
             std::mem::size_of::<AtmosphereSourceRow>() as u64,
             helio_pass_sky::scene_rows::ATMOSPHERE_SOURCE_ROW_BYTES

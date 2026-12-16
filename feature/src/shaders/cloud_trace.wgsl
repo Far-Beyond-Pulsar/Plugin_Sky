@@ -63,11 +63,13 @@ struct TraceParams {
 @group(0) @binding(20) var depth_out: texture_storage_2d<rg32float, write>;
 @group(0) @binding(21) var<uniform> sun_transmittance_frame: SunTransmittanceFrame;
 @group(0) @binding(22) var sun_transmittance_map: texture_2d<f32>;
-@group(0) @binding(23) var directional_visibility: texture_2d<f32>;
+@group(0) @binding(23) var directional_visibility: texture_2d_array<f32>;
 @group(0) @binding(24) var sun_visibility_out: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(25) var cloud_planet_weather: texture_cube<f32>;
 // The sky's own layers (`helio_pass_sky::SKY_LAYERS`).
 @group(0) @binding(26) var<storage, read> layers: SkyLayersFrame;
+// Active directional light IDs parallel to `directional_visibility` layers.
+@group(0) @binding(27) var<storage, read> directional_visibility_lights: array<u32>;
 
 // Stored as the limit of a footprint that reaches the sky (km).
 const CLOUD_UNLIMITED: f32 = 60000.0;
@@ -447,11 +449,35 @@ fn sun_visibility(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= params.full) { return; }
     let pixel = vec2<i32>(id.xy);
     let sun = sky_frame.sun.xyz;
-    let terrain_size = vec2<i32>(textureDimensions(directional_visibility));
-    var terrain = textureLoad(directional_visibility, min(pixel, terrain_size - 1), 0);
-    // Only a terrain visibility for this sun counts.
-    if dot(terrain.yzw, terrain.yzw) < 0.5 || dot(normalize(terrain.yzw), sun) < 0.99999 {
-        terrain = vec4<f32>(1.0, sun);
+    var terrain = vec4<f32>(1.0, sun);
+    let sun_row_id = sky_frame.directional_light_count.y;
+    let lights_len = arrayLength(&directional_visibility_lights);
+    let vis_count = select(
+        0u,
+        min(
+            directional_visibility_lights[0],
+            min(textureNumLayers(directional_visibility), lights_len - 4u),
+        ),
+        lights_len > 4u,
+    );
+    if sun_row_id != 0u {
+        let target_row = sun_row_id - 1u;
+        for (var layer = 0u; layer < vis_count; layer++) {
+            let light_id = directional_visibility_lights[4u + layer];
+            if light_id != 0u && (light_id & 0x0fffffffu) == target_row {
+                let terrain_size = vec2<i32>(textureDimensions(directional_visibility));
+                let sample = textureLoad(
+                    directional_visibility,
+                    min(pixel, terrain_size - 1),
+                    i32(layer),
+                    0,
+                );
+                if dot(sample.yzw, sample.yzw) >= 0.5 {
+                    terrain = sample;
+                }
+                break;
+            }
+        }
     }
     let depth = textureLoad(depth_texture, pixel, 0);
     if helio_is_sky(depth) {
