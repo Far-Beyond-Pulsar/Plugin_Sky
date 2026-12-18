@@ -9,7 +9,7 @@ use sky_plugin as _;
 
 use std::sync::Arc;
 
-use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, Visibility, attachments};
+use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility, attachments};
 use helio_core::ENTITY_GENERATIONS_KEY;
 use helio_scene_join::{
     BufferHandle, BufferKey, SceneBufferProjection, SceneDerivation, SceneDerivationContext,
@@ -134,10 +134,10 @@ fn place(scene: &mut SceneDb, name: &str, transform: Transform) -> Entity {
 }
 
 fn at(position: [f64; 3]) -> Transform {
-    Transform {
+    Transform::new(TransformValue {
         position,
-        ..Transform::default()
-    }
+        ..TransformValue::default()
+    })
 }
 
 type AtmosphereRow = helio_pass_sky::AtmosphereRow;
@@ -195,6 +195,7 @@ fn atmospheres_follow_their_owner_and_their_enabled_state() {
         .world
         .get_mut::<Transform>(world_object)
         .unwrap()
+        .get_mut()
         .position = [-1.0, 2.0, -3.0];
     let out = join.run(&mut scene);
     let row: AtmosphereRow = join.row(&out, "atmospheres", planet);
