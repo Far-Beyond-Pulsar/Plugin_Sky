@@ -138,11 +138,14 @@ struct SkyPlan {
     row_hash: u32,
     // 1 on the frame the row's hash differs from `row_hash`'s.
     rebuilt: u32,
-    _pad: vec2<u32>,
+    // Hash of what the sky view (and the irradiance from it) is built from:
+    // the row, the directional lights and the eye (never 0; 0: none yet).
+    view_hash: u32,
+    _pad: u32,
     // Indirect dispatch arguments (x, y, z, unused), by `SKY_PLAN_*` slot
-    // (atmosphere.rs): the tables built from the row's parameters alone and
-    // the planet weather's bake.
-    args: array<vec4<u32>, 5>,
+    // (atmosphere.rs): the tables built from the row's parameters alone, the
+    // planet weather's bake, then the sky view and its irradiance.
+    args: array<vec4<u32>, 7>,
 }
 
 // Whether the frame draws clouds; `planet` is `SkyFrame.planet` (a function

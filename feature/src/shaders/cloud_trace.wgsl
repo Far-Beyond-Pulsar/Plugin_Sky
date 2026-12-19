@@ -377,6 +377,13 @@ fn load_trace_depth(q: vec2<i32>) -> vec4<f32> {
 fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= params.half) { return; }
     let p = id.xy;
+    // No clouds: clear targets, with nothing to reproject or clamp (a front
+    // only means something where there are clouds).
+    if !sky_has_clouds(sky_frame.planet, layers) {
+        textureStore(color_out, p, vec4<f32>(0.0));
+        textureStore(depth_out, p, vec4<f32>(0.0));
+        return;
+    }
     let ray = pixel_ray(p);
     let limit = geometry_limit(footprint_depth(p), ray.w);
     // This frame's traces around the pixel: trace texel b is half-

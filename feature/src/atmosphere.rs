@@ -609,7 +609,7 @@ struct ResolveUniform {
     row_words: [u32; 4],
     /// The groups of the dispatches gated by the plan, by slot, then the
     /// planet weather's slice.
-    groups: [[u32; 4]; 6],
+    groups: [[u32; 4]; 8],
 }
 
 fn lut(
@@ -692,17 +692,17 @@ struct Kernel {
     pipeline: helio_core::shader::DeferredCompute,
     group: Option<wgpu::BindGroup>,
     groups: [u32; 3],
-    /// Reads only the atmosphere's parameters (not the camera, the sun or
-    /// the frame's origin), so its output holds until the row changes: the
-    /// slot of its arguments in the frame's plan (`SKY_PLAN_*`), which
-    /// `resolve` fills with zero groups while the row is the one the table
-    /// was built from.
+    /// Its output holds until its inputs change: the slot of its arguments
+    /// in the frame's plan (`SKY_PLAN_*`), which `resolve` fills with zero
+    /// groups while they are the ones the table was built from (the row's
+    /// parameters; for the sky view and irradiance also the lights and the
+    /// eye). `None`: it follows the camera and runs every frame.
     gate: Option<u32>,
 }
 
 /// `SkyPlan` (`sky_layers.wgsl`) in bytes: the row's hash and whether it
 /// changed, then the indirect arguments of the gated dispatches.
-const SKY_PLAN_BYTES: u64 = 16 + 5 * 16;
+const SKY_PLAN_BYTES: u64 = 16 + 7 * 16;
 /// Where the plan's indirect arguments start.
 const SKY_PLAN_ARGS: u64 = 16;
 /// Plan slots of the dispatches that run only when the atmosphere's row
@@ -713,6 +713,10 @@ const SKY_PLAN_SKY_TABLE: u32 = 2;
 const SKY_PLAN_SKY_RADIANCE: u32 = 3;
 /// The planet weather's bake: whole on a change, else its slice.
 pub(crate) const SKY_PLAN_WEATHER: u32 = 4;
+/// The sky view, and the irradiance projected from it: run when the row, the
+/// directional lights or the eye changed.
+const SKY_PLAN_SKY_VIEW: u32 = 5;
+const SKY_PLAN_IRRADIANCE: u32 = 6;
 
 /// Byte offset of a plan slot's indirect arguments.
 pub(crate) const fn plan_args_offset(slot: u32) -> u64 {
@@ -959,19 +963,22 @@ impl AtmospherePass {
                     ],
                 ),
             ),
-            kernel(
-                "Atmosphere: sky view",
-                "sky_view_kernel",
-                &[
-                    (sampled_texture(1, compute, d2), view(&transmittance)),
-                    (sampled_texture(3, compute, d2), view(&multi)),
-                    (storage_texture(4, d2), view(&sky_view)),
-                ],
-                [
-                    SKY_VIEW_SIZE[0].div_ceil(8),
-                    SKY_VIEW_SIZE[1].div_ceil(8),
-                    1,
-                ],
+            gated(
+                SKY_PLAN_SKY_VIEW,
+                kernel(
+                    "Atmosphere: sky view",
+                    "sky_view_kernel",
+                    &[
+                        (sampled_texture(1, compute, d2), view(&transmittance)),
+                        (sampled_texture(3, compute, d2), view(&multi)),
+                        (storage_texture(4, d2), view(&sky_view)),
+                    ],
+                    [
+                        SKY_VIEW_SIZE[0].div_ceil(8),
+                        SKY_VIEW_SIZE[1].div_ceil(8),
+                        1,
+                    ],
+                ),
             ),
             kernel(
                 "Atmosphere: aerial perspective",
@@ -997,11 +1004,14 @@ impl AtmospherePass {
                 ],
                 [AERIAL.div_ceil(8), AERIAL.div_ceil(8), 1],
             ),
-            kernel(
-                "Atmosphere: irradiance",
-                "irradiance_kernel",
-                &[(sampled_texture(5, compute, d2), view(&sky_view))],
-                [1, 1, 1],
+            gated(
+                SKY_PLAN_IRRADIANCE,
+                kernel(
+                    "Atmosphere: irradiance",
+                    "irradiance_kernel",
+                    &[(sampled_texture(5, compute, d2), view(&sky_view))],
+                    [1, 1, 1],
+                ),
             ),
             gated(
                 SKY_PLAN_SKY_RADIANCE,
@@ -1099,8 +1109,8 @@ impl AtmospherePass {
     /// The groups of the gated dispatches, by plan slot, then the planet
     /// weather's slice: what `resolve` writes as indirect arguments when the
     /// atmosphere's row changed.
-    fn plan_groups(&self) -> [[u32; 4]; 6] {
-        let mut groups = [[0u32; 4]; 6];
+    fn plan_groups(&self) -> [[u32; 4]; 8] {
+        let mut groups = [[0u32; 4]; 8];
         for kernel in &self.kernels {
             if let Some(slot) = kernel.gate {
                 groups[slot as usize] = [kernel.groups[0], kernel.groups[1], kernel.groups[2], 0];
@@ -1108,7 +1118,7 @@ impl AtmospherePass {
         }
         let (whole, slice) = self.clouds.weather_groups();
         groups[SKY_PLAN_WEATHER as usize] = [whole[0], whole[1], whole[2], 0];
-        groups[5] = [slice[0], slice[1], slice[2], 0];
+        groups[7] = [slice[0], slice[1], slice[2], 0];
         groups
     }
 }

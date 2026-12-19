@@ -814,6 +814,8 @@ impl CloudTracePass {
                 label: Some("Cloud reconstruct"),
                 entries: &[
                     buffer(0, read_only),
+                    buffer(1, read_only),
+                    buffer(26, read_only),
                     depth,
                     sampler_entry(11),
                     buffer(12, wgpu::BufferBindingType::Uniform),
@@ -1105,6 +1107,8 @@ impl RenderPass for CloudTracePass {
                     &self.reconstruct_layout,
                     &[
                         (0, ctx.camera.as_entire_binding()),
+                        (1, frame.as_entire_binding()),
+                        (26, layers.as_entire_binding()),
                         (6, view(ctx.depth)),
                         (11, wgpu::BindingResource::Sampler(&self.lut_sampler)),
                         (12, self.params.as_entire_binding()),

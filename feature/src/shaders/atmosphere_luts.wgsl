@@ -20,8 +20,9 @@ struct Resolve {
     row_words: vec4<u32>,
     // The groups of each kernel that runs only on a change (`SkyPlan::args`
     // slots: transmittance, multiple scattering, sky table, sky radiance,
-    // the planet weather whole), then the weather's slice.
-    groups: array<vec4<u32>, 6>,
+    // the planet weather whole, sky view, irradiance), then the weather's
+    // slice.
+    groups: array<vec4<u32>, 8>,
 }
 
 @group(0) @binding(0) var<uniform> resolve_input: Resolve;
@@ -70,7 +71,8 @@ fn row_is_enabled(i: u32) -> bool {
 // the table holds a row for every slot the component has used, and one thread
 // walking them each a memory latency long took half a millisecond), packs the
 // active directional lights, places the planet relative to the camera, and
-// plans the frame: whether the authored row changed (`SkyPlan`).
+// plans the frame: whether the authored row, or anything the sky view is
+// built from, changed (`SkyPlan`).
 @compute @workgroup_size(256)
 fn resolve(@builtin(local_invocation_index) lane: u32) {
     if lane == 0u { atomicStore(&first_enabled, NO_ROW); }
@@ -88,7 +90,8 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     if first == NO_ROW {
         plan.row_hash = 0u;
         plan.rebuilt = 0u;
-        for (var k = 0u; k < 5u; k++) { plan.args[k] = vec4<u32>(0u); }
+        plan.view_hash = 0u;
+        for (var k = 0u; k < 7u; k++) { plan.args[k] = vec4<u32>(0u); }
         return;
     }
     let params = atmospheres[first].medium;
@@ -107,7 +110,7 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     for (var k = 0u; k < 4u; k++) {
         plan.args[k] = select(vec4<u32>(0u), resolve_input.groups[k], rebuilt);
     }
-    plan.args[4] = select(resolve_input.groups[5], resolve_input.groups[4], rebuilt);
+    plan.args[4] = select(resolve_input.groups[7], resolve_input.groups[4], rebuilt);
     // Keep authored atmosphere data intact while resolving a cloudless XR sky.
     if resolve_input.clock.y > 0.5 {
         own.clouds_enabled = 0u;
@@ -172,6 +175,35 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     frame.sun_illuminance = vec4<f32>(illuminance, range);
     frame.eye = vec4<f32>(eye, 0.0);
     frame.params = params;
+    // The sky view reads the row's parameters, the eye and the directional
+    // lights (and the irradiance reads the sky view): with all of them the
+    // same bit for bit as last frame, both already hold this frame's values.
+    var inputs = hash;
+    inputs = (inputs ^ directional_count) * 16777619u;
+    // The chosen sun (the view's angular axis) also follows the lights' ids.
+    let axis = bitcast<vec3<u32>>(sun);
+    inputs = (inputs ^ axis.x) * 16777619u;
+    inputs = (inputs ^ axis.y) * 16777619u;
+    inputs = (inputs ^ axis.z) * 16777619u;
+    for (var i = 0u; i < directional_count; i++) {
+        let toward = bitcast<vec3<u32>>(directional.lights[i].toward.xyz);
+        let radiance = bitcast<vec3<u32>>(directional.lights[i].radiance.rgb);
+        inputs = (inputs ^ toward.x) * 16777619u;
+        inputs = (inputs ^ toward.y) * 16777619u;
+        inputs = (inputs ^ toward.z) * 16777619u;
+        inputs = (inputs ^ radiance.x) * 16777619u;
+        inputs = (inputs ^ radiance.y) * 16777619u;
+        inputs = (inputs ^ radiance.z) * 16777619u;
+    }
+    let eye_bits = bitcast<vec3<u32>>(eye);
+    inputs = (inputs ^ eye_bits.x) * 16777619u;
+    inputs = (inputs ^ eye_bits.y) * 16777619u;
+    inputs = (inputs ^ eye_bits.z) * 16777619u;
+    inputs |= 1u;
+    let view_changed = inputs != plan.view_hash;
+    plan.view_hash = inputs;
+    plan.args[5] = select(vec4<u32>(0u), resolve_input.groups[5], view_changed);
+    plan.args[6] = select(vec4<u32>(0u), resolve_input.groups[6], view_changed);
     layers.params = own;
     layers.night = vec4<f32>(sky_darkness_of(daylight), 0.0, 0.0, 0.0);
     // The wind carries the clouds' noise; each offset wraps to its noise's
