@@ -276,7 +276,8 @@ fn meteor_radiance(d: vec3<f32>, pixel_angle: f32) -> vec3<f32> {
 // `pixel_angle`: the angle one pixel spans.
 fn night_radiance(d: vec3<f32>, pixel_angle: f32) -> vec3<f32> {
     let p = layers.params;
-    if p.night_sky_enabled == 0u || dot(d, vec3<f32>(0.0, 1.0, 0.0)) < -0.02 {
+    // No world-up cut: the caller hides the stars behind the planet.
+    if p.night_sky_enabled == 0u {
         return vec3<f32>(0.0);
     }
     let count = clamp(p.star_count, 0.0, 20000.0);
@@ -420,19 +421,23 @@ fn composite(in: VertexOut) -> vec4<f32> {
         }
         // Every untextured directional emitter gets the atmosphere's normal
         // angular radius; textured or enlarged emitters use their own size.
+        // The stars and the panorama show where the eye's own sky is dark
+        // (night by its local horizon, `layers.night.x`), and come out as the
+        // eye climbs out of the air whatever the sun does, dimmed by the air
+        // still in front of them.
+        let altitude = (r - frame.params.bottom_radius) / max(frame.params.top_radius - frame.params.bottom_radius, 1e-3);
+        let darkness = max(layers.night.x, smoothstep(0.15, 0.45, altitude));
         if ray_sphere(eye, d, frame.params.bottom_radius).x < 0.0 {
             // Backdrop panorama under the air, the emitter disks and the stars.
             let dims = textureDimensions(depth_texture);
             let pixel_angle = 2.0 / (camera.proj[1][1] * f32(dims.y));
-            radiance += sky_texture_radiance(d, pixel_angle) * through * layers.night.x;
+            radiance += sky_texture_radiance(d, pixel_angle) * through * darkness;
             radiance += directional_disk_radiance(d, through);
             radiance += emitter_disk_radiance(d) * through;
-        }
-        // Procedural stars fade by the lights' brightness (they are gated by
-        // `night_sky_enabled` inside), independent of the sky texture.
-        let darkness = layers.night.x;
-        if darkness > 0.001 {
-            radiance += night_radiance(d, abs(2.0 / (camera.proj[1][1] * f32(textureDimensions(depth_texture).y)))) * darkness;
+            // Procedural stars (gated by `night_sky_enabled` inside).
+            if darkness > 0.001 {
+                radiance += night_radiance(d, abs(pixel_angle)) * through * darkness;
+            }
         }
         let clouds = clouds_in_front(in.uv, CLOUD_UNLIMITED);
         return vec4<f32>(radiance * (1.0 - clouds.a) + clouds.rgb, 0.0);

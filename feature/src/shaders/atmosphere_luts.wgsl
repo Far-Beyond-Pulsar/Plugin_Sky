@@ -146,17 +146,6 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
         illuminance = chosen.radiance.rgb;
         sun_id = directional_light_row_id(chosen);
     }
-    var daylight = 0.0;
-    for (var i = 0u; i < directional_count; i++) {
-        let light = directional.lights[i];
-        let packed = i * 3u;
-        daylight += dot(light.radiance.rgb, SKY_LUMINANCE)
-            * smoothstep(SKY_HORIZON_FADE.x, SKY_HORIZON_FADE.y, light.toward.y);
-        frame.directional_lights[packed] = vec4<f32>(light.toward.xyz, 0.0);
-        frame.directional_lights[packed + 1u] = light.radiance;
-        frame.directional_lights[packed + 2u] = light.disk;
-    }
-    frame.directional_light_count = vec4<u32>(directional_count, sun_id, 0u, 0u);
     var center = params.center;
     if params.placement == 0u { center = vec3<f32>(0.0, -params.bottom_radius * 1000.0, 0.0); }
     let camera = cameras[0].position_near.xyz;
@@ -165,6 +154,21 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     let planet = relative * 0.001;
     let eye = -planet;
     let r = length(eye);
+    // Day and night by each light's height over the eye's own horizon (its
+    // up from the planet's centre), so a round planet has a night side and
+    // sunrises; a ground at the origin keeps world +Y.
+    let local_up = select(vec3<f32>(0.0, 1.0, 0.0), eye / r, r > 1e-6);
+    var daylight = 0.0;
+    for (var i = 0u; i < directional_count; i++) {
+        let light = directional.lights[i];
+        let packed = i * 3u;
+        daylight += dot(light.radiance.rgb, SKY_LUMINANCE)
+            * smoothstep(SKY_HORIZON_FADE.x, SKY_HORIZON_FADE.y, dot(light.toward.xyz, local_up));
+        frame.directional_lights[packed] = vec4<f32>(light.toward.xyz, 0.0);
+        frame.directional_lights[packed + 1u] = light.radiance;
+        frame.directional_lights[packed + 2u] = light.disk;
+    }
+    frame.directional_light_count = vec4<u32>(directional_count, sun_id, 0u, 0u);
     // Aerial perspective reaches the horizon (and the far side of the
     // atmosphere's shell seen past it), at least 32 km.
     let horizon = sqrt(max(r * r - params.bottom_radius * params.bottom_radius, 0.0));
