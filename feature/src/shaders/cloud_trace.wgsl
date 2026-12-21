@@ -101,10 +101,13 @@ const CLOUD_WEATHER_REUSE: f32 = 3.0;
 // How much of the history a traced pixel keeps: each pixel is traced every
 // fourth frame, so it averages about 4 / (1 - weight) frames.
 const CLOUD_HISTORY_WEIGHT: f32 = 0.85;
-// How far past the traced neighbourhood's range the history may lie: the
-// neighbourhood's traces sit at another sub-pixel each frame, and a tight
-// clamp would make the history follow their noise.
-const CLOUD_CLAMP_SLACK: f32 = 0.5;
+// How much of the history a non-traced pixel keeps: slightly higher than
+// traced so steady clouds stay sharp while diverging or jittered pixels in
+// a 2x2 quad converge instead of freezing into a 4x4 full-res checkerboard.
+const CLOUD_HISTORY_NONTRACED_WEIGHT: f32 = 0.90;
+// Variance-clipping width (standard deviations) over the depth-compatible
+// quarter-resolution neighbourhood around the pixel.
+const CLOUD_CLAMP_SIGMA: f32 = 1.5;
 // Steps of the air in front of the clouds from space.
 const CLOUD_SPACE_AIR_STEPS: f32 = 12.0;
 
@@ -373,6 +376,18 @@ fn load_trace_depth(q: vec2<i32>) -> vec4<f32> {
     return textureLoad(trace_depth, clamp(q, vec2<i32>(0), vec2<i32>(params.quarter) - 1), 0);
 }
 
+// Smooth compatibility between two geometry limits (km). Treats sky
+// (CLOUD_UNLIMITED) distinctly from finite terrain so disocclusions across
+// terrain-cloud silhouettes reject stale history instead of punching holes.
+fn cloud_limit_match(a: f32, b: f32) -> f32 {
+    let a_sky = a >= CLOUD_UNLIMITED * 0.98;
+    let b_sky = b >= CLOUD_UNLIMITED * 0.98;
+    if a_sky && b_sky { return 1.0; }
+    if a_sky != b_sky { return 0.0; }
+    let rel = abs(a - b) / max(max(a, b), 0.05);
+    return exp(-rel * rel * 200.0);
+}
+
 @compute @workgroup_size(8, 8)
 fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= params.half) { return; }
@@ -395,31 +410,94 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
     let c10 = load_trace(base + vec2<i32>(1, 0));
     let c01 = load_trace(base + vec2<i32>(0, 1));
     let c11 = load_trace(base + vec2<i32>(1, 1));
-    var current = mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+    let td00 = load_trace_depth(base);
+    let td10 = load_trace_depth(base + vec2<i32>(1, 0));
+    let td01 = load_trace_depth(base + vec2<i32>(0, 1));
+    let td11 = load_trace_depth(base + vec2<i32>(1, 1));
+    // Depth-bilateral bilinear interpolation: foreground terrain misses never
+    // punch holes into clouds beside them, and background clouds never bleed
+    // across foreground ridges.
+    let bil = vec4<f32>(
+        (1.0 - f.x) * (1.0 - f.y),
+        f.x * (1.0 - f.y),
+        (1.0 - f.x) * f.y,
+        f.x * f.y,
+    );
+    let dm = vec4<f32>(
+        cloud_limit_match(limit, td00.y),
+        cloud_limit_match(limit, td10.y),
+        cloud_limit_match(limit, td01.y),
+        cloud_limit_match(limit, td11.y),
+    );
+    let cw = bil * dm;
+    let cw_sum = cw.x + cw.y + cw.z + cw.w;
+    let interp_color = select(
+        mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y),
+        (c00 * cw.x + c10 * cw.y + c01 * cw.z + c11 * cw.w) / max(cw_sum, 1e-6),
+        cw_sum > 1e-4,
+    );
     // The clouds' front only means something where there are clouds: a
     // trace without any stores its limit (the sky's is CLOUD_UNLIMITED), so
-    // fronts average by opacity, never blending that in.
-    let d00 = load_trace_depth(base).x;
-    let d10 = load_trace_depth(base + vec2<i32>(1, 0)).x;
-    let d01 = load_trace_depth(base + vec2<i32>(0, 1)).x;
-    let d11 = load_trace_depth(base + vec2<i32>(1, 1)).x;
-    let w = vec4<f32>((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y)
-        * vec4<f32>(c00.a, c10.a, c01.a, c11.a);
-    let opacity_sum = w.x + w.y + w.z + w.w;
-    var front = select(limit, dot(w, vec4<f32>(d00, d10, d01, d11)) / opacity_sum, opacity_sum > 1e-4);
+    // fronts average by opacity among depth-compatible taps.
+    let fw = select(bil, cw, cw_sum > 1e-4) * vec4<f32>(c00.a, c10.a, c01.a, c11.a);
+    let opacity_sum = fw.x + fw.y + fw.z + fw.w;
+    let interp_front = select(
+        limit,
+        dot(fw, vec4<f32>(td00.x, td10.x, td01.x, td11.x)) / max(opacity_sum, 1e-6),
+        opacity_sum > 1e-4,
+    );
     let traced = all(p % 2u == params.sub);
+    var current = interp_color;
+    var front = interp_front;
     if traced {
         current = c00;
-        front = d00;
+        front = select(limit, td00.x, c00.a > 1e-4);
     }
-    // The traced neighbourhood bounds the history.
+    // Depth-aware variance-clipped neighbourhood bounds around the pixel:
+    // prevents empty foreground-terrain traces from pulling cloud bounds to
+    // zero while tightening jitter outliers inside uniform clouds.
     let centre = vec2<i32>(round(at));
     var low = vec4<f32>(1e9);
     var high = vec4<f32>(-1e9);
+    var mean = vec4<f32>(0.0);
+    var m2 = vec4<f32>(0.0);
+    var w_sum = 0.0;
+    var has_compat = false;
+    var all_low = vec4<f32>(1e9);
+    var all_high = vec4<f32>(-1e9);
+    var all_mean = vec4<f32>(0.0);
+    var all_m2 = vec4<f32>(0.0);
     for (var k = 0; k < 9; k++) {
-        let s = load_trace(centre + vec2<i32>(k % 3 - 1, k / 3 - 1));
-        low = min(low, s);
-        high = max(high, s);
+        let q = centre + vec2<i32>(k % 3 - 1, k / 3 - 1);
+        let s = load_trace(q);
+        let d_lim = load_trace_depth(q).y;
+        all_low = min(all_low, s);
+        all_high = max(all_high, s);
+        all_mean += s;
+        all_m2 += s * s;
+        let w = cloud_limit_match(limit, d_lim);
+        if w > 0.25 {
+            has_compat = true;
+            low = min(low, s);
+            high = max(high, s);
+            mean += s * w;
+            m2 += s * s * w;
+            w_sum += w;
+        }
+    }
+    var box_min: vec4<f32>;
+    var box_max: vec4<f32>;
+    if has_compat {
+        let inv_w = 1.0 / w_sum;
+        let mu = mean * inv_w;
+        let sigma = sqrt(max(m2 * inv_w - mu * mu, vec4<f32>(0.0)));
+        box_min = max(low, mu - sigma * CLOUD_CLAMP_SIGMA) - vec4<f32>(1e-3);
+        box_max = min(high, mu + sigma * CLOUD_CLAMP_SIGMA) + vec4<f32>(1e-3);
+    } else {
+        let mu = all_mean * (1.0 / 9.0);
+        let sigma = sqrt(max(all_m2 * (1.0 / 9.0) - mu * mu, vec4<f32>(0.0)));
+        box_min = max(all_low, mu - sigma * CLOUD_CLAMP_SIGMA) - vec4<f32>(1e-3);
+        box_max = min(all_high, mu + sigma * CLOUD_CLAMP_SIGMA) + vec4<f32>(1e-3);
     }
     // Where the clouds were last frame: their front along this pixel's ray.
     let camera = cameras[0];
@@ -427,25 +505,49 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
     let clip = camera.prev_view_proj * vec4<f32>(world, 1.0);
     let prev_uv = helio_ndc_to_uv(clip.xy / clip.w);
     let valid = params.history != 0u && clip.w > 0.0 && all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv <= vec2<f32>(1.0));
-    let slack = (high - low) * CLOUD_CLAMP_SLACK + vec4<f32>(1e-3);
-    low -= slack;
-    high += slack;
     var color = current;
     var out_front = front;
     if valid {
-        let history = clamp(textureSampleLevel(history_color, lut_sampler, prev_uv, 0.0), low, high);
+        // Validate history against this frame's geometry limit across the
+        // 2x2 unfilterable history_depth footprint so depth disocclusions
+        // reject stale cloud/empty texels and front blends without 1-texel snapping.
         let history_size = vec2<i32>(textureDimensions(history_depth));
-        let history_front = textureLoad(history_depth, clamp(vec2<i32>(prev_uv * vec2<f32>(history_size)), vec2<i32>(0), history_size - 1), 0).x;
-        // Fronts blend by the opacity each brings, as above.
-        let keep = select(1.0, CLOUD_HISTORY_WEIGHT, traced);
-        let mine = select(0.0, (1.0 - CLOUD_HISTORY_WEIGHT) * current.a, traced);
-        let theirs = keep * history.a;
-        color = select(history, mix(current, history, CLOUD_HISTORY_WEIGHT), traced);
-        if mine + theirs > 1e-4 {
-            out_front = (mine * front + theirs * history_front) / (mine + theirs);
+        let h_at = prev_uv * vec2<f32>(history_size) - 0.5;
+        let h_base = vec2<i32>(floor(h_at));
+        let h_f = h_at - floor(h_at);
+        var compat_sum = 0.0;
+        var h_front_sum = 0.0;
+        var h_front_w = 0.0;
+        for (var k = 0; k < 4; k++) {
+            let o = vec2<i32>(k & 1, k >> 1);
+            let hq = clamp(h_base + o, vec2<i32>(0), history_size - 1);
+            let hd = textureLoad(history_depth, hq, 0);
+            let bw = select(1.0 - h_f.x, h_f.x, o.x == 1) * select(1.0 - h_f.y, h_f.y, o.y == 1);
+            let compat = cloud_limit_match(limit, hd.y);
+            compat_sum += bw * compat;
+            if compat > 0.0 && hd.x < CLOUD_UNLIMITED * 0.98 {
+                h_front_sum += bw * compat * hd.x;
+                h_front_w += bw * compat;
+            }
+        }
+        if compat_sum >= 0.1 {
+            let history = clamp(textureSampleLevel(history_color, lut_sampler, prev_uv, 0.0), box_min, box_max);
+            let history_front = select(front, h_front_sum / max(h_front_w, 1e-6), h_front_w > 1e-4);
+            let keep = select(CLOUD_HISTORY_NONTRACED_WEIGHT, CLOUD_HISTORY_WEIGHT, traced) * compat_sum;
+            color = mix(current, history, keep);
+            // Fronts blend with the same temporal weights as colour.
+            let mine = (1.0 - keep) * current.a;
+            let theirs = keep * history.a;
+            if mine + theirs > 1e-4 {
+                out_front = (mine * front + theirs * history_front) / (mine + theirs);
+            }
         }
     }
-    if color.a <= 1e-4 { out_front = limit; }
+    if color.a <= 1e-4 {
+        out_front = limit;
+    } else {
+        out_front = min(out_front, limit);
+    }
     textureStore(color_out, p, color);
     textureStore(depth_out, p, vec4<f32>(out_front, limit, 0.0, 0.0));
 }

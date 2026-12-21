@@ -109,7 +109,9 @@ fn clouds_in_front(uv: vec2<f32>, distance: f32) -> vec4<f32> {
     // Geometry within this of the clouds' front is partly in front of them:
     // a sliver of the layer's thickness, so terrain under a cloud seen from
     // orbit (2 km below it, 400 km away) stays behind it.
-    let thickness = layers.params.cloud_top - layers.params.cloud_bottom;
+    let thickness = max(layers.params.cloud_top - layers.params.cloud_bottom, 0.001);
+    let target_dist = min(distance, CLOUD_UNLIMITED);
+    let target_sky = target_dist >= CLOUD_UNLIMITED * 0.98;
     var matched = vec4<f32>(0.0);
     var matched_weight = 0.0;
     var unmatched = vec4<f32>(0.0);
@@ -120,13 +122,19 @@ fn clouds_in_front(uv: vec2<f32>, distance: f32) -> vec4<f32> {
         let depth = textureLoad(cloud_depth, q, 0);
         var clouds = textureLoad(cloud_color, q, 0);
         if distance < CLOUD_UNLIMITED * 0.98 {
-            let band = clamp(depth.x * 0.01, 0.005, 0.25 * thickness);
-            clouds *= clamp((distance - depth.x) / band, 0.0, 1.0);
+            let band = clamp(depth.x * 0.015, 0.02, 0.30 * thickness);
+            clouds *= smoothstep(0.0, 1.0, (distance - depth.x) / band);
         }
         unmatched += clouds * weight;
-        if depth.y >= min(distance, CLOUD_UNLIMITED) * 0.98 {
-            matched += clouds * weight;
-            matched_weight += weight;
+        let tap_sky = depth.y >= CLOUD_UNLIMITED * 0.98;
+        let match_w = select(
+            smoothstep(0.90, 0.99, depth.y / max(target_dist, 0.001)),
+            1.0,
+            target_sky && tap_sky,
+        );
+        if match_w > 0.0 {
+            matched += clouds * (weight * match_w);
+            matched_weight += weight * match_w;
         }
     }
     if matched_weight > 1e-3 { return matched / matched_weight; }
