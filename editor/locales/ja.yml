@@ -1,3 +1,6 @@
 # sky plugin, level editor UI - ja
 
 LevelEditor.Create.Sky: "空"
+Sky.Section.Active: 空は%{object}のAtmosphereComponentです。
+Sky.Section.Disabled: "%{object}のAtmosphereComponentが無効なため、空は黒く描画されます。"
+Sky.Panoramas.SizeMismatch: 銀河と星雲のレイヤーのサイズが異なります

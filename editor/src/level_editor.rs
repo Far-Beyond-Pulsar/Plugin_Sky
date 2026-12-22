@@ -50,8 +50,8 @@ pub fn create_sky_with_sun(state: &mut LevelEditorState) -> CommandResult {
 /// The section's line about the level's sky on `object`, `enabled` or not.
 pub fn describe(object: &str, enabled: bool) -> String {
     if enabled {
-        format!("The sky is {object}'s AtmosphereComponent.")
+        rust_i18n::t!("Sky.Section.Active", object = object).to_string()
     } else {
-        format!("{object}'s AtmosphereComponent is disabled, so the sky renders black.")
+        rust_i18n::t!("Sky.Section.Disabled", object = object).to_string()
     }
 }
