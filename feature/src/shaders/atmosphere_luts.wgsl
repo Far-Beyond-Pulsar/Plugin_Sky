@@ -156,10 +156,10 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     let planet = relative * 0.001;
     let eye = -planet;
     let r = length(eye);
-    // Day and night by each light's height over the eye's own horizon (its
-    // up from the planet's centre), so a round planet has a night side and
-    // sunrises; a ground at the origin keeps world +Y.
-    let local_up = select(vec3<f32>(0.0, 1.0, 0.0), eye / r, r > 1e-6);
+    // Day and night by each light's height over the horizon. On a planet it is
+    // the eye's own (its up from the centre), so there is a night side and
+    // sunrises; a ground level is flat, its up world +Y wherever the eye is.
+    let local_up = select(vec3<f32>(0.0, 1.0, 0.0), eye / r, params.placement != 0u && r > 1e-6);
     var daylight = 0.0;
     for (var i = 0u; i < directional_count; i++) {
         let light = directional.lights[i];

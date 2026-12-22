@@ -358,6 +358,27 @@ fn sky_and_stars(gpu: &Gpu, row: AtmosphereRow, eye: Eye, sun: Vec3) -> (f32, us
 /// The fewest pixels stars light in a picture that shows them.
 const STARRY: usize = 40;
 
+/// A ground level is flat: far from the origin a sun under the world still
+/// means night, though it stands over the horizon of the sphere the air is
+/// drawn on.
+#[test]
+fn a_flat_level_far_from_the_origin_has_the_worlds_night() {
+    let Some(gpu) = gpu() else { return };
+    let gpu = gpu.as_ref().unwrap();
+    // 400 km towards the sun, where that sphere has turned 3.6 degrees.
+    let eye = Eye::looking(
+        Vec3::new(400.0, 0.002, 0.0),
+        Vec3::new(0.0, 0.7, -0.7).normalize(),
+    );
+    let e = (-4.0f32).to_radians();
+    let row = stars(AtmosphereRow::earth());
+    let (_, seen) = sky_and_stars(gpu, row, eye, Vec3::new(e.cos(), e.sin(), 0.0));
+    assert!(
+        seen > STARRY,
+        "{seen} star pixels with the sun under the world"
+    );
+}
+
 /// 60 degrees up over the world's horizon.
 const HIGH_SUN: Vec3 = Vec3::new(0.5, 0.866_025_4, 0.0);
 
