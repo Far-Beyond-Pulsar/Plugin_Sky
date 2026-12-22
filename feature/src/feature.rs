@@ -9,7 +9,7 @@
 
 use helio_feature_api::{BuildEnv, Feature, FeatureRegistrar, NodeDescriptor, ParamDesc};
 use helio_frame_api::lighting::sun_transmittance;
-use helio_frame_api::{FrameNode, Slot};
+use helio_frame_api::{sampling, FrameNode, Slot};
 
 use crate::{AtmosphereCompositePass, AtmospherePass, CloudTracePass, SkySettings};
 
@@ -62,6 +62,8 @@ impl Feature for SkyFeature {
                 "Passes: Lighting",
                 "The clouds' sun visibility over the finished depth, for deferred lighting. Idle without clouds.",
                 |build| {
+                    // The march's start is jittered by the frame's blue noise.
+                    sampling::request(build)?;
                     build
                         .graph
                         .add_pass(Box::new(CloudTracePass::with_quality(

@@ -43,6 +43,7 @@ use crate::CloudQuality;
 use bytemuck::{Pod, Zeroable};
 use helio_core::graph::ResourceBuilder;
 use helio_core::{PassContext, PrepareContext, RenderPass, ResourceKey, Result as HelioResult};
+use helio_frame_api::sampling;
 
 use crate::atmosphere::{
     plan_args_offset, SKY_AERIAL, ATMOSPHERE_MULTI_SCATTERING, ATMOSPHERE_TRANSMITTANCE,
@@ -774,6 +775,8 @@ impl CloudTracePass {
                 CLOUDS_SNIPPET,
                 SKY_TABLE_SNIPPET,
                 CLOUD_SHADOW_SNIPPET,
+                sampling::HASH_SNIPPET,
+                sampling::SNIPPET,
             ],
         );
         let d2 = wgpu::TextureViewDimension::D2;
@@ -807,6 +810,14 @@ impl CloudTracePass {
                 storage_texture(14, CLOUD_DEPTH_FORMAT, d2),
                 sampled(25, wgpu::TextureViewDimension::Cube),
                 buffer(26, read_only),
+                entry(
+                    28,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                ),
             ],
         });
         let reconstruct_layout =
@@ -950,6 +961,7 @@ impl RenderPass for CloudTracePass {
             ATMOSPHERE_CLOUD_DETAIL,
             CLOUD_SHADOW_MAP,
             CLOUD_SHADOW_FRAME,
+            sampling::SCALAR,
         ]
     }
 
@@ -1006,6 +1018,7 @@ impl RenderPass for CloudTracePass {
             registry.texture_binding(ATMOSPHERE_CLOUD_DETAIL),
             registry.texture_binding(CLOUD_SHADOW_MAP),
             registry.buffer_binding(CLOUD_SHADOW_FRAME),
+            registry.texture_binding(sampling::SCALAR),
         );
         let (
             Some(frame),
@@ -1020,6 +1033,7 @@ impl RenderPass for CloudTracePass {
             Some(detail),
             Some(shadow_map),
             Some(shadow_frame),
+            Some(blue_noise),
         ) = resources
         else {
             self.active = false;
@@ -1054,6 +1068,7 @@ impl RenderPass for CloudTracePass {
             weather.clone(),
             shape.clone(),
             detail.clone(),
+            blue_noise.clone(),
         ];
         let buffers = vec![
             ctx.camera.clone(),
@@ -1089,6 +1104,7 @@ impl RenderPass for CloudTracePass {
                     (14, view(&targets.trace_depth)),
                     (25, view(planet_weather)),
                     (26, layers.as_entire_binding()),
+                    (28, view(blue_noise)),
                 ],
             );
             self.trace_group = Some((views, buffers, group));
