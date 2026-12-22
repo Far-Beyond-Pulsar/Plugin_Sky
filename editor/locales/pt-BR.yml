@@ -1,3 +1,6 @@
 # sky plugin, level editor UI - pt-BR
 
 LevelEditor.Create.Sky: "Céu"
+Sky.Section.Active: O céu é o AtmosphereComponent de %{object}.
+Sky.Section.Disabled: O AtmosphereComponent de %{object} está desativado, então o céu é renderizado em preto.
+Sky.Panoramas.SizeMismatch: as camadas de galáxia e nebulosa têm tamanhos diferentes
