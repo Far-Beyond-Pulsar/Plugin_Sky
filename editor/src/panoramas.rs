@@ -76,7 +76,7 @@ pub fn combine(galaxy: &[u8], nebula: &[u8], gain: f32) -> Result<Vec<u8>, Strin
     let galaxy = decode(galaxy)?;
     let nebula = decode(nebula)?;
     if galaxy.dimensions() != nebula.dimensions() {
-        return Err("the galaxy and nebula layers differ in size".into());
+        return Err(rust_i18n::t!("Sky.Panoramas.SizeMismatch").to_string());
     }
     let (w, h) = galaxy.dimensions();
     let pixels: Vec<image::Rgb<f32>> = galaxy

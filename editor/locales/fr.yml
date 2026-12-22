@@ -1,3 +1,6 @@
 # sky plugin, level editor UI - fr
 
 LevelEditor.Create.Sky: "Ciel"
+Sky.Section.Active: Le ciel est le composant AtmosphereComponent de %{object}.
+Sky.Section.Disabled: Le composant AtmosphereComponent de %{object} est désactivé, le ciel est donc rendu en noir.
+Sky.Panoramas.SizeMismatch: les calques de galaxie et de nébuleuse n'ont pas la même taille
