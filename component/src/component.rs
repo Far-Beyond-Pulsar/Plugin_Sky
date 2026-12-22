@@ -191,6 +191,20 @@ pub struct AtmosphereComponent {
     pub star_twinkle_speed: f32,
     #[property(min = 0.0, max = 65535.0, step = 1.0, category = "Night Sky")]
     pub star_seed: u32,
+    /// Turns the whole night sky about the vertical axis, in degrees: the
+    /// stars, the shooting stars and the panorama together (the sun and the
+    /// moon are lights, turned as lights). The three angles are a rotation's
+    /// yaw about Y, then pitch about X, then roll about Z (glam's
+    /// `EulerRot::YXZ`), and may change every frame: a turning sky costs what
+    /// a still one does.
+    #[property(min = -180.0, max = 180.0, step = 0.5, category = "Night Sky")]
+    pub sky_yaw_deg: f32,
+    /// Tilts the whole night sky, in degrees.
+    #[property(min = -180.0, max = 180.0, step = 0.5, category = "Night Sky")]
+    pub sky_pitch_deg: f32,
+    /// Rolls the whole night sky, in degrees.
+    #[property(min = -180.0, max = 180.0, step = 0.5, category = "Night Sky")]
+    pub sky_roll_deg: f32,
     #[property(category = "Shooting Stars")]
     pub shooting_stars_enabled: bool,
     /// Events per minute, visible hemisphere.
@@ -226,7 +240,8 @@ pub struct AtmosphereComponent {
     /// How much of the panorama shows: 0 hides it, 1 adds it at full strength.
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Sky Texture")]
     pub sky_texture_opacity: f32,
-    /// Turns the panorama around the vertical axis, in degrees.
+    /// Turns the panorama within the night sky, around the vertical axis, in
+    /// degrees.
     #[property(min = -180.0, max = 180.0, step = 0.5, category = "Sky Texture")]
     pub sky_texture_yaw_deg: f32,
     /// Tilts the panorama toward or away from the horizon, in degrees.
@@ -304,6 +319,9 @@ impl AtmosphereComponent {
             star_twinkle_fraction: row.star_twinkle_fraction,
             star_twinkle_speed: row.star_twinkle_speed,
             star_seed: row.star_seed,
+            sky_yaw_deg: row.sky_yaw.to_degrees(),
+            sky_pitch_deg: row.sky_pitch.to_degrees(),
+            sky_roll_deg: row.sky_roll.to_degrees(),
             shooting_stars_enabled: row.shooting_stars_enabled != 0,
             shooting_star_rate: row.shooting_star_rate,
             shooting_star_speed: row.shooting_star_speed,
@@ -445,6 +463,9 @@ impl AtmosphereComponent {
             star_twinkle_fraction: self.star_twinkle_fraction.clamp(0.0, 1.0),
             star_twinkle_speed: self.star_twinkle_speed.max(0.0),
             star_seed: self.star_seed,
+            sky_yaw: self.sky_yaw_deg.to_radians(),
+            sky_pitch: self.sky_pitch_deg.to_radians(),
+            sky_roll: self.sky_roll_deg.to_radians(),
             shooting_stars_enabled: u32::from(self.shooting_stars_enabled),
             shooting_star_rate: self.shooting_star_rate.max(0.0),
             shooting_star_speed: self.shooting_star_speed.max(0.05),

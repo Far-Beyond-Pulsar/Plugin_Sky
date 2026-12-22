@@ -143,4 +143,8 @@ fn the_atmosphere_row_is_the_medium_then_the_layers() {
         std::mem::offset_of!(AtmosphereRow, sky_texture_roll),
         at(&layers, SKY_MEDIUM_BYTES as usize, "sky_texture_roll")
     );
+    assert_eq!(
+        std::mem::offset_of!(AtmosphereRow, sky_yaw),
+        at(&layers, SKY_MEDIUM_BYTES as usize, "sky_yaw")
+    );
 }

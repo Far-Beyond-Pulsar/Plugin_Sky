@@ -87,6 +87,26 @@ fn orientation_and_blend_reach_the_row() {
 }
 
 #[test]
+fn the_whole_night_skys_turn_reaches_the_row_and_old_levels_are_not_turned() {
+    let old: AtmosphereComponent =
+        serde_json::from_value(serde_json::json!({ "star_count": 500.0 })).unwrap();
+    let row = old.to_row();
+    assert_eq!((row.sky_yaw, row.sky_pitch, row.sky_roll), (0.0, 0.0, 0.0));
+    let turned = AtmosphereComponent {
+        sky_yaw_deg: 90.0,
+        sky_pitch_deg: -30.0,
+        sky_roll_deg: 15.0,
+        ..old
+    };
+    let row = turned.to_row();
+    assert!((row.sky_yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+    assert!((row.sky_pitch + 30f32.to_radians()).abs() < 1e-6);
+    assert!((row.sky_roll - 15f32.to_radians()).abs() < 1e-6);
+    let back = AtmosphereComponent::from_row(&row);
+    assert!((back.sky_pitch_deg + 30.0).abs() < 1e-4);
+}
+
+#[test]
 fn a_project_file_round_trips_and_no_file_shows_nothing() {
     let absolute = std::env::current_dir().unwrap().join("my_sky.exr");
     let sky = AtmosphereComponent {

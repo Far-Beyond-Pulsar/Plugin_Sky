@@ -449,3 +449,91 @@ fn a_flat_level_has_its_night_when_the_sun_is_under_the_world() {
     assert!(midnight < noon * 0.01);
     assert!(night_stars > STARRY);
 }
+
+/// Turning the sky one way shows what turning the camera the other way does:
+/// in space, away from the sun, nothing else is in the picture.
+#[test]
+fn a_turned_sky_carries_its_stars_and_its_panorama() {
+    let Some(gpu) = gpu() else { return };
+    let gpu = gpu.as_ref().unwrap();
+    let turn = [0.7f32, -0.4, 1.1];
+    let world_from_sky =
+        Mat3::from_cols_array_2d(&sky_texture::rotation(turn[0], turn[1], turn[2]));
+    let file = write_panorama();
+    let source = sky_texture::file_source(&file);
+    let at = Vec3::new(0.0, 0.0, 90.0);
+    let sun = Vec3::NEG_Z;
+    let look = Eye::looking(at, Vec3::new(0.3, 0.2, 1.0).normalize());
+    // The camera that sees, in a still sky, what `look` sees in the turned one.
+    let back = Eye {
+        at_km: at,
+        axes: world_from_sky.transpose() * look.axes,
+    };
+    let only_stars = planet();
+    let only_panorama = AtmosphereRow {
+        night_sky_enabled: 0,
+        sky_texture_source: source,
+        sky_texture_intensity: 1.0,
+        sky_texture_yaw: 0.3,
+        sky_texture_pitch: 0.2,
+        ..planet()
+    };
+    for (what, row) in [("stars", only_stars), ("panorama", only_panorama)] {
+        let still = picture(gpu, row, look, sun);
+        let turned = picture(
+            gpu,
+            AtmosphereRow {
+                sky_yaw: turn[0],
+                sky_pitch: turn[1],
+                sky_roll: turn[2],
+                ..row
+            },
+            look,
+            sun,
+        );
+        let expected = picture(gpu, row, back, sun);
+        let light = mean(&expected);
+        let off = |a: &[Vec3], b: &[Vec3]| {
+            mean(
+                &a.iter()
+                    .zip(b)
+                    .map(|(a, b)| (*a - *b).abs())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let (error, change) = (off(&turned, &expected), off(&turned, &still));
+        println!("{what}: light {light:.5}, off by {error:.6}, moved by {change:.5}");
+        assert!(light > 1e-4, "nothing to turn: {light}");
+        assert!(change > light * 0.2, "the {what} did not turn");
+        assert!(
+            error < light * 0.02,
+            "the {what} turned elsewhere: {error} of {light}"
+        );
+    }
+    let _ = std::fs::remove_file(file);
+}
+
+/// A panorama that differs in every direction: red around, green up.
+fn write_panorama() -> std::path::PathBuf {
+    let (w, h) = (256u32, 128u32);
+    let pixels: Vec<image::Rgb<f32>> = (0..h)
+        .flat_map(|y| {
+            (0..w).map(move |x| {
+                let around = (x as f32 + 0.5) / w as f32 * std::f32::consts::TAU;
+                image::Rgb([
+                    1.0 + (3.0 * around).sin(),
+                    (y as f32 + 0.5) / h as f32 * 2.0,
+                    1.0 + (5.0 * around).cos(),
+                ])
+            })
+        })
+        .collect();
+    let dir = std::env::temp_dir().join("pulsar_sky_tests");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{}_turned.hdr", std::process::id()));
+    let file = std::fs::File::create(&path).unwrap();
+    image::codecs::hdr::HdrEncoder::new(std::io::BufWriter::new(file))
+        .encode(&pixels, w as usize, h as usize)
+        .unwrap();
+    path
+}

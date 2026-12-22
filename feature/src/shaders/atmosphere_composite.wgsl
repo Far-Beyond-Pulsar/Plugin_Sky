@@ -281,7 +281,9 @@ fn meteor_radiance(d: vec3<f32>, pixel_angle: f32) -> vec3<f32> {
     return result;
 }
 
-// `pixel_angle`: the angle one pixel spans.
+// The stars and meteors along `d`, a direction in the night sky's own frame
+// (`SkyLayersFrame::night_from_world`). `pixel_angle`: the angle one pixel
+// spans.
 fn night_radiance(d: vec3<f32>, pixel_angle: f32) -> vec3<f32> {
     let p = layers.params;
     // No world-up cut: the caller hides the stars behind the planet.
@@ -319,29 +321,13 @@ fn night_radiance(d: vec3<f32>, pixel_angle: f32) -> vec3<f32> {
     return result;
 }
 
-// The panorama's orientation in the world: yaw about Y, then pitch about X,
-// then roll about Z (`sky_texture::rotation` is the CPU twin).
-fn sky_texture_rotation() -> mat3x3<f32> {
-    let p = layers.params;
-    let cy = cos(p.sky_texture_yaw);
-    let sy = sin(p.sky_texture_yaw);
-    let cx = cos(p.sky_texture_pitch);
-    let sx = sin(p.sky_texture_pitch);
-    let cz = cos(p.sky_texture_roll);
-    let sz = sin(p.sky_texture_roll);
-    let ry = mat3x3<f32>(vec3<f32>(cy, 0.0, -sy), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(sy, 0.0, cy));
-    let rx = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, cx, sx), vec3<f32>(0.0, -sx, cx));
-    let rz = mat3x3<f32>(vec3<f32>(cz, sz, 0.0), vec3<f32>(-sz, cz, 0.0), vec3<f32>(0.0, 0.0, 1.0));
-    return ry * rx * rz;
-}
-
 // The sky texture layer along `d` (before the air in front of it): the
 // panorama's linear radiance times intensity and opacity. `pixel_angle` is
 // the angle one pixel spans, for the mip level.
 fn sky_texture_radiance(d: vec3<f32>, pixel_angle: f32) -> vec3<f32> {
     let p = layers.params;
     if p.sky_texture_source == 0u || p.sky_texture_opacity <= 0.0 { return vec3<f32>(0.0); }
-    let t = transpose(sky_texture_rotation()) * d;
+    let t = layers.panorama_from_world * d;
     let uv = vec2<f32>(
         atan2(t.x, -t.z) / (2.0 * SKY_PI) + 0.5,
         0.5 - asin(clamp(t.y, -1.0, 1.0)) / SKY_PI);
@@ -444,7 +430,7 @@ fn composite(in: VertexOut) -> vec4<f32> {
             radiance += emitter_disk_radiance(d) * through;
             // Procedural stars (gated by `night_sky_enabled` inside).
             if darkness > 0.001 {
-                radiance += night_radiance(d, abs(pixel_angle)) * through * darkness;
+                radiance += night_radiance(layers.night_from_world * d, abs(pixel_angle)) * through * darkness;
             }
         }
         let clouds = clouds_in_front(in.uv, CLOUD_UNLIMITED);
