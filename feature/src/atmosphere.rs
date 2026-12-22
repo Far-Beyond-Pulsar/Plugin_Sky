@@ -76,7 +76,7 @@ pub const SKY_LAYERS: &str = "sky_layers";
 pub const SKY_LAYERS_BYTES: u64 = SKY_LAYERS_PARAMS_BYTES + 6 * 16 + 2 * 48;
 /// Bytes of the row's layers (`SkyLayers`): what follows the frame's medium
 /// in an [`AtmosphereRow`].
-pub const SKY_LAYERS_PARAMS_BYTES: u64 = 208;
+pub const SKY_LAYERS_PARAMS_BYTES: u64 = 224;
 /// Bytes of the frame's medium (`SkyMedium`) at the head of an
 /// [`AtmosphereRow`].
 pub const SKY_MEDIUM_BYTES: u64 = 112;
@@ -239,6 +239,12 @@ pub struct AtmosphereRow {
     pub sky_texture_yaw: f32,
     pub sky_texture_pitch: f32,
     pub sky_texture_roll: f32,
+    /// Aerial perspective's density over the air's own, less one (0: the
+    /// air as it is; zeroed rows are unchanged).
+    pub aerial_extra_density: f32,
+    pub aerial_pad0: f32,
+    pub aerial_pad1: f32,
+    pub aerial_pad2: f32,
     /// One-based scene light-list row (`row + 1`) of the directional light
     /// this atmosphere uses as its sky/cloud sun (`0` = brightest default).
     pub sun_light: u32,
@@ -260,7 +266,7 @@ unsafe impl pulsar_scenedb::Pod for AtmosphereRow {}
 pub const ATMOSPHERES: helio_core::BufferContract<AtmosphereRow> =
     helio_core::BufferContract::new("atmospheres");
 
-const _: () = assert!(std::mem::size_of::<AtmosphereRow>() == 320);
+const _: () = assert!(std::mem::size_of::<AtmosphereRow>() == 336);
 
 /// The row's words `resolve` hashes to know whether the tables built from it
 /// still hold: all but how the night sky is turned, which nothing but the

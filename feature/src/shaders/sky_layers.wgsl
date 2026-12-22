@@ -61,6 +61,12 @@ struct SkyLayers {
     sky_texture_yaw: f32,
     sky_texture_pitch: f32,
     sky_texture_roll: f32,
+    // Aerial perspective's density over the air's own, less one (0: as the
+    // air is).
+    aerial_extra_density: f32,
+    aerial_pad0: f32,
+    aerial_pad1: f32,
+    aerial_pad2: f32,
     // One-based scene light-list row (`row + 1`) of the sky's sun (`0` = brightest default).
     sun_light: u32,
     // How the night sky (stars, shooting stars, panorama) is turned in the
@@ -69,6 +75,19 @@ struct SkyLayers {
     sky_yaw: f32,
     sky_pitch: f32,
     sky_roll: f32,
+}
+
+// The air aerial perspective looks through: `air` with its scattering and
+// absorption scaled by `1 + extra` (`SkyLayers::aerial_extra_density`). The
+// sky, the sun's colour and the ambient light keep the air as it is.
+fn sky_aerial_air(air: SkyMedium, extra: f32) -> SkyMedium {
+    let k = max(1.0 + extra, 0.0);
+    var out = air;
+    out.rayleigh_scattering *= k;
+    out.mie_scattering *= k;
+    out.mie_absorption *= k;
+    out.ozone_absorption *= k;
+    return out;
 }
 
 // An atmosphere row as the sky's component stores it: the frame's medium,

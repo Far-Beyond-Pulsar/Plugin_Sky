@@ -61,6 +61,13 @@ pub struct AtmosphereComponent {
     /// Half the sun's apparent diameter.
     #[property(min = 0.01, max = 20.0, step = 0.01, category = "Atmosphere")]
     pub sun_angular_radius_deg: f32,
+    /// How thick the air looks in front of surfaces and clouds (aerial
+    /// perspective): 1 is the air as authored, which is physically clear (a
+    /// few percent over kilometres); higher hazes distant land more, 0
+    /// removes the haze. The sky, the sun and the ambient light do not
+    /// change.
+    #[property(min = 0.0, max = 100.0, step = 0.1, category = "Atmosphere")]
+    pub aerial_perspective_density: f32,
     /// Molecular (Rayleigh) scattering at the surface: what makes the sky blue.
     #[property(category = "Scattering")]
     pub rayleigh_scattering: [f32; 3],
@@ -273,6 +280,7 @@ impl AtmosphereComponent {
             thickness_km: row.top_radius - row.bottom_radius,
             ground_albedo: row.ground_albedo,
             sun_angular_radius_deg: row.sun_angular_radius.to_degrees(),
+            aerial_perspective_density: row.aerial_extra_density + 1.0,
             rayleigh_scattering: row.rayleigh_scattering,
             rayleigh_scale_height_km: row.rayleigh_scale_height,
             mie_scattering: row.mie_scattering,
@@ -478,6 +486,7 @@ impl AtmosphereComponent {
             sky_texture_yaw: self.sky_texture_yaw_deg.to_radians(),
             sky_texture_pitch: self.sky_texture_pitch_deg.to_radians(),
             sky_texture_roll: self.sky_texture_roll_deg.to_radians(),
+            aerial_extra_density: self.aerial_perspective_density.max(0.0) - 1.0,
             sun_light: self.sun_light,
             ..AtmosphereRow::earth()
         }

@@ -344,9 +344,10 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32) -> CloudTr
         let air_segment = sky_segment(sky_frame.params, eye, d, false);
         air_radiance = vec3<f32>(0.0);
         air_transmittance = 1.0;
+        let thick = sky_aerial_air(sky_frame.params, layers.params.aerial_extra_density);
         for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
             let base = i * 3u;
-            let air = sky_integrate(sky_frame.params, sky_frame.directional_lights[base].xyz,
+            let air = sky_integrate(thick, sky_frame.directional_lights[base].xyz,
                 transmittance_lut, multi_scattering_lut, lut_sampler, eye, d, air_segment.x,
                 max(min(out.front, air_segment.y), air_segment.x), CLOUD_SPACE_AIR_STEPS, false);
             air_radiance += air.radiance * sky_frame.directional_lights[base + 1u].rgb;
