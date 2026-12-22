@@ -74,6 +74,8 @@ struct TraceParams {
 @group(0) @binding(27) var<storage, read> directional_visibility_lights: array<u32>;
 // The frame's blue noise (`helio_frame_api::sampling`).
 @group(0) @binding(28) var frame_sampling_scalar: texture_2d_array<u32>;
+// The snippet's other mask. No entry point here reads it, so nothing binds it.
+@group(0) @binding(29) var frame_sampling_vec2: texture_2d_array<u32>;
 
 // Stored as the limit of a footprint that reaches the sky (km).
 const CLOUD_UNLIMITED: f32 = 60000.0;
