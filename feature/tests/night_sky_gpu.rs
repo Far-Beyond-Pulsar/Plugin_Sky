@@ -313,8 +313,7 @@ fn read(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<Vec3> {
         .collect()
 }
 
-/// A dense, steady night sky without shooting stars, which come and go with
-/// the clock.
+/// A dense, steady night sky without shooting stars.
 fn stars(row: AtmosphereRow) -> AtmosphereRow {
     AtmosphereRow {
         star_count: 20000.0,
@@ -453,7 +452,7 @@ fn a_flat_level_has_its_night_when_the_sun_is_under_the_world() {
 /// Turning the sky one way shows what turning the camera the other way does:
 /// in space, away from the sun, nothing else is in the picture.
 #[test]
-fn a_turned_sky_carries_its_stars_and_its_panorama() {
+fn a_turned_sky_carries_its_stars_its_shooting_stars_and_its_panorama() {
     let Some(gpu) = gpu() else { return };
     let gpu = gpu.as_ref().unwrap();
     let turn = [0.7f32, -0.4, 1.1];
@@ -463,13 +462,19 @@ fn a_turned_sky_carries_its_stars_and_its_panorama() {
     let source = sky_texture::file_source(&file);
     let at = Vec3::new(0.0, 0.0, 90.0);
     let sun = Vec3::NEG_Z;
-    let look = Eye::looking(at, Vec3::new(0.3, 0.2, 1.0).normalize());
-    // The camera that sees, in a still sky, what `look` sees in the turned one.
-    let back = Eye {
-        at_km: at,
-        axes: world_from_sky.transpose() * look.axes,
-    };
+    let away = Vec3::new(0.3, 0.2, 1.0).normalize();
     let only_stars = planet();
+    // As many as there can be, bright and with long trains. The frame's clock
+    // stands still here, so they do too. They are high in the sky's own up.
+    let only_shooting_stars = AtmosphereRow {
+        star_count: 0.0,
+        star_brightness: 40.0,
+        shooting_stars_enabled: 1,
+        shooting_star_rate: 6000.0,
+        shooting_star_length: 0.5,
+        ..planet()
+    };
+    let up = world_from_sky * Vec3::new(0.95, 0.9, 0.31).normalize();
     let only_panorama = AtmosphereRow {
         night_sky_enabled: 0,
         sky_texture_source: source,
@@ -478,7 +483,18 @@ fn a_turned_sky_carries_its_stars_and_its_panorama() {
         sky_texture_pitch: 0.2,
         ..planet()
     };
-    for (what, row) in [("stars", only_stars), ("panorama", only_panorama)] {
+    for (what, row, towards) in [
+        ("stars", only_stars, away),
+        ("shooting stars", only_shooting_stars, up),
+        ("panorama", only_panorama, away),
+    ] {
+        let look = Eye::looking(at, towards);
+        // The camera that sees, in a still sky, what `look` sees in the
+        // turned one.
+        let back = Eye {
+            at_km: at,
+            axes: world_from_sky.transpose() * look.axes,
+        };
         let still = picture(gpu, row, look, sun);
         let turned = picture(
             gpu,
@@ -502,7 +518,9 @@ fn a_turned_sky_carries_its_stars_and_its_panorama() {
             )
         };
         let (error, change) = (off(&turned, &expected), off(&turned, &still));
-        println!("{what}: light {light:.5}, off by {error:.6}, moved by {change:.5}");
+        println!(
+            "{what} towards {towards}: light {light:.5}, off by {error:.6}, moved by {change:.5}"
+        );
         assert!(light > 1e-4, "nothing to turn: {light}");
         assert!(change > light * 0.2, "the {what} did not turn");
         assert!(
