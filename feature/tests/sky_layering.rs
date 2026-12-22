@@ -49,6 +49,20 @@ fn composite_layers_the_panorama_under_the_procedural_sky() {
     assert!(body_of(COMPOSITE, "fn sky_texture_radiance").contains("sky_sampler"));
 }
 
+/// The density control thickens the air in front of surfaces and clouds, and
+/// leaves the sky's own tables alone (Pulsar-Native#2260).
+#[test]
+fn aerial_perspective_density_scales_only_the_air_in_front() {
+    for function in ["fn aerial_kernel", "fn sky_view_kernel", "fn sky_along"] {
+        assert_eq!(
+            body_of(LUTS, function).contains("sky_aerial_air"),
+            function == "fn aerial_kernel",
+            "{function}"
+        );
+    }
+    assert!(body_of(COMPOSITE, "fn march_from_space").contains("if limit <= 1.0e37"));
+}
+
 #[test]
 fn composite_keeps_every_directional_light() {
     for function in [

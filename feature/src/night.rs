@@ -24,7 +24,7 @@
 //! The functions here are the CPU twins of `sky_layers.wgsl` and
 //! `clouds_common.wgsl`: `tests/night.rs` holds the constants to each other.
 
-use crate::atmosphere::AtmosphereRow;
+use crate::atmosphere::{placement, AtmosphereRow};
 
 /// The tint of the night sky's fill (`CLOUD_NIGHT_TINT`), linear.
 pub const CLOUD_FILL_TINT: [f32; 3] = [0.55, 0.72, 1.0];
@@ -48,8 +48,21 @@ fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// The up that day and night are told by (`resolve`'s `local_up`): on a planet
+/// ([`placement::CENTER`]) the eye's own, away from the centre (`eye` is the
+/// eye relative to it); on a ground level world +Y wherever the eye is.
+pub fn local_up(placement: u32, eye: [f32; 3]) -> [f32; 3] {
+    let r = eye.iter().map(|c| c * c).sum::<f32>().sqrt();
+    if placement != placement::GROUND_AT_ORIGIN && r > 1e-6 {
+        eye.map(|c| c / r)
+    } else {
+        [0.0, 1.0, 0.0]
+    }
+}
+
 /// A directional light as the lighting sums it: the height of its direction
-/// (the `y` of the unit vector towards it) and its linear RGB radiance.
+/// over the horizon (the unit vector towards it along [`local_up`]) and its
+/// linear RGB radiance.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Light {
     pub toward_y: f32,

@@ -57,6 +57,9 @@ pub struct AtmosphereSourceRow {
     pub weather: [f32; 16],
     #[gpu]
     pub night: [f32; 16],
+    /// The aerial perspective density less one, then padding.
+    #[gpu]
+    pub air: [f32; 4],
     /// The sun (a `u32`: `row + 1`, `0` = brightest), then how the night sky
     /// is turned: yaw, pitch and roll (radians).
     #[gpu]
@@ -181,11 +184,28 @@ mod tests {
 
     #[test]
     fn rows_have_the_documented_word_counts() {
-        assert_eq!(std::mem::size_of::<AtmosphereSourceRow>(), 80 * 4);
-        assert_eq!(std::mem::size_of::<helio_pass_sky::AtmosphereRow>(), 80 * 4);
+        assert_eq!(std::mem::size_of::<AtmosphereSourceRow>(), 84 * 4);
+        assert_eq!(std::mem::size_of::<helio_pass_sky::AtmosphereRow>(), 84 * 4);
         assert_eq!(
             std::mem::size_of::<AtmosphereSourceRow>() as u64,
             helio_pass_sky::scene_rows::ATMOSPHERE_SOURCE_ROW_BYTES
+        );
+    }
+
+    /// Today's look is a density of 1, stored as zero so a zeroed row keeps it
+    /// (Pulsar-Native#2260).
+    #[test]
+    fn the_aerial_perspective_density_reaches_the_row() {
+        let mut atmosphere = AtmosphereComponent::default();
+        assert_eq!(atmosphere.aerial_perspective_density, 1.0);
+        assert_eq!(atmosphere.to_row().aerial_extra_density, 0.0);
+        atmosphere.aerial_perspective_density = 4.0;
+        let row = atmosphere.to_row();
+        assert_eq!(row.aerial_extra_density, 3.0);
+        assert_eq!(AtmosphereSourceRow::of(&atmosphere).air[0], 3.0);
+        assert_eq!(
+            AtmosphereComponent::from_row(&row).aerial_perspective_density,
+            4.0
         );
     }
 

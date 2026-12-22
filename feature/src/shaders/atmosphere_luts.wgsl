@@ -156,10 +156,10 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     let planet = relative * 0.001;
     let eye = -planet;
     let r = length(eye);
-    // Day and night by each light's height over the eye's own horizon (its
-    // up from the planet's centre), so a round planet has a night side and
-    // sunrises; a ground at the origin keeps world +Y.
-    let local_up = select(vec3<f32>(0.0, 1.0, 0.0), eye / r, r > 1e-6);
+    // Day and night by each light's height over the horizon. On a planet it is
+    // the eye's own (its up from the centre), so there is a night side and
+    // sunrises; a ground level is flat, its up world +Y wherever the eye is.
+    let local_up = select(vec3<f32>(0.0, 1.0, 0.0), eye / r, params.placement != 0u && r > 1e-6);
     var daylight = 0.0;
     for (var i = 0u; i < directional_count; i++) {
         let light = directional.lights[i];
@@ -385,6 +385,7 @@ fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     let range = frame.sun_illuminance.w;
     // Geometry the volume is sampled for may lie below the analytic ground.
     let segment = sky_segment(frame.params, eye, d, false);
+    let air = sky_aerial_air(frame.params, layers.params.aerial_extra_density);
     var radiance = vec3<f32>(0.0);
     var throughput = vec3<f32>(1.0);
     var t_prev = 0.0;
@@ -398,7 +399,8 @@ fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
             var step_transmittance = vec3<f32>(1.0);
             for (var i = 0u; i < frame.directional_light_count.x; i++) {
                 let base = i * 3u;
-                let s = integrate(frame.directional_lights[base].xyz, eye, d, a, b, 4.0);
+                let s = sky_integrate(air, frame.directional_lights[base].xyz, transmittance_lut,
+                    multi_scattering_lut, lut_sampler, eye, d, a, b, 4.0, true);
                 // The sun's single scattering is shadowed by the clouds over the
                 // step's middle (camera-relative metres); without a shadow map, 1.
                 var lit = 1.0;

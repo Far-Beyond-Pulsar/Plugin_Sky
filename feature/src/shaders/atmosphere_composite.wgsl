@@ -68,7 +68,11 @@ fn transmittance(r: f32, mu: f32) -> vec3<f32> {
 // `limit` km away, or (sky pixels, `limit` infinite) to the analytic ground,
 // whose sunlit albedo it then includes.
 fn march_from_space(eye: vec3<f32>, d: vec3<f32>, limit: f32) -> Scattering {
-    let p = frame.params;
+    var p = frame.params;
+    // In front of geometry this is aerial perspective; the sky is not.
+    if limit <= 1.0e37 {
+        p = sky_aerial_air(p, layers.params.aerial_extra_density);
+    }
     let segment = sky_segment(p, eye, d, limit > 1.0e37);
     let end = min(segment.y, limit);
     var out: Scattering;

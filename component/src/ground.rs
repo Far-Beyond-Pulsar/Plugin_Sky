@@ -84,6 +84,7 @@ pub fn sky_for_air(
         planet_radius_km: sky.planet_radius_km,
         sun_angular_radius_deg: sky.sun_angular_radius_deg,
         ground_albedo: sky.ground_albedo,
+        aerial_perspective_density: sky.aerial_perspective_density,
         rayleigh_scattering: times(
             preset.rayleigh_scattering,
             tint.map(|t| t.max(0.0) * density),

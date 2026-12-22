@@ -1,4 +1,6 @@
 //!use helio_prelude
+//!use frame_hash
+//!use frame_sampling
 //!use frame_sky
 //!use sky_layers
 //!use atmosphere_clouds
@@ -70,6 +72,10 @@ struct TraceParams {
 @group(0) @binding(26) var<storage, read> layers: SkyLayersFrame;
 // Active directional light IDs parallel to `directional_visibility` layers.
 @group(0) @binding(27) var<storage, read> directional_visibility_lights: array<u32>;
+// The frame's blue noise (`helio_frame_api::sampling`).
+@group(0) @binding(28) var frame_sampling_scalar: texture_2d_array<u32>;
+// The snippet's other mask. No entry point here reads it, so nothing binds it.
+@group(0) @binding(29) var frame_sampling_vec2: texture_2d_array<u32>;
 
 // Stored as the limit of a footprint that reaches the sky (km).
 const CLOUD_UNLIMITED: f32 = 60000.0;
@@ -111,8 +117,18 @@ const CLOUD_CLAMP_SIGMA: f32 = 1.5;
 // Steps of the air in front of the clouds from space.
 const CLOUD_SPACE_AIR_STEPS: f32 = 12.0;
 
-fn interleaved_gradient(p: vec2<f32>) -> f32 {
-    return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+// The frame's sampling dimension of the march's start (of the first traced
+// pixel of a block; the other three follow it).
+const CLOUD_JITTER_DIMENSION: u32 = 0x5c10u;
+
+// Where along its first step the ray of trace texel `texel` starts this
+// frame, in (0, 1). Blue noise over the trace lattice, not over the half-
+// resolution pixels: a pattern made for neighbouring pixels read every
+// second pixel degenerates into a low-frequency wave, seen as regular
+// stripes through the clouds. Each pixel of a block has its own dimension,
+// and its values are blue noise over its own traces (one in four frames).
+fn cloud_jitter(texel: vec2<u32>, frame: u32) -> f32 {
+    return frame_sample1(texel, frame >> 2u, CLOUD_JITTER_DIMENSION + (frame & 3u));
 }
 
 // The farthest depth under half-resolution pixel `p` (its 2x2 full-
@@ -330,9 +346,10 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32) -> CloudTr
         let air_segment = sky_segment(sky_frame.params, eye, d, false);
         air_radiance = vec3<f32>(0.0);
         air_transmittance = 1.0;
+        let thick = sky_aerial_air(sky_frame.params, layers.params.aerial_extra_density);
         for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
             let base = i * 3u;
-            let air = sky_integrate(sky_frame.params, sky_frame.directional_lights[base].xyz,
+            let air = sky_integrate(thick, sky_frame.directional_lights[base].xyz,
                 transmittance_lut, multi_scattering_lut, lut_sampler, eye, d, air_segment.x,
                 max(min(out.front, air_segment.y), air_segment.x), CLOUD_SPACE_AIR_STEPS, false);
             air_radiance += air.radiance * sky_frame.directional_lights[base + 1u].rgb;
@@ -360,7 +377,7 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
     result.front = limit;
     if sky_has_clouds(sky_frame.planet, layers) {
         // A different start along the ray each time the pixel is traced.
-        let jitter = fract(interleaved_gradient(vec2<f32>(p)) + f32(params.frame >> 2u) * 0.618034);
+        let jitter = cloud_jitter(id.xy, params.frame);
         let uv = (vec2<f32>(p) + 0.5) / vec2<f32>(params.half);
         result = trace_clouds(ray.xyz, limit, uv, jitter);
     }
