@@ -184,6 +184,13 @@ fn night_follows_light_brightness_not_a_horizon_test() {
     assert!(resolve.contains("sky_darkness_of(daylight)"));
     assert!(!COMPOSITE.contains("sky_is_night"));
     // Stars and the texture share the same fade.
-    assert!(COMPOSITE.contains("night_radiance(d, "));
-    assert!(COMPOSITE.contains("* layers.night.x"));
+    let composite = body_of(COMPOSITE, "fn composite");
+    assert!(composite.contains("let darkness = max(layers.night.x, "));
+    for layer in ["night_radiance(", "sky_texture_radiance("] {
+        let drawn = composite
+            .lines()
+            .find(|line| line.contains(layer))
+            .expect(layer);
+        assert!(drawn.contains("* darkness"), "{drawn}");
+    }
 }
