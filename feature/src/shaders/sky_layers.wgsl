@@ -63,9 +63,12 @@ struct SkyLayers {
     sky_texture_roll: f32,
     // One-based scene light-list row (`row + 1`) of the sky's sun (`0` = brightest default).
     sun_light: u32,
-    _sun_pad0: u32,
-    _sun_pad1: u32,
-    _sun_pad2: u32,
+    // How the night sky (stars, shooting stars, panorama) is turned in the
+    // world (`sky_orientation`). The row's last words, and the only ones
+    // outside its hash: nothing `resolve` gates is built from them.
+    sky_yaw: f32,
+    sky_pitch: f32,
+    sky_roll: f32,
 }
 
 // An atmosphere row as the sky's component stores it: the frame's medium,
@@ -92,6 +95,26 @@ struct SkyLayersFrame {
     // (`resolve` folds every directional light into it, once a frame): the
     // stars, the panorama and the clouds' night light fade by it. yzw unused.
     night: vec4<f32>,
+    // A world direction in the turned night sky (the stars and meteors), and
+    // in the panorama, which has its own orientation within that sky.
+    // `resolve` builds both once a frame.
+    night_from_world: mat3x3<f32>,
+    panorama_from_world: mat3x3<f32>,
+}
+
+// An orientation in the world (radians): yaw about Y, then pitch about X,
+// then roll about Z (`sky_texture::rotation` is the CPU twin).
+fn sky_orientation(yaw: f32, pitch: f32, roll: f32) -> mat3x3<f32> {
+    let cy = cos(yaw);
+    let sy = sin(yaw);
+    let cx = cos(pitch);
+    let sx = sin(pitch);
+    let cz = cos(roll);
+    let sz = sin(roll);
+    let ry = mat3x3<f32>(vec3<f32>(cy, 0.0, -sy), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(sy, 0.0, cy));
+    let rx = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, cx, sx), vec3<f32>(0.0, -sx, cx));
+    let rz = mat3x3<f32>(vec3<f32>(cz, sz, 0.0), vec3<f32>(-sz, cz, 0.0), vec3<f32>(0.0, 0.0, 1.0));
+    return ry * rx * rz;
 }
 
 // How much the scene's directional lights light the day: each light's
@@ -133,7 +156,8 @@ fn sky_is_celestial(emitter: vec4<f32>) -> bool {
 // planet weather's bake reads `rebuilt` to take its whole map or a slice.
 // Nothing reads it back on the CPU.
 struct SkyPlan {
-    // Hash of the atmosphere row `resolve` last found (never 0; 0: none yet,
+    // Hash of the atmosphere row `resolve` last found, but for how its night
+    // sky is turned (never 0; 0: none yet,
     // so the next row found counts as changed).
     row_hash: u32,
     // 1 on the frame the row's hash differs from `row_hash`'s.

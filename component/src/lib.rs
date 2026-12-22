@@ -57,9 +57,10 @@ pub struct AtmosphereSourceRow {
     pub weather: [f32; 16],
     #[gpu]
     pub night: [f32; 16],
-    /// `[sun_light, 0, 0, 0]` (`sun_light = row + 1`, `0` = brightest).
+    /// The sun (a `u32`: `row + 1`, `0` = brightest), then how the night sky
+    /// is turned: yaw, pitch and roll (radians).
     #[gpu]
-    pub sun_light: [u32; 4],
+    pub sun_and_turn: [f32; 4],
 }
 
 impl AtmosphereSourceRow {

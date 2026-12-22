@@ -74,7 +74,7 @@ pub fn file_path(code: u32) -> Option<PathBuf> {
 
 /// Texture-space orientation of the panorama in the world: yaw about Y, then
 /// pitch about X, then roll about Z (radians), as column-major columns.
-/// Mirrors `sky_texture_rotation` in `atmosphere_composite.wgsl`.
+/// Mirrors `sky_orientation` in `sky_layers.wgsl`.
 pub fn rotation(yaw: f32, pitch: f32, roll: f32) -> [[f32; 3]; 3] {
     let (sy, cy) = yaw.sin_cos();
     let (sx, cx) = pitch.sin_cos();

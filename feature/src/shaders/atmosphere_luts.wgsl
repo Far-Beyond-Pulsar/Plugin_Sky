@@ -16,7 +16,7 @@ struct Resolve {
     // x: how far the frame clock advanced (s), which the wind carries the
     // clouds over.
     clock: vec4<f32>,
-    // x: words of an atmosphere row.
+    // x: words of an atmosphere row; y: of them, those its hash covers.
     row_words: vec4<u32>,
     // The groups of each kernel that runs only on a change (`SkyPlan::args`
     // slots: transmittance, multiple scattering, sky table, sky radiance,
@@ -97,10 +97,12 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     let params = atmospheres[first].medium;
     var own = atmospheres[first].layers;
     // A row whose words differ from the last frame's rebuilds what is built
-    // from its parameters alone (the LUTs, the planet's weather).
+    // from its parameters alone (the LUTs, the planet's weather). How the
+    // night sky is turned is not hashed: a sky turning every frame rebuilds
+    // nothing.
     var hash = 2166136261u;
     let base = first * resolve_input.row_words.x;
-    for (var w = 0u; w < resolve_input.row_words.x; w++) {
+    for (var w = 0u; w < resolve_input.row_words.y; w++) {
         hash = (hash ^ atmosphere_words[base + w]) * 16777619u;
     }
     hash |= 1u;
@@ -210,6 +212,10 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     plan.args[6] = select(vec4<u32>(0u), resolve_input.groups[6], view_changed);
     layers.params = own;
     layers.night = vec4<f32>(sky_darkness_of(daylight), 0.0, 0.0, 0.0);
+    let night_from_world = transpose(sky_orientation(own.sky_yaw, own.sky_pitch, own.sky_roll));
+    layers.night_from_world = night_from_world;
+    layers.panorama_from_world =
+        transpose(sky_orientation(own.sky_texture_yaw, own.sky_texture_pitch, own.sky_texture_roll)) * night_from_world;
     // The wind carries the clouds' noise; each offset wraps to its noise's
     // period, so it never loses precision however long the clock runs.
     // The planet's weather's phase advances by the clock times the

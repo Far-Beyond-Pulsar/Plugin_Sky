@@ -3,9 +3,11 @@
 use helio_pass_sky::sky_texture::{
     build_image, decode, direction_to_uv, file_path, file_source, rotation, source, MAX_WIDTH,
 };
+use helio_pass_sky::AtmosphereRow;
 use std::path::{Path, PathBuf};
 
 const COMPOSITE: &str = include_str!("../src/shaders/atmosphere_composite.wgsl");
+const LAYERS: &str = include_str!("../src/shaders/sky_layers.wgsl");
 const LUTS: &str = include_str!("../src/shaders/atmosphere_luts.wgsl");
 
 fn body_of<'a>(source: &'a str, function: &str) -> &'a str {
@@ -25,7 +27,9 @@ fn composite_layers_the_panorama_under_the_procedural_sky() {
     let disks = COMPOSITE
         .find("radiance += directional_disk_radiance(d, through)")
         .unwrap();
-    let stars = COMPOSITE.find("radiance += night_radiance(d, ").unwrap();
+    let stars = COMPOSITE
+        .find("radiance += night_radiance(layers.night_from_world * d, ")
+        .unwrap();
     assert!(
         texture < disks && disks < stars,
         "panorama, then emitter disks, then stars"
@@ -70,10 +74,10 @@ fn composite_keeps_every_directional_light() {
 
 #[test]
 fn the_wgsl_orientation_matches_the_rust_reference() {
-    let wgsl = body_of(COMPOSITE, "fn sky_texture_rotation");
+    let wgsl = body_of(LAYERS, "fn sky_orientation");
     assert!(wgsl.contains("return ry * rx * rz;"));
     let sampled = body_of(COMPOSITE, "fn sky_texture_radiance");
-    assert!(sampled.contains("transpose(sky_texture_rotation()) * d"));
+    assert!(sampled.contains("layers.panorama_from_world * d"));
     assert!(sampled.contains("atan2(t.x, -t.z)"));
     assert!(sampled.contains("0.5 - asin(clamp(t.y, -1.0, 1.0))"));
 }
@@ -115,6 +119,29 @@ fn rotation_is_orthonormal() {
             assert!((dot - if a == b { 1.0 } else { 0.0 }).abs() < 1e-5);
         }
     }
+}
+
+/// How the night sky is turned is the row's last words, and the row's hash
+/// stops before them: a sky turning every frame rebuilds no table.
+#[test]
+fn a_turning_sky_is_outside_the_hash_that_rebuilds_the_tables() {
+    use helio_pass_sky::atmosphere::HASHED_ROW_WORDS;
+    let row = AtmosphereRow::earth();
+    let turned = AtmosphereRow {
+        sky_yaw: 1.0,
+        sky_pitch: 2.0,
+        sky_roll: 3.0,
+        ..row
+    };
+    let hashed = |row: &AtmosphereRow| {
+        bytemuck::cast_slice::<u8, u32>(bytemuck::bytes_of(row))[..HASHED_ROW_WORDS].to_vec()
+    };
+    assert_eq!(hashed(&row), hashed(&turned));
+    assert_eq!(
+        (HASHED_ROW_WORDS + 3) * 4,
+        std::mem::size_of::<AtmosphereRow>()
+    );
+    assert!(body_of(LUTS, "fn resolve").contains("w < resolve_input.row_words.y"));
 }
 
 #[test]
@@ -184,6 +211,13 @@ fn night_follows_light_brightness_not_a_horizon_test() {
     assert!(resolve.contains("sky_darkness_of(daylight)"));
     assert!(!COMPOSITE.contains("sky_is_night"));
     // Stars and the texture share the same fade.
-    assert!(COMPOSITE.contains("night_radiance(d, "));
-    assert!(COMPOSITE.contains("* layers.night.x"));
+    let composite = body_of(COMPOSITE, "fn composite");
+    assert!(composite.contains("let darkness = max(layers.night.x, "));
+    for layer in ["night_radiance(", "sky_texture_radiance("] {
+        let drawn = composite
+            .lines()
+            .find(|line| line.contains(layer))
+            .expect(layer);
+        assert!(drawn.contains("* darkness"), "{drawn}");
+    }
 }

@@ -71,8 +71,9 @@ pub use helio_frame_api::lighting::sky::{
 /// with the frame's sky ([`SKY_FRAME`]) from the same row; read only by the
 /// sky's passes.
 pub const SKY_LAYERS: &str = "sky_layers";
-/// Bytes of `SkyLayersFrame`: the row's layers, five wind offsets, then the night.
-pub const SKY_LAYERS_BYTES: u64 = SKY_LAYERS_PARAMS_BYTES + 6 * 16;
+/// Bytes of `SkyLayersFrame`: the row's layers, five wind offsets, the
+/// night, then the night sky's and the panorama's turns.
+pub const SKY_LAYERS_BYTES: u64 = SKY_LAYERS_PARAMS_BYTES + 6 * 16 + 2 * 48;
 /// Bytes of the row's layers (`SkyLayers`): what follows the frame's medium
 /// in an [`AtmosphereRow`].
 pub const SKY_LAYERS_PARAMS_BYTES: u64 = 208;
@@ -233,7 +234,7 @@ pub struct AtmosphereRow {
     pub sky_texture_intensity: f32,
     /// How much of the panorama is added over the atmosphere (0..1).
     pub sky_texture_opacity: f32,
-    /// Orientation of the panorama in the world (radians): yaw about Y,
+    /// Orientation of the panorama in the night sky (radians): yaw about Y,
     /// then pitch about X, then roll about Z.
     pub sky_texture_yaw: f32,
     pub sky_texture_pitch: f32,
@@ -241,7 +242,13 @@ pub struct AtmosphereRow {
     /// One-based scene light-list row (`row + 1`) of the directional light
     /// this atmosphere uses as its sky/cloud sun (`0` = brightest default).
     pub sun_light: u32,
-    pub _pad_sun_light: [u32; 3],
+    /// How the night sky (stars, shooting stars and panorama together) is
+    /// turned in the world (radians): yaw about Y, then pitch about X, then
+    /// roll about Z. The row's last words, outside the hash that rebuilds
+    /// the atmosphere's tables ([`HASHED_ROW_WORDS`]).
+    pub sky_yaw: f32,
+    pub sky_pitch: f32,
+    pub sky_roll: f32,
 }
 
 // SAFETY: a `#[repr(C)]` bytemuck `Pod` row: no padding bytes, any bit
@@ -254,6 +261,11 @@ pub const ATMOSPHERES: helio_core::BufferContract<AtmosphereRow> =
     helio_core::BufferContract::new("atmospheres");
 
 const _: () = assert!(std::mem::size_of::<AtmosphereRow>() == 320);
+
+/// The row's words `resolve` hashes to know whether the tables built from it
+/// still hold: all but how the night sky is turned, which nothing but the
+/// composite reads, so a sky turning every frame rebuilds nothing.
+pub const HASHED_ROW_WORDS: usize = std::mem::offset_of!(AtmosphereRow, sky_yaw) / 4;
 
 impl Default for AtmosphereRow {
     fn default() -> Self {
@@ -605,7 +617,7 @@ struct ResolveUniform {
     origin_lo: [f32; 4],
     /// x: the frame clock's advance (s).
     clock: [f32; 4],
-    /// x: words of an atmosphere row.
+    /// x: words of an atmosphere row; y: [`HASHED_ROW_WORDS`].
     row_words: [u32; 4],
     /// The groups of the dispatches gated by the plan, by slot, then the
     /// planet weather's slice.
@@ -1188,7 +1200,12 @@ impl RenderPass for AtmospherePass {
             origin_hi: hi.extend(0.0).to_array(),
             origin_lo: lo.extend(0.0).to_array(),
             clock: [ctx.time_delta, f32::from(self.xr_mode), 0.0, 0.0],
-            row_words: [(std::mem::size_of::<AtmosphereRow>() / 4) as u32, 0, 0, 0],
+            row_words: [
+                (std::mem::size_of::<AtmosphereRow>() / 4) as u32,
+                HASHED_ROW_WORDS as u32,
+                0,
+                0,
+            ],
             groups: self.plan_groups(),
         };
         ctx.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));

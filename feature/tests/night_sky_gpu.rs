@@ -1,0 +1,557 @@
+//! The night sky as the frame shows it: the atmosphere's pass and its
+//! composite run in a render graph on a real device, and the picture is read
+//! back. What the stars and the panorama add is judged alone, as the
+//! difference between the same frame with and without them. Skipped without
+//! a GPU.
+
+use std::cell::{Cell, RefCell};
+use std::sync::Arc;
+
+use bytemuck::Zeroable;
+use glam::{Mat3, Mat4, Vec3};
+use helio_core::{
+    BufferHandle, BufferKey, GpuCameraUniforms, RenderGraph, ResourceKey, SceneBufferProjection,
+    SceneInput,
+};
+use helio_frame_api::color::SCENE_COLOR;
+use helio_light_api::{DirectionalLight, DirectionalLights, DIRECTIONAL_LIGHTS};
+use helio_pass_sky::{sky_texture, AtmosphereCompositePass, AtmospherePass, AtmosphereRow};
+
+/// Side of the picture, and its field of view: a pixel is about the size of
+/// a star.
+const SIDE: u32 = 192;
+const FOV: f32 = 0.9;
+
+/// The planet of the tests: 20 km of rock under 30 km of air at the origin.
+const PLANET_KM: f32 = 20.0;
+const AIR_KM: f32 = 30.0;
+
+struct Gpu {
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+    /// The sky's passes, kept from picture to picture, and the frames drawn.
+    graph: RefCell<RenderGraph>,
+    frames: Cell<u64>,
+}
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// One device for the file, and one test at a time on it
+/// (Pulsar-Native#1647).
+fn gpu() -> Option<std::sync::MutexGuard<'static, Option<Gpu>>> {
+    static GPU: std::sync::LazyLock<std::sync::Mutex<Option<Gpu>>> =
+        std::sync::LazyLock::new(|| {
+            std::sync::Mutex::new((|| {
+                let instance = wgpu::Instance::new(helio_core::wgpu_instance_descriptor());
+                let adapter =
+                    pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+                let (device, queue) =
+                    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                        required_limits: adapter.limits(),
+                        ..Default::default()
+                    }))
+                    .ok()?;
+                let (device, queue) = (Arc::new(device), Arc::new(queue));
+                let mut graph = RenderGraph::new(&device, &queue);
+                graph.add_pass(Box::new(AtmospherePass::new(&device)));
+                graph.add_pass(Box::new(AtmosphereCompositePass::new(
+                    &device, FORMAT, false,
+                )));
+                graph.lock(SIDE, SIDE);
+                Some(Gpu {
+                    device,
+                    queue,
+                    graph: RefCell::new(graph),
+                    frames: Cell::new(0),
+                })
+            })())
+        });
+    let guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        eprintln!("no GPU adapter; skipping");
+        return None;
+    }
+    Some(guard)
+}
+
+struct Input<'a> {
+    gpu: &'a Gpu,
+    camera: wgpu::Buffer,
+    camera_data: GpuCameraUniforms,
+    buffers: SceneBufferProjection,
+    frame: u64,
+}
+
+impl SceneInput for Input<'_> {
+    fn world_origin(&self) -> glam::DVec3 {
+        glam::DVec3::ZERO
+    }
+    fn device(&self) -> &Arc<wgpu::Device> {
+        &self.gpu.device
+    }
+    fn queue(&self) -> &Arc<wgpu::Queue> {
+        &self.gpu.queue
+    }
+    fn frame_count(&self) -> u64 {
+        self.frame
+    }
+    fn camera(&self) -> &wgpu::Buffer {
+        &self.camera
+    }
+    fn camera_data(&self) -> &GpuCameraUniforms {
+        &self.camera_data
+    }
+    fn camera_generation(&self) -> u64 {
+        0
+    }
+    fn scene_buffers(&self) -> &SceneBufferProjection {
+        &self.buffers
+    }
+}
+
+fn storage(gpu: &Gpu, label: &str, bytes: &[u8]) -> wgpu::Buffer {
+    use wgpu::util::DeviceExt;
+    gpu.device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytes,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::UNIFORM
+                | wgpu::BufferUsages::COPY_SRC,
+        })
+}
+
+/// Where the eye is (km from the world's origin) and which way it looks: the
+/// world directions of its right, up and backward axes.
+#[derive(Clone, Copy)]
+struct Eye {
+    at_km: Vec3,
+    axes: Mat3,
+}
+
+impl Eye {
+    fn looking(at_km: Vec3, forward: Vec3) -> Self {
+        let up = if forward.y.abs() > 0.9 {
+            Vec3::X
+        } else {
+            Vec3::Y
+        };
+        let right = forward.cross(up).normalize();
+        Self {
+            at_km,
+            axes: Mat3::from_cols(right, right.cross(forward), -forward),
+        }
+    }
+}
+
+/// The frame's colour for one sun of radiance 20 towards `sun`, linear, row
+/// by row. The frames before the last let the panorama arrive when `row`
+/// has one.
+fn picture(gpu: &Gpu, row: AtmosphereRow, eye: Eye, sun: Vec3) -> Vec<Vec3> {
+    let mut lights = DirectionalLights::zeroed();
+    lights.lights[0] = DirectionalLight {
+        toward: sun.normalize().extend(1.0).to_array(),
+        radiance: [20.0, 20.0, 20.0, 0.0],
+        disk: [0.0; 4],
+    };
+    lights.lights[0].set_light_row(None);
+    lights.count = [1, 0, 0, 0];
+    let mut camera = GpuCameraUniforms::zeroed();
+    camera.view = Mat4::from_mat3(eye.axes.transpose()).to_cols_array();
+    let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(FOV, 1.0, 0.1);
+    camera.proj = proj.to_cols_array();
+    let view_proj = proj * Mat4::from_cols_array(&camera.view);
+    camera.view_proj = view_proj.to_cols_array();
+    camera.inv_view_proj = view_proj.inverse().to_cols_array();
+    camera.position_near = (eye.at_km * 1000.0).extend(0.1).to_array();
+
+    let atmospheres = storage(gpu, "atmospheres", bytemuck::bytes_of(&row));
+    let directional = storage(gpu, "directional", bytemuck::bytes_of(&lights));
+    let handle = |buffer: &wgpu::Buffer| BufferHandle {
+        buffer: buffer.clone(),
+        epoch: 0,
+        row_bytes: buffer.size(),
+        // Another picture's rows are other content.
+        content_generation: gpu.frames.get() + 1,
+    };
+    let mut input = Input {
+        gpu,
+        camera: storage(gpu, "cameras", bytemuck::cast_slice(&[camera, camera])),
+        camera_data: camera,
+        buffers: SceneBufferProjection::from_handles([
+            (BufferKey::of("atmospheres"), handle(&atmospheres)),
+            (BufferKey::of(DIRECTIONAL_LIGHTS), handle(&directional)),
+        ]),
+        frame: gpu.frames.get(),
+    };
+    let texture = |format, usage| {
+        gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: SIDE,
+                height: SIDE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | usage,
+            view_formats: &[],
+        })
+    };
+    let color = texture(FORMAT, wgpu::TextureUsages::COPY_SRC);
+    let color_view = color.create_view(&Default::default());
+    // Zero, as wgpu clears it: nothing drawn, sky everywhere.
+    let depth = texture(
+        wgpu::TextureFormat::Depth32Float,
+        wgpu::TextureUsages::empty(),
+    )
+    .create_view(&Default::default());
+
+    sky_texture::set_requested(row.sky_texture_source);
+    let mut graph = gpu.graph.borrow_mut();
+    let mut draw = || {
+        let mut resources = helio_core::ResourceRegistry::empty();
+        resources.write_texture_view(ResourceKey::new(SCENE_COLOR), &color_view, "test");
+        graph
+            .execute_with_registry(&input, &color_view, &depth, &mut resources)
+            .expect("the frame renders");
+        input.frame += 1;
+        gpu.frames.set(input.frame);
+        read(gpu, &color)
+    };
+    // The pipelines and the panorama arrive in the background: the picture
+    // is ready once the sky covers what the target held before, the panorama
+    // shows, and it holds still.
+    unset(gpu, &color_view);
+    let ready = |picture: &[Vec3]| {
+        picture.iter().all(|c| *c != UNSET)
+            && (row.sky_texture_source == sky_texture::source::NONE || mean(picture) > 0.0)
+    };
+    let start = std::time::Instant::now();
+    let mut last = draw();
+    let mut still = 0;
+    while still < 8 {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(60),
+            "the picture never settled"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let next = draw();
+        still = if next == last && ready(&next) {
+            still + 1
+        } else {
+            0
+        };
+        last = next;
+    }
+    sky_texture::set_requested(sky_texture::source::NONE);
+    last
+}
+
+/// What the target holds until the sky is drawn: brighter than any of it.
+const UNSET: Vec3 = Vec3::splat(4096.0);
+
+fn unset(gpu: &Gpu, target: &wgpu::TextureView) {
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color {
+                    r: UNSET.x as f64,
+                    g: UNSET.y as f64,
+                    b: UNSET.z as f64,
+                    a: 1.0,
+                }),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    gpu.queue.submit([encoder.finish()]);
+}
+
+fn read(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<Vec3> {
+    let row_bytes = SIDE * 8;
+    assert_eq!(row_bytes % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0);
+    let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(row_bytes * SIDE),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row_bytes),
+                rows_per_image: None,
+            },
+        },
+        texture.size(),
+    );
+    gpu.queue.submit([encoder.finish()]);
+    staging
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+    let bytes = staging.slice(..).get_mapped_range().unwrap();
+    bytemuck::cast_slice::<u8, [half::f16; 4]>(&bytes)
+        .iter()
+        .map(|p| Vec3::new(p[0].to_f32(), p[1].to_f32(), p[2].to_f32()))
+        .collect()
+}
+
+/// A dense, steady night sky without shooting stars.
+fn stars(row: AtmosphereRow) -> AtmosphereRow {
+    AtmosphereRow {
+        star_count: 20000.0,
+        star_twinkle_fraction: 0.0,
+        shooting_stars_enabled: 0,
+        ..row
+    }
+}
+
+fn planet() -> AtmosphereRow {
+    let mut row = stars(AtmosphereRow::earth()).around_planet([0.0; 3], 0.0);
+    row.bottom_radius = PLANET_KM;
+    row.top_radius = PLANET_KM + AIR_KM;
+    row
+}
+
+fn mean(picture: &[Vec3]) -> f32 {
+    picture.iter().map(|c| c.element_sum() / 3.0).sum::<f32>() / picture.len() as f32
+}
+
+/// The picture's mean without the stars, and how many pixels stars light
+/// (by more than a hundredth, which the eye adapted to a night sees).
+fn sky_and_stars(gpu: &Gpu, row: AtmosphereRow, eye: Eye, sun: Vec3) -> (f32, usize) {
+    let with = picture(gpu, row, eye, sun);
+    let without = picture(
+        gpu,
+        AtmosphereRow {
+            night_sky_enabled: 0,
+            ..row
+        },
+        eye,
+        sun,
+    );
+    let lit = with
+        .iter()
+        .zip(&without)
+        .filter(|(a, b)| (**a - **b).max_element() > 0.01)
+        .count();
+    (mean(&without), lit)
+}
+
+/// The fewest pixels stars light in a picture that shows them.
+const STARRY: usize = 40;
+
+/// 60 degrees up over the world's horizon.
+const HIGH_SUN: Vec3 = Vec3::new(0.5, 0.866_025_4, 0.0);
+
+#[test]
+fn a_camera_in_space_sees_stars_all_around_with_the_sun_up() {
+    let Some(gpu) = gpu() else { return };
+    let gpu = gpu.as_ref().unwrap();
+    // Beside the planet, 90 km from its centre, away from the sun's axis.
+    let at = Vec3::new(0.0, 0.0, 90.0);
+    let looks = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z];
+    let seen = looks.map(|look| {
+        let (_, stars) = sky_and_stars(gpu, planet(), Eye::looking(at, look), HIGH_SUN);
+        println!("towards {look}: stars light {stars} pixels");
+        stars
+    });
+    // Alike all around: below the world's horizon as above it.
+    for (look, stars) in looks.iter().zip(seen) {
+        assert!(stars > STARRY, "{stars} star pixels towards {look}");
+    }
+    // And none through the rock, which fills the middle of the view.
+    let row = planet();
+    let at_planet = Eye::looking(at, Vec3::NEG_Z);
+    let with = picture(gpu, row, at_planet, HIGH_SUN);
+    let without = picture(
+        gpu,
+        AtmosphereRow {
+            night_sky_enabled: 0,
+            ..row
+        },
+        at_planet,
+        HIGH_SUN,
+    );
+    // The planet spans asin(20 / 90) = 0.224 rad of the 0.45 to each side.
+    let rock = (0.224f32.tan() / (FOV * 0.5).tan() * 0.95 * SIDE as f32 * 0.5) as i32;
+    for (i, (a, b)) in with.iter().zip(&without).enumerate() {
+        let (x, y) = (i as u32 % SIDE, i as u32 / SIDE);
+        let (dx, dy) = (x as i32 - SIDE as i32 / 2, y as i32 - SIDE as i32 / 2);
+        if dx * dx + dy * dy < rock * rock {
+            assert_eq!(a, b, "a star through the planet at {x}, {y}");
+        }
+    }
+}
+
+#[test]
+fn the_side_away_from_the_sun_has_night_and_the_side_under_it_day() {
+    let Some(gpu) = gpu() else { return };
+    let gpu = gpu.as_ref().unwrap();
+    // Standing on the ground at either end of the sun's axis, looking up.
+    let toward = HIGH_SUN;
+    let ground = PLANET_KM + 0.002;
+    let (day, day_stars) =
+        sky_and_stars(gpu, planet(), Eye::looking(toward * ground, toward), toward);
+    let (night, night_stars) = sky_and_stars(
+        gpu,
+        planet(),
+        Eye::looking(-toward * ground, -toward),
+        toward,
+    );
+    println!("day {day:.5} + {day_stars} star pixels; night {night:.5} + {night_stars}");
+    assert!(day > 0.05, "the day side's sky is dark: {day}");
+    assert_eq!(day_stars, 0, "stars at noon");
+    assert!(
+        night < day * 0.01,
+        "the night side's sky is {night} of {day}"
+    );
+    assert!(night_stars > STARRY, "no stars on the night side");
+}
+
+#[test]
+fn a_flat_level_has_its_night_when_the_sun_is_under_the_world() {
+    let Some(gpu) = gpu() else { return };
+    let gpu = gpu.as_ref().unwrap();
+    let row = stars(AtmosphereRow::earth());
+    let eye = Eye::looking(
+        Vec3::new(0.0, 0.002, 0.0),
+        Vec3::new(0.0, 0.7, -0.7).normalize(),
+    );
+    let at = |elevation: f32| {
+        let e = elevation.to_radians();
+        let (sky, stars) = sky_and_stars(gpu, row, eye, Vec3::new(e.cos(), e.sin(), 0.0));
+        println!("sun {elevation} degrees up: sky {sky:.5}, {stars} star pixels");
+        (sky, stars)
+    };
+    let (noon, day_stars) = at(60.0);
+    assert!(noon > 0.05);
+    assert_eq!(day_stars, 0, "stars at noon");
+    let (midnight, night_stars) = at(-60.0);
+    assert!(midnight < noon * 0.01);
+    assert!(night_stars > STARRY);
+}
+
+/// Turning the sky one way shows what turning the camera the other way does:
+/// in space, away from the sun, nothing else is in the picture.
+#[test]
+fn a_turned_sky_carries_its_stars_its_shooting_stars_and_its_panorama() {
+    let Some(gpu) = gpu() else { return };
+    let gpu = gpu.as_ref().unwrap();
+    let turn = [0.7f32, -0.4, 1.1];
+    let world_from_sky =
+        Mat3::from_cols_array_2d(&sky_texture::rotation(turn[0], turn[1], turn[2]));
+    let file = write_panorama();
+    let source = sky_texture::file_source(&file);
+    let at = Vec3::new(0.0, 0.0, 90.0);
+    let sun = Vec3::NEG_Z;
+    let away = Vec3::new(0.3, 0.2, 1.0).normalize();
+    let only_stars = planet();
+    // As many as there can be, bright and with long trains. The frame's clock
+    // stands still here, so they do too. They are high in the sky's own up.
+    let only_shooting_stars = AtmosphereRow {
+        star_count: 0.0,
+        star_brightness: 40.0,
+        shooting_stars_enabled: 1,
+        shooting_star_rate: 6000.0,
+        shooting_star_length: 0.5,
+        ..planet()
+    };
+    let up = world_from_sky * Vec3::new(0.95, 0.9, 0.31).normalize();
+    let only_panorama = AtmosphereRow {
+        night_sky_enabled: 0,
+        sky_texture_source: source,
+        sky_texture_intensity: 1.0,
+        sky_texture_yaw: 0.3,
+        sky_texture_pitch: 0.2,
+        ..planet()
+    };
+    for (what, row, towards) in [
+        ("stars", only_stars, away),
+        ("shooting stars", only_shooting_stars, up),
+        ("panorama", only_panorama, away),
+    ] {
+        let look = Eye::looking(at, towards);
+        // The camera that sees, in a still sky, what `look` sees in the
+        // turned one.
+        let back = Eye {
+            at_km: at,
+            axes: world_from_sky.transpose() * look.axes,
+        };
+        let still = picture(gpu, row, look, sun);
+        let turned = picture(
+            gpu,
+            AtmosphereRow {
+                sky_yaw: turn[0],
+                sky_pitch: turn[1],
+                sky_roll: turn[2],
+                ..row
+            },
+            look,
+            sun,
+        );
+        let expected = picture(gpu, row, back, sun);
+        let light = mean(&expected);
+        let off = |a: &[Vec3], b: &[Vec3]| {
+            mean(
+                &a.iter()
+                    .zip(b)
+                    .map(|(a, b)| (*a - *b).abs())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let (error, change) = (off(&turned, &expected), off(&turned, &still));
+        println!(
+            "{what} towards {towards}: light {light:.5}, off by {error:.6}, moved by {change:.5}"
+        );
+        assert!(light > 1e-4, "nothing to turn: {light}");
+        assert!(change > light * 0.2, "the {what} did not turn");
+        assert!(
+            error < light * 0.02,
+            "the {what} turned elsewhere: {error} of {light}"
+        );
+    }
+    let _ = std::fs::remove_file(file);
+}
+
+/// A panorama that differs in every direction: red around, green up.
+fn write_panorama() -> std::path::PathBuf {
+    let (w, h) = (256u32, 128u32);
+    let pixels: Vec<image::Rgb<f32>> = (0..h)
+        .flat_map(|y| {
+            (0..w).map(move |x| {
+                let around = (x as f32 + 0.5) / w as f32 * std::f32::consts::TAU;
+                image::Rgb([
+                    1.0 + (3.0 * around).sin(),
+                    (y as f32 + 0.5) / h as f32 * 2.0,
+                    1.0 + (5.0 * around).cos(),
+                ])
+            })
+        })
+        .collect();
+    let dir = std::env::temp_dir().join("pulsar_sky_tests");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{}_turned.hdr", std::process::id()));
+    let file = std::fs::File::create(&path).unwrap();
+    image::codecs::hdr::HdrEncoder::new(std::io::BufWriter::new(file))
+        .encode(&pixels, w as usize, h as usize)
+        .unwrap();
+    path
+}
