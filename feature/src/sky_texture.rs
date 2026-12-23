@@ -25,11 +25,11 @@
 //! the panorama in the world. [`direction_to_uv`] and [`rotation`] mirror the
 //! WGSL in `atmosphere_composite.wgsl`.
 
+pub use crate::row::source;
+pub use crate::texture_files::{file_path, file_source};
 use std::collections::HashSet;
 use std::sync::{mpsc, Mutex};
 use std::time::SystemTime;
-pub use crate::row::source;
-pub use crate::texture_files::{file_path, file_source};
 
 /// Widest panorama kept; wider ones are halved until they fit.
 pub const MAX_WIDTH: u32 = 4096;

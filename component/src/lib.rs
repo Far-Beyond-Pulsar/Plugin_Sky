@@ -24,7 +24,7 @@ pub use rows::*;
 
 pub mod component;
 pub mod ground;
-pub use ground::{AirPreset, same_sky, sky_for_air, sky_on_ground};
+pub use ground::{same_sky, sky_for_air, sky_on_ground, AirPreset};
 
 pub use component::*;
 
@@ -55,4 +55,3 @@ pub fn level_atmosphere(world: &World) -> Option<(Entity, Entity)> {
         pulsar_scene_model::attachments::owner_of(world, instance)?,
     ))
 }
-
