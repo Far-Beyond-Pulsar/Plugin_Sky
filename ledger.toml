@@ -36,7 +36,7 @@ status = "verified"
 
 [[schema]]
 type = "AtmosphereSourceRow"
-path = "sky_component::AtmosphereSourceRow"
+path = "sky_component::rows::AtmosphereSourceRow"
 buffers = ["atmosphere_sources"]
 clears_on_remove = true
 releases_var_len = false
