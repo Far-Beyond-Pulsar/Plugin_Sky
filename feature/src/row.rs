@@ -186,7 +186,9 @@ pub struct AtmosphereRow {
     pub constellation_reach: f32,
     /// How strongly bright pairs win over faint ones (0: all alike).
     pub constellation_selectivity: f32,
-    pub night_pad0: f32,
+    /// Non-zero: the clouds take none of the sun's light from what lies under
+    /// them (a zeroed row: they shade it).
+    pub clouds_unshaded_sun: u32,
     pub night_pad1: f32,
     pub night_pad2: f32,
 }

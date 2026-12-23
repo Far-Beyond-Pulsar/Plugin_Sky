@@ -87,7 +87,8 @@ struct SkyLayers {
     constellation_brightness: f32,
     constellation_reach: f32,
     constellation_selectivity: f32,
-    night_pad0: f32,
+    // Non-zero: the clouds publish no shadow (`cloud_shadow_resolve`).
+    clouds_unshaded_sun: u32,
     night_pad1: f32,
     night_pad2: f32,
 }

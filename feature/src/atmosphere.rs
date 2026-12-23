@@ -116,8 +116,9 @@ const _: () = assert!(std::mem::size_of::<AtmosphereRow>() == 384);
 
 /// The row's words `resolve` hashes to know whether the tables built from it
 /// still hold: all but how the night sky is turned and what follows it (the
-/// shooting stars' style and the constellation lines), which nothing but the
-/// composite reads, so changing them every frame rebuilds nothing.
+/// shooting stars' style, the constellation lines, whether the clouds shade the
+/// sun), which no table is built from, so changing them every frame rebuilds
+/// nothing.
 pub const HASHED_ROW_WORDS: usize = std::mem::offset_of!(AtmosphereRow, sky_yaw) / 4;
 
 const TRANSMITTANCE: [u32; 2] = [256, 64];

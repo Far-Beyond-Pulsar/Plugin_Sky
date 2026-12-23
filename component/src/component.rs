@@ -110,6 +110,11 @@ pub struct AtmosphereComponent {
     /// A layer of clouds over the surface.
     #[property(category = "Clouds")]
     pub clouds_enabled: bool,
+    /// The clouds take light from the sun on the ground, in fog and in the air
+    /// under them. Off: the clouds look the same, but the sun reaches
+    /// everything as if the sky were clear.
+    #[property(category = "Clouds", label = "Clouds Shade the Sun")]
+    pub clouds_shade_the_sun: bool,
     /// The layer's bottom and top above the surface.
     #[property(min = 0.0, max = 100.0, step = 0.05, category = "Clouds")]
     pub cloud_bottom_km: f32,
@@ -343,6 +348,7 @@ impl AtmosphereComponent {
             ozone_center_km: row.ozone_center,
             ozone_width_km: row.ozone_width,
             clouds_enabled: row.clouds_enabled != 0,
+            clouds_shade_the_sun: row.clouds_unshaded_sun == 0,
             cloud_bottom_km: row.cloud_bottom,
             cloud_top_km: row.cloud_top,
             cloud_coverage: row.cloud_coverage,
@@ -565,6 +571,7 @@ impl AtmosphereComponent {
             sky_texture_roll: self.sky_texture_roll_deg.to_radians(),
             aerial_extra_density: self.aerial_perspective_density.max(0.0) - 1.0,
             sun_light: self.sun_light,
+            clouds_unshaded_sun: u32::from(!self.clouds_shade_the_sun),
             ..AtmosphereRow::earth()
         }
         .with_clouds(self.cloud_layer());
@@ -594,6 +601,25 @@ mod tests {
         assert!((row.sun_angular_radius - earth.sun_angular_radius).abs() < 1e-6);
         assert_eq!(row.rayleigh_scattering, earth.rayleigh_scattering);
         assert_eq!(row.enabled, 1);
+    }
+
+    /// Shading the sun is the default, stored as zero so a zeroed row keeps it,
+    /// and is apart from whether the clouds are drawn.
+    #[test]
+    fn clouds_shade_the_sun_unless_told_not_to() {
+        let shading = AtmosphereComponent {
+            clouds_enabled: true,
+            ..Default::default()
+        };
+        assert!(shading.clouds_shade_the_sun);
+        assert_eq!(shading.to_row().clouds_unshaded_sun, 0);
+        let row = AtmosphereComponent {
+            clouds_shade_the_sun: false,
+            ..shading
+        }
+        .to_row();
+        assert_eq!((row.clouds_unshaded_sun, row.clouds_enabled), (1, 1));
+        assert!(!AtmosphereComponent::from_row(&row).clouds_shade_the_sun);
     }
 
     #[test]

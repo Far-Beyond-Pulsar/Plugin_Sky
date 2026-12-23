@@ -94,6 +94,7 @@ pub fn sky_for_air(
         ozone_absorption: preset.ozone_absorption.map(|v| v * density),
         // The clouds stay as authored.
         clouds_enabled: sky.clouds_enabled,
+        clouds_shade_the_sun: sky.clouds_shade_the_sun,
         cloud_bottom_km: sky.cloud_bottom_km,
         cloud_top_km: sky.cloud_top_km,
         cloud_coverage: sky.cloud_coverage,
@@ -218,6 +219,7 @@ mod tests {
             placement: AtmospherePlacement::PlanetAtOwner,
             planet_radius_km: 1737.0,
             clouds_enabled: true,
+            clouds_shade_the_sun: false,
             cloud_coverage: 0.7,
             ..Default::default()
         };
@@ -256,7 +258,7 @@ mod tests {
         );
         let air = sky_for_air(&sky, AirPreset::Thin, 1.0, [1.0; 3], 1.0).unwrap();
         assert!(
-            air.clouds_enabled && air.cloud_coverage == 0.7,
+            air.clouds_enabled && !air.clouds_shade_the_sun && air.cloud_coverage == 0.7,
             "a world's air keeps its clouds"
         );
     }

@@ -15,8 +15,10 @@ use helio_core::{
 use helio_frame_api::lighting::sky::{
     SKY_FRAME, SKY_RADIANCE, SKY_RADIANCE_SNIPPET, SKY_SNIPPET, SKY_VIEW,
 };
+use helio_frame_api::lighting::sun_transmittance;
 use helio_light_api::{DirectionalLight, DirectionalLights, DIRECTIONAL_LIGHTS};
-use helio_pass_sky::{AtmospherePass, AtmosphereRow};
+use helio_pass_sky::clouds::{CLOUD_SHADOW_FRAME, CLOUD_SHADOW_MAP};
+use helio_pass_sky::{AtmospherePass, AtmosphereRow, CloudLayer, PlanetWeather};
 
 /// Directions of the sphere each pose is judged at.
 const DIRECTIONS: u32 = 16384;
@@ -56,6 +58,7 @@ fn gpu() -> Option<&'static Gpu> {
 }
 
 const PROBE: &str = r#"//!use frame_sky
+//!use sun_transmittance
 //!use sky_radiance
 @group(0) @binding(0) var<storage, read> sky_frame: SkyFrame;
 @group(0) @binding(1) var sky_view_lut: texture_2d<f32>;
@@ -63,6 +66,8 @@ const PROBE: &str = r#"//!use frame_sky
 @group(0) @binding(3) var sky_radiance: texture_3d<f32>;
 @group(0) @binding(4) var sky_radiance_sampler: sampler;
 @group(0) @binding(5) var<storage, read_write> out: array<vec4<f32>>;
+@group(0) @binding(6) var sun_transmittance_map: texture_2d<f32>;
+@group(0) @binding(7) var<uniform> sun_transmittance_frame: SunTransmittanceFrame;
 
 @compute @workgroup_size(64)
 fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -76,7 +81,9 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     let angles = sky_view_direction_angles(sky_frame, d);
     let drawn = textureSampleLevel(sky_view_lut, lut_sampler,
         sky_view_uv(sky_frame.params, length(sky_frame.eye.xyz), angles.x, angles.y), 0.0).rgb;
-    out[id.x * 2u] = vec4<f32>(drawn, 0.0);
+    // What the clouds leave of the sun, over the ground a few km around.
+    let under_clouds = sun_transmittance_at(vec3<f32>(d.x, 0.0, d.z) * 4000.0);
+    out[id.x * 2u] = vec4<f32>(drawn, under_clouds);
     out[id.x * 2u + 1u] = vec4<f32>(sky_radiance_eval(vec3<f32>(0.0), d), 0.0);
 }
 "#;
@@ -96,7 +103,13 @@ impl RenderPass for Probe {
         "SkyProbe"
     }
     fn reads(&self) -> &'static [&'static str] {
-        &[SKY_FRAME, SKY_VIEW, SKY_RADIANCE]
+        &[
+            SKY_FRAME,
+            SKY_VIEW,
+            SKY_RADIANCE,
+            CLOUD_SHADOW_MAP,
+            CLOUD_SHADOW_FRAME,
+        ]
     }
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
         let frame = ctx
@@ -110,7 +123,11 @@ impl RenderPass for Probe {
             .get(helio_core::ResourceKey::<&wgpu::TextureView>::new(
                 SKY_RADIANCE,
             ));
-        let (Some(frame), Some(view), Some(table)) = (frame, view, table) else {
+        let clouds = ctx.registry.texture_binding(CLOUD_SHADOW_MAP);
+        let clouds_frame = ctx.registry.buffer_binding(CLOUD_SHADOW_FRAME);
+        let (Some(frame), Some(view), Some(table), Some(clouds), Some(clouds_frame)) =
+            (frame, view, table, clouds, clouds_frame)
+        else {
             return Ok(());
         };
         let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -140,6 +157,14 @@ impl RenderPass for Probe {
                 wgpu::BindGroupEntry {
                     binding: 5,
                     resource: self.out.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(clouds),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: clouds_frame.as_entire_binding(),
                 },
             ],
         });
@@ -252,6 +277,18 @@ fn skies(
     eye_m: f32,
     suns: &[DirectionalLight],
 ) -> (Vec<([f32; 3], [f32; 3])>, f64) {
+    let (skies, _, rebuild_ms) = observed(row, eye_m, suns);
+    (skies, rebuild_ms)
+}
+
+/// [`skies`], and what the clouds leave of the sun over the ground a
+/// few kilometres around, between the two.
+#[allow(clippy::type_complexity)]
+fn observed(
+    row: AtmosphereRow,
+    eye_m: f32,
+    suns: &[DirectionalLight],
+) -> (Vec<([f32; 3], [f32; 3])>, Vec<f32>, f64) {
     let gpu = gpu().expect("checked by the caller");
     let mut lights = DirectionalLights::zeroed();
     lights.lights[..suns.len()].copy_from_slice(suns);
@@ -294,7 +331,11 @@ fn skies(
         &gpu.device,
         "SkyProbe",
         PROBE,
-        &[SKY_SNIPPET, SKY_RADIANCE_SNIPPET],
+        &[
+            SKY_SNIPPET,
+            SKY_RADIANCE_SNIPPET,
+            sun_transmittance::SNIPPET,
+        ],
     );
     let pipeline = gpu
         .device
@@ -383,7 +424,9 @@ fn skies(
         );
         frame(&mut input);
     }
-    let skies = read(gpu, &out)
+    let probed = read(gpu, &out);
+    let under_clouds = probed.iter().step_by(2).map(|drawn| drawn[3]).collect();
+    let skies = probed
         .chunks(2)
         .map(|p| ([p[0][0], p[0][1], p[0][2]], [p[1][0], p[1][1], p[1][2]]))
         .collect();
@@ -400,7 +443,7 @@ fn skies(
     };
     let still = timed(&mut input, false);
     let changing = timed(&mut input, true);
-    (skies, changing - still)
+    (skies, under_clouds, changing - still)
 }
 
 fn luminance(c: [f32; 3]) -> f64 {
@@ -597,6 +640,33 @@ fn a_miss_takes_the_sky_the_pass_draws() {
     assert!(
         failures.is_empty(),
         "the miss's sky is not the drawn sky: {failures:?}"
+    );
+}
+
+/// An overcast sky takes the sun from the ground under it; told not to shade
+/// it, it leaves the sun whole.
+#[test]
+fn clouds_shade_the_sun_only_when_told_to() {
+    if gpu().is_none() {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    }
+    let overcast = AtmosphereRow::earth().with_clouds(CloudLayer {
+        weather: PlanetWeather::calm(),
+        ..CloudLayer::overcast()
+    });
+    let suns = [sun(60.0, 0.0, [1.0; 3])];
+    let (_, shaded, _) = observed(overcast, 2.0, &suns);
+    let darkest = shaded.iter().copied().fold(1.0, f32::min);
+    assert!(darkest < 0.5, "the overcast sky left {darkest} of the sun");
+    let unshaded = AtmosphereRow {
+        clouds_unshaded_sun: 1,
+        ..overcast
+    };
+    let (_, whole, _) = observed(unshaded, 2.0, &suns);
+    assert!(
+        whole.iter().all(|&left| left == 1.0),
+        "clouds that shade nothing took sun"
     );
 }
 
