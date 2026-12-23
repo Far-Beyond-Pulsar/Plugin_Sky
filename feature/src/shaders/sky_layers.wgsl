@@ -89,7 +89,9 @@ struct SkyLayers {
     constellation_selectivity: f32,
     // Non-zero: the clouds publish no shadow (`cloud_shadow_resolve`).
     clouds_unshaded_sun: u32,
-    night_pad1: f32,
+    // Non-zero: a ray that misses towards the ground returns black
+    // (`SkyFrame.directional_light_count.z`).
+    miss_ground_black: u32,
     night_pad2: f32,
 }
 

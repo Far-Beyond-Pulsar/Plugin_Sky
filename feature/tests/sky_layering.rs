@@ -137,7 +137,8 @@ fn rotation_is_orthonormal() {
 
 /// The row's hash stops before `sky_yaw`. From there on are the words no table
 /// is built from: how the night sky is turned, the shooting stars' style, the
-/// constellation lines, and whether the clouds shade the sun. A sky turning every frame rebuilds no table. A
+/// constellation lines, and whether the clouds shade the sun
+/// and what a ray that misses towards the ground returns. A sky turning every frame rebuilds no table. A
 /// field a table is built from belongs before `sky_yaw`.
 #[test]
 fn a_turning_sky_is_outside_the_hash_that_rebuilds_the_tables() {
@@ -157,6 +158,7 @@ fn a_turning_sky_is_outside_the_hash_that_rebuilds_the_tables() {
         constellation_reach: 9.0,
         constellation_selectivity: 10.0,
         clouds_unshaded_sun: 1,
+        miss_ground_black: 1,
         ..row
     };
     let hashed = |row: &AtmosphereRow| {

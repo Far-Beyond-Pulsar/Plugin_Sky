@@ -189,7 +189,9 @@ pub struct AtmosphereRow {
     /// Non-zero: the clouds take none of the sun's light from what lies under
     /// them (a zeroed row: they shade it).
     pub clouds_unshaded_sun: u32,
-    pub night_pad1: f32,
+    /// Non-zero: a ray that leaves the level towards the planet's ground
+    /// returns black (a zeroed row: the sunlit ground, `ground_albedo`).
+    pub miss_ground_black: u32,
     pub night_pad2: f32,
 }
 

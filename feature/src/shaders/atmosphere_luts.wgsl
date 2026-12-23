@@ -170,7 +170,7 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
         frame.directional_lights[packed + 1u] = light.radiance;
         frame.directional_lights[packed + 2u] = light.disk;
     }
-    frame.directional_light_count = vec4<u32>(directional_count, sun_id, 0u, 0u);
+    frame.directional_light_count = vec4<u32>(directional_count, sun_id, own.miss_ground_black, 0u);
     // Aerial perspective reaches the horizon (and the far side of the
     // atmosphere's shell seen past it), at least 32 km.
     let horizon = sqrt(max(r * r - params.bottom_radius * params.bottom_radius, 0.0));

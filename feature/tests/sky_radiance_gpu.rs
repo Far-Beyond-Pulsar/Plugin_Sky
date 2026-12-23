@@ -670,6 +670,38 @@ fn clouds_shade_the_sun_only_when_told_to() {
     );
 }
 
+/// Black below the horizon: a miss towards the planet's ground returns
+/// nothing, every other direction and the drawn sky are the same to the bit.
+#[test]
+fn a_miss_below_the_horizon_is_black_when_the_sky_says_so() {
+    if gpu().is_none() {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    }
+    let suns = [sun(35.0, 0.0, [1.0; 3])];
+    let ground = skies(AtmosphereRow::earth(), 2.0, &suns).0;
+    let black = AtmosphereRow {
+        miss_ground_black: 1,
+        ..AtmosphereRow::earth()
+    };
+    let black = skies(black, 2.0, &suns).0;
+    // The horizon dips 0.05 degrees for an eye 2 m up; the directions here
+    // are further from level than that but for a few, left out.
+    let up = |i: usize| 1.0 - (i as f64 + 0.5) * 2.0 / f64::from(DIRECTIONS);
+    let mut below = 0;
+    for (i, (lit, dark)) in ground.iter().zip(&black).enumerate() {
+        assert_eq!(lit.0, dark.0, "the drawn sky changed at {}", up(i));
+        if up(i) < -0.002 {
+            assert!(lit.1[1] > 0.0, "the sunlit ground is dark at {}", up(i));
+            assert_eq!(dark.1, [0.0; 3], "light from below at {}", up(i));
+            below += 1;
+        } else if up(i) > 0.0 {
+            assert_eq!(lit.1, dark.1, "the sky above changed at {}", up(i));
+        }
+    }
+    assert!(below > DIRECTIONS / 3);
+}
+
 #[test]
 fn atmosphere_selects_sun_by_light_id_and_falls_back_to_brightest() {
     let Some(gpu) = gpu() else { return };

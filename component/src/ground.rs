@@ -84,6 +84,7 @@ pub fn sky_for_air(
         planet_radius_km: sky.planet_radius_km,
         sun_angular_radius_deg: sky.sun_angular_radius_deg,
         ground_albedo: sky.ground_albedo,
+        below_horizon: sky.below_horizon,
         aerial_perspective_density: sky.aerial_perspective_density,
         rayleigh_scattering: times(
             preset.rayleigh_scattering,
@@ -213,11 +214,12 @@ mod tests {
     /// as authored.
     #[test]
     fn a_worlds_air_derives_its_sky() {
-        use crate::{AtmosphereComponent, AtmospherePlacement};
+        use crate::{AtmosphereComponent, AtmospherePlacement, BelowHorizon};
         use helio_pass_sky::AtmosphereRow;
         let sky = AtmosphereComponent {
             placement: AtmospherePlacement::PlanetAtOwner,
             planet_radius_km: 1737.0,
+            below_horizon: BelowHorizon::Black,
             clouds_enabled: true,
             clouds_shade_the_sun: false,
             cloud_coverage: 0.7,
@@ -240,6 +242,7 @@ mod tests {
             (AtmospherePlacement::PlanetAtOwner, 1737.0),
             "the planet stays"
         );
+        assert_eq!(earth.below_horizon, BelowHorizon::Black);
         assert_eq!(
             earth.rayleigh_scattering,
             AtmosphereRow::earth().rayleigh_scattering
