@@ -1,3 +1,8 @@
 # sky plugin, level editor UI - it
 
 LevelEditor.Create.Sky: "Cielo"
+Sky.Section.Title: "Cielo"
+Sky.Section.SidebarTitle: "Cielo e atmosfera"
+Sky.Section.SidebarMissing: "Mancante · crea un cielo"
+Sky.Section.MissingNote: "Questo livello non ha un cielo, quindi viene renderizzato nero."
+Sky.Section.Create: "Crea cielo"

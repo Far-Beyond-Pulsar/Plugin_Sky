@@ -1,3 +1,8 @@
 # sky plugin, level editor UI - ko
 
 LevelEditor.Create.Sky: "하늘"
+Sky.Section.Title: "하늘"
+Sky.Section.SidebarTitle: "하늘과 대기"
+Sky.Section.SidebarMissing: "없음 · 하늘을 만듭니다"
+Sky.Section.MissingNote: "이 레벨에는 하늘이 없어 검게 렌더링됩니다."
+Sky.Section.Create: "하늘 생성"

@@ -4,3 +4,8 @@ LevelEditor.Create.Sky: "Sky"
 Sky.Section.Active: The sky is %{object}'s AtmosphereComponent.
 Sky.Section.Disabled: "%{object}'s AtmosphereComponent is disabled, so the sky renders black."
 Sky.Panoramas.SizeMismatch: the galaxy and nebula layers differ in size
+Sky.Section.Title: "Sky"
+Sky.Section.SidebarTitle: "Sky and Atmosphere"
+Sky.Section.SidebarMissing: "Missing · creates a sky"
+Sky.Section.MissingNote: "This level has no sky, so it renders black."
+Sky.Section.Create: "Create Sky"

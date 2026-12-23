@@ -4,3 +4,8 @@ LevelEditor.Create.Sky: "空"
 Sky.Section.Active: 空は%{object}のAtmosphereComponentです。
 Sky.Section.Disabled: "%{object}のAtmosphereComponentが無効なため、空は黒く描画されます。"
 Sky.Panoramas.SizeMismatch: 銀河と星雲のレイヤーのサイズが異なります
+Sky.Section.Title: "空"
+Sky.Section.SidebarTitle: "空と大気"
+Sky.Section.SidebarMissing: "なし · 空を作成します"
+Sky.Section.MissingNote: "このレベルには空がないため、黒く描画されます。"
+Sky.Section.Create: "空を作成"

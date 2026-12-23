@@ -4,3 +4,8 @@ LevelEditor.Create.Sky: "Cielo"
 Sky.Section.Active: El cielo es el AtmosphereComponent de %{object}.
 Sky.Section.Disabled: El AtmosphereComponent de %{object} está desactivado, así que el cielo se ve negro.
 Sky.Panoramas.SizeMismatch: las capas de galaxia y nebulosa tienen tamaños distintos
+Sky.Section.Title: "Cielo"
+Sky.Section.SidebarTitle: "Cielo y atmósfera"
+Sky.Section.SidebarMissing: "Falta · crea un cielo"
+Sky.Section.MissingNote: "Este nivel no tiene cielo, así que se renderiza en negro."
+Sky.Section.Create: "Crear cielo"

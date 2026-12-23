@@ -1,3 +1,8 @@
 # sky plugin, level editor UI - lol
 
 LevelEditor.Create.Sky: "SKY"
+Sky.Section.Title: "Sky"
+Sky.Section.SidebarTitle: "Sky n air"
+Sky.Section.SidebarMissing: "Nope · makez sky"
+Sky.Section.MissingNote: "No sky here, so iz all black."
+Sky.Section.Create: "Make sky"

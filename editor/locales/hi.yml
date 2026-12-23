@@ -1,3 +1,8 @@
 # sky plugin, level editor UI - hi
 
 LevelEditor.Create.Sky: "आकाश"
+Sky.Section.Title: "आकाश"
+Sky.Section.SidebarTitle: "आकाश और वायुमंडल"
+Sky.Section.SidebarMissing: "अनुपस्थित · आकाश बनाता है"
+Sky.Section.MissingNote: "इस लेवल में आकाश नहीं है, इसलिए यह काला रेंडर होता है।"
+Sky.Section.Create: "आकाश बनाएँ"
