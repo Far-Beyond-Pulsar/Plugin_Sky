@@ -4,3 +4,8 @@ LevelEditor.Create.Sky: "天空"
 Sky.Section.Active: 天空由 %{object} 的 AtmosphereComponent 提供。
 Sky.Section.Disabled: "%{object} 的 AtmosphereComponent 已停用，因此天空渲染为黑色。"
 Sky.Panoramas.SizeMismatch: 银河图层与星云图层尺寸不同
+Sky.Section.Title: "天空"
+Sky.Section.SidebarTitle: "天空与大气"
+Sky.Section.SidebarMissing: "缺失 · 创建天空"
+Sky.Section.MissingNote: "此关卡没有天空，因此渲染为黑色。"
+Sky.Section.Create: "创建天空"

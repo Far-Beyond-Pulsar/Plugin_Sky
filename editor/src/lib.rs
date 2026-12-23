@@ -8,6 +8,8 @@
 // The level editor UI's text (`locales/`).
 rust_i18n::i18n!("locales", fallback = "en");
 
+/// The names the level editor shows for this plugin's entries.
+pub mod labels;
 pub mod level_editor;
 
 /// Adding the CC0 Deep-Space sky panoramas to a project.

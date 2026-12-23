@@ -4,3 +4,8 @@ LevelEditor.Create.Sky: "Himmel"
 Sky.Section.Active: Der Himmel ist die AtmosphereComponent von %{object}.
 Sky.Section.Disabled: Die AtmosphereComponent von %{object} ist deaktiviert, daher wird der Himmel schwarz gerendert.
 Sky.Panoramas.SizeMismatch: Die Galaxie- und die Nebelebene sind unterschiedlich groß
+Sky.Section.Title: "Himmel"
+Sky.Section.SidebarTitle: "Himmel und Atmosphäre"
+Sky.Section.SidebarMissing: "Fehlt · erstellt einen Himmel"
+Sky.Section.MissingNote: "Dieses Level hat keinen Himmel und wird daher schwarz gerendert."
+Sky.Section.Create: "Himmel erstellen"

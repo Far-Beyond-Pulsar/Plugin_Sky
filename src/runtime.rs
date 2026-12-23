@@ -1,19 +1,9 @@
 //! What the sky plugin registers for a game (and the editor): every runtime
 //! contribution, grouped by the engine seam it plugs into.
 
-use engine_backend::scene::SceneRowsRegistration;
 use engine_backend::scene::level_rules::LevelSingletonRegistration;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
-use engine_backend::subsystems::render::RenderFeatureRegistration;
 use sky_component::{ATMOSPHERE_CLASS, AtmosphereComponent, ONE_ATMOSPHERE};
-
-/// The sky's settings from the project's `sky` settings.
-fn configure_renderer(config: helio::RendererConfig) -> helio::RendererConfig {
-    use engine_backend::subsystems::render::helio_renderer::project_settings;
-    config.with_feature(helio_pass_sky::SkySettings::from_settings(
-        &project_settings::resolved(&helio_pass_sky::SKY),
-    ))
-}
 
 /// Everything the sky plugin registers for a game.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
@@ -21,33 +11,6 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
 
     p.components()
         .class::<AtmosphereComponent>(ClassSpec::default());
-
-    // ── Rendering ───────────────────────────────────────────────────────────
-
-    // The atmosphere's source rows and the row join that places a planet's
-    // atmosphere at its owner.
-    p.add(SceneRowsRegistration {
-        origin: p.origin(),
-        name: "sky.rows",
-        register_columns: sky_component::register_columns,
-        derivation: Some(sky_component::derivation),
-    });
-
-    // The atmosphere's tables, the clouds and the sky composite, configured
-    // from the project's `sky` settings.
-    p.add(RenderFeatureRegistration {
-        origin: p.origin(),
-        features: sky_component::render_features,
-        configure: configure_renderer,
-    });
-
-    // The project's `sky` settings group.
-    p.add(
-        pulsar_settings::project::rendering::SettingsGroupRegistration {
-            origin: p.origin(),
-            group: &helio_pass_sky::SKY,
-        },
-    );
 
     // ── Scene ───────────────────────────────────────────────────────────────
 
@@ -64,10 +27,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         enabled_only: false,
         edits_checked: false,
     });
+
+    #[cfg(feature = "gpu")]
+    crate::rendering::build(p);
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "gpu")]
     #[test]
     fn registers_its_feature_and_its_rule() {
         let features =

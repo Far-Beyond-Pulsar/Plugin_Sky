@@ -1,3 +1,8 @@
 # sky plugin, level editor UI - zh-HK
 
 LevelEditor.Create.Sky: "天空"
+Sky.Section.Title: "天空"
+Sky.Section.SidebarTitle: "天空與大氣"
+Sky.Section.SidebarMissing: "缺少 · 建立天空"
+Sky.Section.MissingNote: "此關卡沒有天空，因此渲染為黑色。"
+Sky.Section.Create: "建立天空"
