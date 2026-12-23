@@ -487,7 +487,7 @@ fn a_turned_sky_carries_its_stars_its_shooting_stars_and_its_panorama() {
     let away = Vec3::new(0.3, 0.2, 1.0).normalize();
     let only_stars = planet();
     // As many as there can be, bright and with long trains. The frame's clock
-    // stands still here, so they do too. They are high in the sky's own up.
+    // stands still here, so they do too.
     let only_shooting_stars = AtmosphereRow {
         star_count: 0.0,
         star_brightness: 40.0,
@@ -496,7 +496,21 @@ fn a_turned_sky_carries_its_stars_its_shooting_stars_and_its_panorama() {
         shooting_star_length: 0.5,
         ..planet()
     };
-    let up = world_from_sky * Vec3::new(0.95, 0.9, 0.31).normalize();
+    // Which few of them are burning at that instant, and where, follows from
+    // a hash the GPU evaluates with its own `sin`, so look around the sky's
+    // upper half (away from the sun and the planet behind it) for one.
+    let around: Vec<Vec3> = [0.35f32, 0.75]
+        .iter()
+        .flat_map(|&up| {
+            (0..8).map(move |i| {
+                let turn = i as f32 / 8.0 * std::f32::consts::TAU;
+                let flat = (1.0 - up * up).sqrt();
+                Vec3::new(flat * turn.cos(), up, flat * turn.sin())
+            })
+        })
+        .map(|sky| world_from_sky * sky)
+        .filter(|world| world.dot(sun) < 0.6)
+        .collect();
     let only_panorama = AtmosphereRow {
         night_sky_enabled: 0,
         sky_texture_source: source,
@@ -506,17 +520,25 @@ fn a_turned_sky_carries_its_stars_its_shooting_stars_and_its_panorama() {
         ..planet()
     };
     for (what, row, towards) in [
-        ("stars", only_stars, away),
-        ("shooting stars", only_shooting_stars, up),
-        ("panorama", only_panorama, away),
+        ("stars", only_stars, vec![away]),
+        ("shooting stars", only_shooting_stars, around),
+        ("panorama", only_panorama, vec![away]),
     ] {
-        let look = Eye::looking(at, towards);
-        // The camera that sees, in a still sky, what `look` sees in the
-        // turned one.
-        let back = Eye {
-            at_km: at,
-            axes: world_from_sky.transpose() * look.axes,
-        };
+        // The first look with something to turn, and the camera that sees,
+        // in a still sky, what that look sees in the turned one.
+        let (towards, look, expected, light) = towards
+            .iter()
+            .find_map(|&towards| {
+                let look = Eye::looking(at, towards);
+                let back = Eye {
+                    at_km: at,
+                    axes: world_from_sky.transpose() * look.axes,
+                };
+                let expected = picture(gpu, row, back, sun);
+                let light = mean(&expected);
+                (light > 1e-4).then_some((towards, look, expected, light))
+            })
+            .unwrap_or_else(|| panic!("no {what} anywhere to turn"));
         let still = picture(gpu, row, look, sun);
         let turned = picture(
             gpu,
@@ -529,8 +551,6 @@ fn a_turned_sky_carries_its_stars_its_shooting_stars_and_its_panorama() {
             look,
             sun,
         );
-        let expected = picture(gpu, row, back, sun);
-        let light = mean(&expected);
         let off = |a: &[Vec3], b: &[Vec3]| {
             mean(
                 &a.iter()
@@ -543,7 +563,6 @@ fn a_turned_sky_carries_its_stars_its_shooting_stars_and_its_panorama() {
         println!(
             "{what} towards {towards}: light {light:.5}, off by {error:.6}, moved by {change:.5}"
         );
-        assert!(light > 1e-4, "nothing to turn: {light}");
         assert!(change > light * 0.2, "the {what} did not turn");
         assert!(
             error < light * 0.02,
@@ -561,9 +580,12 @@ fn constellation_lines_add_light_to_the_night_sky() {
     let gpu = gpu.as_ref().unwrap();
     let at = Vec3::new(0.0, 0.0, 90.0);
     let eye = Eye::looking(at, Vec3::new(0.3, 0.2, 1.0).normalize());
+    // The lines are hairlines far thinner than a pixel of this small picture
+    // (0.00004 rad against 0.005), so they keep under 2 % of their brightness
+    // here: turned up far past a level's to be counted.
     let row = AtmosphereRow {
         star_count: 3000.0,
-        constellation_brightness: 2.0,
+        constellation_brightness: 16.0,
         ..planet()
     };
     let off = picture(gpu, row, eye, Vec3::NEG_Z);
