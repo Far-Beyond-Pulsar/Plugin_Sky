@@ -8,7 +8,7 @@
 //! `helio_pass_sky::AtmosphereRow` row in `"atmospheres"`.
 use engine_class_derive::{engine_class, world_component};
 use helio_pass_sky::AtmosphereRow;
-use helio_pass_sky::atmosphere::placement;
+use helio_pass_sky::atmosphere::{placement, shooting_star_style};
 use helio_pass_sky::sky_texture::{self, source as sky_source};
 use helio_pass_sky::{CloudLayer, CloudRepresentation, PlanetWeather};
 use pulsar_reflection::Reflectable;
@@ -28,6 +28,23 @@ pub enum AtmospherePlacement {
 impl Default for AtmospherePlacement {
     fn default() -> Self {
         Self::GroundAtOrigin
+    }
+}
+
+/// How a shooting star is drawn. Both cross the same paths at the same
+/// irregular times.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable)]
+pub enum ShootingStarStyle {
+    /// A bright meteor, far brighter than the stars, with a thin train.
+    Meteor,
+    /// One of the night's stars, drawn exactly as the others, with an
+    /// optional flare, train and afterglow.
+    Star,
+}
+
+impl Default for ShootingStarStyle {
+    fn default() -> Self {
+        Self::Meteor
     }
 }
 
@@ -198,6 +215,23 @@ pub struct AtmosphereComponent {
     pub star_twinkle_speed: f32,
     #[property(min = 0.0, max = 65535.0, step = 1.0, category = "Night Sky")]
     pub star_seed: u32,
+    /// Join stars to their neighbours with faint lines, strongest between
+    /// bright, close pairs, so the brightest stars draw the figures. Adds
+    /// noticeable GPU time to every night-sky pixel while on.
+    #[property(category = "Night Sky")]
+    pub constellation_lines: bool,
+    /// Brightness of the lines, relative to the star brightness.
+    #[property(min = 0.0, max = 2.0, step = 0.01, category = "Night Sky")]
+    pub constellation_brightness: f32,
+    /// How far lines reach: their falloff with the stars' separation, in
+    /// star spacings. Every pair is joined until its line fades out; low
+    /// keeps only close neighbours visible.
+    #[property(min = 0.05, max = 3.0, step = 0.05, category = "Night Sky")]
+    pub constellation_reach: f32,
+    /// How strongly bright pairs win over faint ones: 0 draws every pair
+    /// alike, higher leaves only the brightest pairs' lines visible.
+    #[property(min = 0.0, max = 8.0, step = 0.1, category = "Night Sky")]
+    pub constellation_selectivity: f32,
     /// Turns the whole night sky about the vertical axis, in degrees: the
     /// stars, the shooting stars and the panorama together (the sun and the
     /// moon are lights, turned as lights). The three angles are a rotation's
@@ -214,6 +248,8 @@ pub struct AtmosphereComponent {
     pub sky_roll_deg: f32,
     #[property(category = "Shooting Stars")]
     pub shooting_stars_enabled: bool,
+    #[property(category = "Shooting Stars")]
+    pub shooting_star_style: ShootingStarStyle,
     /// Events per minute, visible hemisphere.
     #[property(min = 0.0, max = 20.0, step = 0.01, category = "Shooting Stars")]
     pub shooting_star_rate: f32,
@@ -224,6 +260,22 @@ pub struct AtmosphereComponent {
     /// How far behind the head the glowing train reaches, radians.
     #[property(min = 0.005, max = 0.2, step = 0.005, category = "Shooting Stars")]
     pub shooting_star_length: f32,
+    /// Star style only: light the head adds at its burn peak, in multiples of
+    /// that star's brightness; 0 turns it off.
+    #[property(min = 0.0, max = 20.0, step = 0.1, category = "Shooting Stars")]
+    pub shooting_star_flare: f32,
+    /// Star style only: brightness of the train next to the head, relative to
+    /// the head; 0 turns the train off.
+    #[property(min = 0.0, max = 2.0, step = 0.01, category = "Shooting Stars")]
+    pub shooting_star_trail: f32,
+    /// Star style only: seconds the train keeps glowing after the head is gone
+    /// (at speed 1); 0 makes it go with the head.
+    #[property(min = 0.0, max = 5.0, step = 0.05, category = "Shooting Stars")]
+    pub shooting_star_afterglow: f32,
+    /// Star style only: how white-hot the flare and train look; 0 keeps the
+    /// star's own colour.
+    #[property(min = 0.0, max = 1.0, step = 0.01, category = "Shooting Stars")]
+    pub shooting_star_heat: f32,
     /// Show a 360 degree sky panorama behind the atmosphere, clouds, stars,
     /// moon and shooting stars. It does not replace or disable any of them,
     /// and it only decorates the sky: scene lighting comes from the
@@ -334,6 +386,19 @@ impl AtmosphereComponent {
             shooting_star_rate: row.shooting_star_rate,
             shooting_star_speed: row.shooting_star_speed,
             shooting_star_length: row.shooting_star_length,
+            shooting_star_style: if row.shooting_star_style == shooting_star_style::STAR {
+                ShootingStarStyle::Star
+            } else {
+                ShootingStarStyle::Meteor
+            },
+            shooting_star_flare: row.shooting_star_flare,
+            shooting_star_trail: row.shooting_star_trail,
+            shooting_star_afterglow: row.shooting_star_afterglow,
+            shooting_star_heat: row.shooting_star_heat,
+            constellation_lines: row.constellation_lines_enabled != 0,
+            constellation_brightness: row.constellation_brightness,
+            constellation_reach: row.constellation_reach,
+            constellation_selectivity: row.constellation_selectivity,
             sky_texture_enabled: row.sky_texture_source != sky_source::NONE,
             sky_texture_file: sky_texture::file_path(row.sky_texture_source)
                 .map(|path| TextureSrc::new(path.to_string_lossy()))
@@ -478,6 +543,18 @@ impl AtmosphereComponent {
             shooting_star_rate: self.shooting_star_rate.max(0.0),
             shooting_star_speed: self.shooting_star_speed.max(0.05),
             shooting_star_length: self.shooting_star_length.clamp(0.005, 0.2),
+            shooting_star_style: match self.shooting_star_style {
+                ShootingStarStyle::Meteor => shooting_star_style::METEOR,
+                ShootingStarStyle::Star => shooting_star_style::STAR,
+            },
+            shooting_star_flare: self.shooting_star_flare.max(0.0),
+            shooting_star_trail: self.shooting_star_trail.max(0.0),
+            shooting_star_afterglow: self.shooting_star_afterglow.max(0.0),
+            shooting_star_heat: self.shooting_star_heat.clamp(0.0, 1.0),
+            constellation_lines_enabled: u32::from(self.constellation_lines),
+            constellation_brightness: self.constellation_brightness.max(0.0),
+            constellation_reach: self.constellation_reach.clamp(0.05, 3.0),
+            constellation_selectivity: self.constellation_selectivity.clamp(0.0, 8.0),
             // The words once reserved for a moon carry the sky texture layer.
             // Sky emitters (the moon) are authored by LightComponents.
             sky_texture_source: self.sky_texture_source(),
@@ -539,6 +616,54 @@ mod tests {
             ..component
         };
         assert_eq!(disabled.to_row().enabled, 0);
+    }
+
+    /// Today's sky keeps the meteor look and draws no lines; the other
+    /// look and the lines reach the row only when chosen.
+    #[test]
+    fn shooting_star_style_and_constellations_are_opt_in() {
+        let row = AtmosphereComponent::default().to_row();
+        assert_eq!(row.shooting_star_style, shooting_star_style::METEOR);
+        assert_eq!(row.constellation_lines_enabled, 0);
+        let old: AtmosphereComponent =
+            serde_json::from_value(serde_json::json!({ "star_count": 500.0 })).unwrap();
+        assert_eq!(old.shooting_star_style, ShootingStarStyle::Meteor);
+        assert!(!old.constellation_lines);
+
+        let chosen = AtmosphereComponent {
+            shooting_star_style: ShootingStarStyle::Star,
+            shooting_star_flare: 2.0,
+            shooting_star_trail: 0.0,
+            shooting_star_afterglow: 1.5,
+            shooting_star_heat: 4.0,
+            constellation_lines: true,
+            constellation_brightness: 0.2,
+            constellation_reach: 9.0,
+            constellation_selectivity: 2.0,
+            ..Default::default()
+        };
+        let row = chosen.to_row();
+        assert_eq!(row.shooting_star_style, shooting_star_style::STAR);
+        assert_eq!(
+            (row.shooting_star_flare, row.shooting_star_trail),
+            (2.0, 0.0)
+        );
+        assert_eq!(
+            (row.shooting_star_afterglow, row.shooting_star_heat),
+            (1.5, 1.0)
+        );
+        assert_eq!(row.constellation_lines_enabled, 1);
+        assert_eq!(
+            (row.constellation_reach, row.constellation_selectivity),
+            (3.0, 2.0)
+        );
+        let back = AtmosphereComponent::from_row(&row).to_row();
+        assert_eq!(
+            (back.shooting_star_style, back.constellation_lines_enabled),
+            (row.shooting_star_style, row.constellation_lines_enabled),
+        );
+        assert_eq!(back.shooting_star_afterglow, row.shooting_star_afterglow);
+        assert_eq!(back.constellation_reach, row.constellation_reach);
     }
 
     #[test]

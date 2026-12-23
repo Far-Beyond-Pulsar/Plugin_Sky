@@ -148,4 +148,28 @@ fn the_atmosphere_row_is_the_medium_then_the_layers() {
         std::mem::offset_of!(AtmosphereRow, sky_yaw),
         at(&layers, SKY_MEDIUM_BYTES as usize, "sky_yaw")
     );
+    assert_eq!(
+        std::mem::offset_of!(AtmosphereRow, shooting_star_style),
+        at(&layers, SKY_MEDIUM_BYTES as usize, "shooting_star_style")
+    );
+    assert_eq!(
+        std::mem::offset_of!(AtmosphereRow, constellation_selectivity),
+        at(&layers, SKY_MEDIUM_BYTES as usize, "constellation_selectivity")
+    );
+    // Only the composite reads the shooting stars' style and the lines:
+    // changing them rebuilds no table.
+    assert!(
+        std::mem::offset_of!(AtmosphereRow, shooting_star_style)
+            >= helio_pass_sky::atmosphere::HASHED_ROW_WORDS * 4
+    );
+}
+
+/// A zeroed row, and the authored default, keep the meteor and draw no lines.
+#[test]
+fn the_meteor_stays_the_default_and_lines_are_off() {
+    use helio_pass_sky::atmosphere::{shooting_star_style, AtmosphereRow};
+    let row = AtmosphereRow::earth();
+    assert_eq!(row.shooting_star_style, shooting_star_style::METEOR);
+    assert_eq!(shooting_star_style::METEOR, 0);
+    assert_eq!(row.constellation_lines_enabled, 0);
 }

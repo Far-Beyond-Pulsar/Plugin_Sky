@@ -135,8 +135,10 @@ fn rotation_is_orthonormal() {
     }
 }
 
-/// How the night sky is turned is the row's last words, and the row's hash
-/// stops before them: a sky turning every frame rebuilds no table.
+/// The row's hash stops before `sky_yaw`. From there on are the words only the
+/// composite reads: how the night sky is turned, the shooting stars' style and
+/// the constellation lines. A sky turning every frame rebuilds no table. A
+/// field a table is built from belongs before `sky_yaw`.
 #[test]
 fn a_turning_sky_is_outside_the_hash_that_rebuilds_the_tables() {
     use helio_pass_sky::atmosphere::HASHED_ROW_WORDS;
@@ -145,6 +147,15 @@ fn a_turning_sky_is_outside_the_hash_that_rebuilds_the_tables() {
         sky_yaw: 1.0,
         sky_pitch: 2.0,
         sky_roll: 3.0,
+        shooting_star_style: 1,
+        shooting_star_flare: 4.0,
+        shooting_star_trail: 5.0,
+        shooting_star_afterglow: 6.0,
+        shooting_star_heat: 7.0,
+        constellation_lines_enabled: 1,
+        constellation_brightness: 8.0,
+        constellation_reach: 9.0,
+        constellation_selectivity: 10.0,
         ..row
     };
     let hashed = |row: &AtmosphereRow| {
@@ -152,9 +163,21 @@ fn a_turning_sky_is_outside_the_hash_that_rebuilds_the_tables() {
     };
     assert_eq!(hashed(&row), hashed(&turned));
     assert_eq!(
-        (HASHED_ROW_WORDS + 3) * 4,
-        std::mem::size_of::<AtmosphereRow>()
+        HASHED_ROW_WORDS * 4,
+        std::mem::offset_of!(AtmosphereRow, sky_yaw)
     );
+    // The table kernels read none of the unhashed words but the orientation,
+    // which `resolve` turns into matrices every frame.
+    for field in [
+        "shooting_star_style",
+        "shooting_star_flare",
+        "shooting_star_trail",
+        "shooting_star_afterglow",
+        "shooting_star_heat",
+        "constellation_",
+    ] {
+        assert!(!LUTS.contains(field), "a table kernel reads {field}");
+    }
     assert!(body_of(LUTS, "fn resolve").contains("w < resolve_input.row_words.y"));
 }
 
