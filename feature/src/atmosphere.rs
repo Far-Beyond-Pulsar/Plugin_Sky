@@ -60,12 +60,13 @@ use crate::clouds::{
 };
 use crate::steps::Steps;
 
+pub use crate::row::{placement, AtmosphereRow, CloudLayer, CloudRepresentation, PlanetWeather};
 pub use helio_frame_api::lighting::sky::{
-    SKY_FRAME, SKY_FRAME_BYTES, SKY_MARKER, SKY_RADIANCE, SKY_RADIANCE_FORMAT, SKY_RADIANCE_MARKER,
-    SKY_RADIANCE_SIZE, SKY_RADIANCE_SNIPPET, SKY_SNIPPET, SKY_TABLE, SKY_TABLE_BYTES,
-    SKY_AERIAL, SKY_AERIAL_TRANSMITTANCE, SKY_TABLE_ENTRIES, SKY_TABLE_MARKER, SKY_TABLE_SNIPPET, SKY_VIEW, SKY_VIEW_SIZE,
+    SKY_AERIAL, SKY_AERIAL_TRANSMITTANCE, SKY_FRAME, SKY_FRAME_BYTES, SKY_MARKER, SKY_RADIANCE,
+    SKY_RADIANCE_FORMAT, SKY_RADIANCE_MARKER, SKY_RADIANCE_SIZE, SKY_RADIANCE_SNIPPET, SKY_SNIPPET,
+    SKY_TABLE, SKY_TABLE_BYTES, SKY_TABLE_ENTRIES, SKY_TABLE_MARKER, SKY_TABLE_SNIPPET, SKY_VIEW,
+    SKY_VIEW_SIZE,
 };
-pub use crate::row::{AtmosphereRow, CloudLayer, CloudRepresentation, PlanetWeather, placement};
 /// Graph key of the sky's own layers (`SkyLayersFrame` in
 /// `shaders/sky_layers.wgsl`): its clouds, the planet's weather, its night
 /// sky and panorama, and where the wind has carried the clouds. Resolved
@@ -967,43 +968,44 @@ impl AtmosphereCompositePass {
         });
         // Every composite draw: the fullscreen triangle, its fragment entry and
         // the colour blend; the alpha channel is kept.
-        let composite_pipeline = |label: &'static str, entry: &'static str, color: wgpu::BlendComponent| {
-            helio_core::shader::create_render_pipeline_deferred(
-                device,
-                wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&pipeline_layout),
-                    vertex: wgpu::VertexState {
-                        module: &module,
-                        entry_point: Some("vs_fullscreen"),
-                        buffers: &[],
-                        compilation_options: Default::default(),
+        let composite_pipeline =
+            |label: &'static str, entry: &'static str, color: wgpu::BlendComponent| {
+                helio_core::shader::create_render_pipeline_deferred(
+                    device,
+                    wgpu::RenderPipelineDescriptor {
+                        label: Some(label),
+                        layout: Some(&pipeline_layout),
+                        vertex: wgpu::VertexState {
+                            module: &module,
+                            entry_point: Some("vs_fullscreen"),
+                            buffers: &[],
+                            compilation_options: Default::default(),
+                        },
+                        fragment: Some(wgpu::FragmentState {
+                            module: &module,
+                            entry_point: Some(entry),
+                            compilation_options: Default::default(),
+                            targets: &[Some(wgpu::ColorTargetState {
+                                format,
+                                blend: Some(wgpu::BlendState {
+                                    color,
+                                    alpha: wgpu::BlendComponent {
+                                        src_factor: wgpu::BlendFactor::Zero,
+                                        dst_factor: wgpu::BlendFactor::One,
+                                        operation: wgpu::BlendOperation::Add,
+                                    },
+                                }),
+                                write_mask: wgpu::ColorWrites::ALL,
+                            })],
+                        }),
+                        primitive: wgpu::PrimitiveState::default(),
+                        depth_stencil: None,
+                        multisample: wgpu::MultisampleState::default(),
+                        multiview_mask: None,
+                        cache: None,
                     },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &module,
-                        entry_point: Some(entry),
-                        compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format,
-                            blend: Some(wgpu::BlendState {
-                                color,
-                                alpha: wgpu::BlendComponent {
-                                    src_factor: wgpu::BlendFactor::Zero,
-                                    dst_factor: wgpu::BlendFactor::One,
-                                    operation: wgpu::BlendOperation::Add,
-                                },
-                            }),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    primitive: wgpu::PrimitiveState::default(),
-                    depth_stencil: None,
-                    multisample: wgpu::MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: None,
-                },
-            )
-        };
+                )
+            };
         let blend = |src_factor, dst_factor| wgpu::BlendComponent {
             src_factor,
             dst_factor,
@@ -1011,12 +1013,21 @@ impl AtmosphereCompositePass {
         };
         use wgpu::BlendFactor::{One, Src, SrcAlpha, Zero};
         // dst * alpha + src: alpha 0 replaces (sky), alpha T attenuates.
-        let pipeline = composite_pipeline("Atmosphere composite", "fs_composite", blend(One, SrcAlpha));
+        let pipeline =
+            composite_pipeline("Atmosphere composite", "fs_composite", blend(One, SrcAlpha));
         let colour = colour.then(|| ColourComposite {
             // dst * src: the scene scaled per channel (0 where the sky goes).
-            attenuate: composite_pipeline("Atmosphere composite: transmittance", "fs_attenuate", blend(Zero, Src)),
+            attenuate: composite_pipeline(
+                "Atmosphere composite: transmittance",
+                "fs_attenuate",
+                blend(Zero, Src),
+            ),
             // dst + src: the air's light, the sky where nothing was drawn.
-            add: composite_pipeline("Atmosphere composite: in-scattering", "fs_composite_add", blend(One, One)),
+            add: composite_pipeline(
+                "Atmosphere composite: in-scattering",
+                "fs_composite_add",
+                blend(One, One),
+            ),
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Atmosphere composite"),

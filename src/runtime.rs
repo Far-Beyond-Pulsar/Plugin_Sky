@@ -1,8 +1,8 @@
 //! What the sky plugin registers for a game (and the editor): every runtime
 //! contribution, grouped by the engine seam it plugs into.
 
-use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use engine_backend::scene::level_rules::LevelSingletonRegistration;
+use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use sky_component::{ATMOSPHERE_CLASS, AtmosphereComponent, ONE_ATMOSPHERE};
 
 /// Everything the sky plugin registers for a game.

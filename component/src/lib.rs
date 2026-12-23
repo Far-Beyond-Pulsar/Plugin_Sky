@@ -24,7 +24,7 @@ pub use rows::*;
 
 pub mod component;
 pub mod ground;
-pub use ground::{same_sky, sky_for_air, sky_on_ground, AirPreset};
+pub use ground::{AirPreset, same_sky, sky_for_air, sky_on_ground};
 
 pub use component::*;
 
