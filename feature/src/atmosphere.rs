@@ -529,7 +529,8 @@ impl AtmospherePass {
                     ),
                     (sampled_texture(13, compute, d2), view(clouds.shadow_map())),
                 ],
-                [AERIAL.div_ceil(8), AERIAL.div_ceil(8), 1],
+                // A workgroup a column.
+                [AERIAL, AERIAL, 1],
             ),
             gated(
                 SKY_PLAN_IRRADIANCE,

@@ -4,7 +4,7 @@ use helio_frame_api::lighting::sun_transmittance::SNIPPET as SUN_TRANSMITTANCE_S
 use helio_pass_sky::atmosphere::{SKY_LAYERS_SNIPPET, SKY_SNIPPET, SKY_TABLE_SNIPPET};
 use helio_pass_sky::clouds::CLOUDS_SNIPPET;
 
-fn validate(label: &str, source: &str) {
+fn validate(label: &str, source: &str) -> naga::Module {
     let module = naga::front::wgsl::parse_str(source)
         .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(source)));
     naga::valid::Validator::new(
@@ -13,6 +13,7 @@ fn validate(label: &str, source: &str) {
     )
     .validate(&module)
     .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(source)));
+    module
 }
 
 /// The LUT kernels with exactly the snippets their pass builds them with
@@ -21,13 +22,34 @@ fn validate(label: &str, source: &str) {
 /// union still validated.
 #[test]
 fn the_lut_kernels_validate_with_their_pass_snippets() {
-    validate(
+    let module = validate(
         "atmosphere_luts (the pass's snippets)",
         &helio_core::shader::resolve_with(
             include_str!("../src/shaders/atmosphere_luts.wgsl"),
             &helio_pass_sky::atmosphere::LUT_SNIPPETS,
         ),
     );
+    // The aerial volume's column is a workgroup, a lane a slice.
+    let slices = module
+        .constants
+        .iter()
+        .find(|(_, c)| c.name.as_deref() == Some("AERIAL_SLICES"))
+        .map(|(_, c)| module.global_expressions[c.init].clone());
+    let Some(naga::Expression::Literal(naga::Literal::F32(slices))) = slices else {
+        panic!("AERIAL_SLICES: {slices:?}");
+    };
+    let aerial = module
+        .entry_points
+        .iter()
+        .find(|e| e.name == "aerial_kernel");
+    assert_eq!(aerial.unwrap().workgroup_size, [slices as u32, 1, 1]);
+    assert!(module.global_variables.iter().any(|(_, v)| {
+        v.name.as_deref() == Some("aerial_steps")
+            && matches!(
+                module.types[v.ty].inner,
+                naga::TypeInner::Array { size: naga::ArraySize::Constant(n), .. } if n.get() == slices as u32
+            )
+    }));
 }
 
 #[test]
