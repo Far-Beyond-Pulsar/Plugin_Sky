@@ -60,7 +60,9 @@ use crate::clouds::{
 };
 use crate::steps::Steps;
 
-pub use crate::row::{placement, AtmosphereRow, CloudLayer, CloudRepresentation, PlanetWeather};
+pub use crate::row::{
+    placement, shooting_star_style, AtmosphereRow, CloudLayer, CloudRepresentation, PlanetWeather,
+};
 pub use helio_frame_api::lighting::sky::{
     SKY_AERIAL, SKY_AERIAL_TRANSMITTANCE, SKY_FRAME, SKY_FRAME_BYTES, SKY_MARKER, SKY_RADIANCE,
     SKY_RADIANCE_FORMAT, SKY_RADIANCE_MARKER, SKY_RADIANCE_SIZE, SKY_RADIANCE_SNIPPET, SKY_SNIPPET,
