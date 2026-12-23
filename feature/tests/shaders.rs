@@ -154,7 +154,11 @@ fn the_atmosphere_row_is_the_medium_then_the_layers() {
     );
     assert_eq!(
         std::mem::offset_of!(AtmosphereRow, constellation_selectivity),
-        at(&layers, SKY_MEDIUM_BYTES as usize, "constellation_selectivity")
+        at(
+            &layers,
+            SKY_MEDIUM_BYTES as usize,
+            "constellation_selectivity"
+        )
     );
     // Only the composite reads the shooting stars' style and the lines:
     // changing them rebuilds no table.

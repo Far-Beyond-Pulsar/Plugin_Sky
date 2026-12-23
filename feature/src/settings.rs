@@ -129,7 +129,9 @@ mod tests {
         let qualities: Vec<CloudQuality> = QUALITIES
             .iter()
             .map(|option| {
-                let settings = SKY.resolve(|key| (key == "cloud_quality").then(|| Value::Text(option.value.into())));
+                let settings = SKY.resolve(|key| {
+                    (key == "cloud_quality").then(|| Value::Text(option.value.into()))
+                });
                 SkySettings::from_settings(&settings).cloud_quality
             })
             .collect();
@@ -150,7 +152,8 @@ mod tests {
     #[test]
     fn the_colour_transmittance_is_on_by_default_and_reaches_the_settings() {
         assert!(SkySettings::default().aerial_colour_transmittance);
-        let off = SKY.resolve(|key| (key == "aerial_colour_transmittance").then_some(Value::Bool(false)));
+        let off =
+            SKY.resolve(|key| (key == "aerial_colour_transmittance").then_some(Value::Bool(false)));
         assert!(!SkySettings::from_settings(&off).aerial_colour_transmittance);
     }
 
