@@ -19,9 +19,10 @@
 // where there is no history).
 //
 // `sun_visibility` (full resolution) is the sun's visibility at each
-// pixel's surface for deferred lighting: the terrain's
-// (`directional_visibility`, where a voxel pass publishes it) times the
-// clouds' shadow, with the sun's direction (yzw) it holds for.
+// pixel's surface for deferred lighting: the occluders'
+// (`directional_visibility`'s layer for the sun, where one is published)
+// times the clouds' shadow, per channel; a is 0 where the light list has no
+// sun.
 //
 // Outputs (half resolution): colour (rgb radiance, a opacity: one minus
 // the transmittance, so zero is clear sky) and
@@ -574,9 +575,9 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
 fn sun_visibility(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= params.full) { return; }
     let pixel = vec2<i32>(id.xy);
-    let sun = sky_frame.sun.xyz;
-    var terrain = vec4<f32>(1.0, sun);
+    var arrives = vec3<f32>(1.0);
     let sun_row_id = sky_frame.directional_light_count.y;
+    let listed = f32(sun_row_id != 0u);
     let lights_len = arrayLength(&directional_visibility_lights);
     let vis_count = select(
         0u,
@@ -591,15 +592,15 @@ fn sun_visibility(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var layer = 0u; layer < vis_count; layer++) {
             let light_id = directional_visibility_lights[4u + layer];
             if light_id != 0u && (light_id & 0x0fffffffu) == target_row {
-                let terrain_size = vec2<i32>(textureDimensions(directional_visibility));
+                let layer_size = vec2<i32>(textureDimensions(directional_visibility));
                 let sample = textureLoad(
                     directional_visibility,
-                    min(pixel, terrain_size - 1),
+                    min(pixel, layer_size - 1),
                     i32(layer),
                     0,
                 );
-                if dot(sample.yzw, sample.yzw) >= 0.5 {
-                    terrain = sample;
+                if sample.a > 0.5 {
+                    arrives = sample.rgb;
                 }
                 break;
             }
@@ -607,11 +608,11 @@ fn sun_visibility(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let depth = textureLoad(depth_texture, pixel, 0);
     if helio_is_sky(depth) {
-        textureStore(sun_visibility_out, pixel, terrain);
+        textureStore(sun_visibility_out, pixel, vec4<f32>(arrives, listed));
         return;
     }
     let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(params.full);
     let ray = sky_view_ray(cameras[0].view, cameras[0].proj, helio_uv_to_ndc(uv));
     let p = ray * helio_view_depth(cameras[0].proj, depth);
-    textureStore(sun_visibility_out, pixel, vec4<f32>(terrain.x * sun_transmittance_at(p), terrain.yzw));
+    textureStore(sun_visibility_out, pixel, vec4<f32>(arrives * sun_transmittance_at(p), listed));
 }
