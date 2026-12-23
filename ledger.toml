@@ -48,6 +48,20 @@ target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
 test = "plugins/vendor/sky/tests/scene_rows.rs (atmospheres_follow_their_owner_and_their_enabled_state)"
 status = "verified"
 
+[[schema]]
+type = "AtmosphereComponent"
+path = "helio_pass_sky::host_rows::AtmosphereComponent"
+buffers = ["atmospheres"]
+clears_on_remove = true
+releases_var_len = false
+registered = false
+writer = "standalone hosts' scenes (the Helio plugins' examples and the sky feature's tests)"
+owner = "helio_pass_sky::host_rows"
+disposition = "standalone-host row: behind the crate's host-rows feature, for Helio's standalone hosts; the engine derives these rows from its own components, so it is never written in a level's World"
+target_contract = "Phase 4; plugin-migration.md (host rows for standalone hosts)"
+test = "none: no test names this row; same_layout! checks its layout against the contract row at compile time"
+status = "unverified"
+
 # ── GPU buffer keys ─────────────────────────────────────────────
 
 [[buffer]]

@@ -78,7 +78,7 @@ pub const SKY_LAYERS: &str = "sky_layers";
 pub const SKY_LAYERS_BYTES: u64 = SKY_LAYERS_PARAMS_BYTES + 6 * 16 + 2 * 48;
 /// Bytes of the row's layers (`SkyLayers`): what follows the frame's medium
 /// in an [`AtmosphereRow`].
-pub const SKY_LAYERS_PARAMS_BYTES: u64 = 224;
+pub const SKY_LAYERS_PARAMS_BYTES: u64 = 272;
 /// Bytes of the frame's medium (`SkyMedium`) at the head of an
 /// [`AtmosphereRow`].
 pub const SKY_MEDIUM_BYTES: u64 = 112;
@@ -110,11 +110,12 @@ pub const ATMOSPHERE_MULTI_SCATTERING: &str = "atmosphere_multi_scattering";
 pub const ATMOSPHERES: helio_core::BufferContract<AtmosphereRow> =
     helio_core::BufferContract::new("atmospheres");
 
-const _: () = assert!(std::mem::size_of::<AtmosphereRow>() == 336);
+const _: () = assert!(std::mem::size_of::<AtmosphereRow>() == 384);
 
 /// The row's words `resolve` hashes to know whether the tables built from it
-/// still hold: all but how the night sky is turned, which nothing but the
-/// composite reads, so a sky turning every frame rebuilds nothing.
+/// still hold: all but how the night sky is turned and what follows it (the
+/// shooting stars' style and the constellation lines), which nothing but the
+/// composite reads, so changing them every frame rebuilds nothing.
 pub const HASHED_ROW_WORDS: usize = std::mem::offset_of!(AtmosphereRow, sky_yaw) / 4;
 
 const TRANSMITTANCE: [u32; 2] = [256, 64];
