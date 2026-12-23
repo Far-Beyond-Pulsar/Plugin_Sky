@@ -122,22 +122,27 @@ jobs:
           # shellcheck disable=SC2086 # one -p per word
           cargo fmt $PACKAGES -- --check
 
-      # The allow-list is Pulsar-Native's (its ci.yml).
+      # The allow-list and the two runs are Pulsar-Native's (its ci.yml): files are touched
+      # through `engine_fs` in what ships, and tests may write their own (its clippy.toml).
       - name: clippy (includes cargo check)
         working-directory: pulsar
         run: |
-          # shellcheck disable=SC2086 # one -p per word
-          cargo clippy $PACKAGES $ROOT_FEATURES --all-targets -- \
-            -A warnings \
-            -A dead_code \
-            -A clippy::too_many_arguments \
-            -A clippy::type_complexity \
-            -A clippy::match_like_matches_macro \
-            -A clippy::only_used_in_recursion \
-            -A improper_ctypes_definitions \
-            -A clippy::field_reassign_with_default \
-            -A clippy::result_large_err \
+          allowed=(
+            -A warnings
+            -A dead_code
+            -A clippy::too_many_arguments
+            -A clippy::type_complexity
+            -A clippy::match_like_matches_macro
+            -A clippy::only_used_in_recursion
+            -A improper_ctypes_definitions
+            -A clippy::field_reassign_with_default
+            -A clippy::result_large_err
             -A clippy::doc_overindented_list_items
+          )
+          # shellcheck disable=SC2086 # one -p per word
+          cargo clippy $PACKAGES $ROOT_FEATURES --lib --bins -- "${allowed[@]}" -D clippy::disallowed-methods
+          # shellcheck disable=SC2086 # one -p per word
+          cargo clippy $PACKAGES $ROOT_FEATURES --all-targets -- "${allowed[@]}" -A clippy::disallowed-methods
 
       - name: Install nextest
         uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
