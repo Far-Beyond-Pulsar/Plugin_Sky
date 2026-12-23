@@ -15,6 +15,7 @@ use helio_core::{
 };
 use helio_frame_api::color::SCENE_COLOR;
 use helio_light_api::{DirectionalLight, DirectionalLights, DIRECTIONAL_LIGHTS};
+use helio_pass_sky::atmosphere::shooting_star_style;
 use helio_pass_sky::{sky_texture, AtmosphereCompositePass, AtmospherePass, AtmosphereRow};
 
 /// Side of the picture, and its field of view: a pixel is about the size of
@@ -550,6 +551,86 @@ fn a_turned_sky_carries_its_stars_its_shooting_stars_and_its_panorama() {
         );
     }
     let _ = std::fs::remove_file(file);
+}
+
+/// Constellation lines only add light, between stars, and change nothing
+/// while off.
+#[test]
+fn constellation_lines_add_light_to_the_night_sky() {
+    let Some(gpu) = gpu() else { return };
+    let gpu = gpu.as_ref().unwrap();
+    let at = Vec3::new(0.0, 0.0, 90.0);
+    let eye = Eye::looking(at, Vec3::new(0.3, 0.2, 1.0).normalize());
+    let row = AtmosphereRow {
+        star_count: 3000.0,
+        constellation_brightness: 2.0,
+        ..planet()
+    };
+    let off = picture(gpu, row, eye, Vec3::NEG_Z);
+    let on = picture(
+        gpu,
+        AtmosphereRow {
+            constellation_lines_enabled: 1,
+            ..row
+        },
+        eye,
+        Vec3::NEG_Z,
+    );
+    let mut lit = 0;
+    for (a, b) in on.iter().zip(&off) {
+        assert!((*b - *a).max_element() < 1e-3, "a line took light away");
+        lit += usize::from((*a - *b).max_element() > 0.01);
+    }
+    println!("lines light {lit} pixels");
+    assert!(lit > STARRY, "{lit} line pixels");
+}
+
+/// The star style draws shooting stars over the meteors' schedule, with and
+/// without its flare, train and afterglow.
+#[test]
+fn star_style_shooting_stars_show() {
+    let Some(gpu) = gpu() else { return };
+    let gpu = gpu.as_ref().unwrap();
+    let at = Vec3::new(0.0, 0.0, 90.0);
+    let looks = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::Z];
+    let row = AtmosphereRow {
+        star_count: 0.0,
+        star_brightness: 40.0,
+        shooting_stars_enabled: 1,
+        shooting_star_style: shooting_star_style::STAR,
+        shooting_star_rate: 6000.0,
+        shooting_star_length: 0.5,
+        ..planet()
+    };
+    let bare = AtmosphereRow {
+        shooting_star_flare: 0.0,
+        shooting_star_trail: 0.0,
+        shooting_star_afterglow: 0.0,
+        ..row
+    };
+    let light = |row: AtmosphereRow| {
+        looks
+            .iter()
+            .map(|look| {
+                let eye = Eye::looking(at, *look);
+                let with = picture(gpu, row, eye, Vec3::NEG_Z);
+                let without = picture(
+                    gpu,
+                    AtmosphereRow {
+                        shooting_stars_enabled: 0,
+                        ..row
+                    },
+                    eye,
+                    Vec3::NEG_Z,
+                );
+                mean(&with) - mean(&without)
+            })
+            .sum::<f32>()
+    };
+    let (full, heads) = (light(row), light(bare));
+    println!("star-style light {full}, heads alone {heads}");
+    assert!(full > 1e-4, "no shooting stars: {full}");
+    assert!(full > heads, "the train adds nothing: {full} <= {heads}");
 }
 
 /// A panorama that differs in every direction: red around, green up.

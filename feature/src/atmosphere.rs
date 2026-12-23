@@ -76,7 +76,7 @@ pub const SKY_LAYERS: &str = "sky_layers";
 pub const SKY_LAYERS_BYTES: u64 = SKY_LAYERS_PARAMS_BYTES + 6 * 16 + 2 * 48;
 /// Bytes of the row's layers (`SkyLayers`): what follows the frame's medium
 /// in an [`AtmosphereRow`].
-pub const SKY_LAYERS_PARAMS_BYTES: u64 = 224;
+pub const SKY_LAYERS_PARAMS_BYTES: u64 = 272;
 /// Bytes of the frame's medium (`SkyMedium`) at the head of an
 /// [`AtmosphereRow`].
 pub const SKY_MEDIUM_BYTES: u64 = 112;
@@ -102,6 +102,14 @@ const _: () = assert!(
 
 pub const ATMOSPHERE_TRANSMITTANCE: &str = "atmosphere_transmittance";
 pub const ATMOSPHERE_MULTI_SCATTERING: &str = "atmosphere_multi_scattering";
+
+/// How shooting stars are drawn ([`AtmosphereRow::shooting_star_style`]).
+pub mod shooting_star_style {
+    /// A bright meteor, far brighter than the stars, with a thin train.
+    pub const METEOR: u32 = 0;
+    /// One of the night's stars with an optional flare, train and afterglow.
+    pub const STAR: u32 = 1;
+}
 
 /// Where an atmosphere's planet is.
 pub mod placement {
@@ -255,6 +263,32 @@ pub struct AtmosphereRow {
     pub sky_yaw: f32,
     pub sky_pitch: f32,
     pub sky_roll: f32,
+    // What follows only the composite reads, so it is outside the hash too.
+    /// [`shooting_star_style`] (0, a zeroed row: the meteor).
+    pub shooting_star_style: u32,
+    /// [`shooting_star_style::STAR`] only: extra light the head adds at its
+    /// burn peak, in its own star brightness (0: the head is only a star).
+    pub shooting_star_flare: f32,
+    /// Star style only: the train's brightness next to the head, relative to
+    /// it (0: none).
+    pub shooting_star_trail: f32,
+    /// Star style only: seconds (at speed 1) the train keeps glowing after the
+    /// head is gone (0: it goes with the head).
+    pub shooting_star_afterglow: f32,
+    /// Star style only: how white-hot the flare and train are, 0 (the star's
+    /// own colour)..1.
+    pub shooting_star_heat: f32,
+    /// Non-zero: faint lines join the stars into figures.
+    pub constellation_lines_enabled: u32,
+    /// The lines' brightness, relative to `star_brightness`.
+    pub constellation_brightness: f32,
+    /// How far the lines reach, in star spacings (their falloff).
+    pub constellation_reach: f32,
+    /// How strongly bright pairs win over faint ones (0: all alike).
+    pub constellation_selectivity: f32,
+    pub night_pad0: f32,
+    pub night_pad1: f32,
+    pub night_pad2: f32,
 }
 
 // SAFETY: a `#[repr(C)]` bytemuck `Pod` row: no padding bytes, any bit
@@ -266,11 +300,12 @@ unsafe impl pulsar_scenedb::Pod for AtmosphereRow {}
 pub const ATMOSPHERES: helio_core::BufferContract<AtmosphereRow> =
     helio_core::BufferContract::new("atmospheres");
 
-const _: () = assert!(std::mem::size_of::<AtmosphereRow>() == 336);
+const _: () = assert!(std::mem::size_of::<AtmosphereRow>() == 384);
 
 /// The row's words `resolve` hashes to know whether the tables built from it
-/// still hold: all but how the night sky is turned, which nothing but the
-/// composite reads, so a sky turning every frame rebuilds nothing.
+/// still hold: all but how the night sky is turned and what follows it (the
+/// shooting stars' style and the constellation lines), which nothing but the
+/// composite reads, so changing them every frame rebuilds nothing.
 pub const HASHED_ROW_WORDS: usize = std::mem::offset_of!(AtmosphereRow, sky_yaw) / 4;
 
 impl Default for AtmosphereRow {
@@ -318,6 +353,15 @@ impl AtmosphereRow {
             sky_texture_yaw: 0.0,
             sky_texture_pitch: 0.0,
             sky_texture_roll: 0.0,
+            shooting_star_style: shooting_star_style::METEOR,
+            shooting_star_flare: 3.0,
+            shooting_star_trail: 0.6,
+            shooting_star_afterglow: 0.4,
+            shooting_star_heat: 0.5,
+            constellation_lines_enabled: 0,
+            constellation_brightness: 0.06,
+            constellation_reach: 1.0,
+            constellation_selectivity: 1.5,
             ..Self::clear()
         }
     }

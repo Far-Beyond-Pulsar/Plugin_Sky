@@ -70,11 +70,26 @@ struct SkyLayers {
     // One-based scene light-list row (`row + 1`) of the sky's sun (`0` = brightest default).
     sun_light: u32,
     // How the night sky (stars, shooting stars, panorama) is turned in the
-    // world (`sky_orientation`). The row's last words, and the only ones
-    // outside its hash: nothing `resolve` gates is built from them.
+    // world (`sky_orientation`). From here to the row's end is outside its
+    // hash: nothing `resolve` gates is built from these words.
     sky_yaw: f32,
     sky_pitch: f32,
     sky_roll: f32,
+    // How shooting stars are drawn (0 meteor, 1 star), and the star style's
+    // flare, train, afterglow and white-hot tint.
+    shooting_star_style: u32,
+    shooting_star_flare: f32,
+    shooting_star_trail: f32,
+    shooting_star_afterglow: f32,
+    shooting_star_heat: f32,
+    // Lines joining the stars (`constellation_radiance`).
+    constellation_lines_enabled: u32,
+    constellation_brightness: f32,
+    constellation_reach: f32,
+    constellation_selectivity: f32,
+    night_pad0: f32,
+    night_pad1: f32,
+    night_pad2: f32,
 }
 
 // The air aerial perspective looks through: `air` with its scattering and
