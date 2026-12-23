@@ -1,7 +1,7 @@
 //! What the sky plugin registers for the editor (the `editor` feature): its
 //! level editor entries and its starter content (the Deep-Space panoramas).
 
-use sky_editor::{level_editor, panoramas};
+use sky_editor::{labels, level_editor, panoramas};
 use ui_level_editor::extend::{CreateEntry, LevelComponentSection, PinnedFile, StarterContent};
 
 /// Everything the sky plugin registers for the editor.
@@ -45,14 +45,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // it with a sun.
     p.add(LevelComponentSection {
         origin: p.origin(),
-        title: "Sky",
-        sidebar_title: "Sky and Atmosphere",
-        sidebar_missing: "Missing · creates a sky",
+        title: labels::title,
+        sidebar_title: labels::sidebar_title,
+        sidebar_missing: labels::sidebar_missing,
         order: 0,
         class_name: sky_component::ATMOSPHERE_CLASS,
         find: sky_component::level_atmosphere,
-        missing_note: "This level has no sky, so it renders black.",
-        create_label: "Create Sky",
+        missing_note: labels::missing_note,
+        create_label: labels::create_sky,
         create: level_editor::create_sky_with_sun,
         describe: level_editor::describe,
     });

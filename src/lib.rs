@@ -32,6 +32,8 @@ pub use sky_component;
 #[cfg(feature = "editor")]
 pub use sky_editor;
 
+#[cfg(feature = "gpu")]
+mod rendering;
 pub mod runtime;
 
 #[cfg(feature = "editor")]

@@ -1,3 +1,8 @@
 # sky plugin, level editor UI - uk
 
 LevelEditor.Create.Sky: "Небо"
+Sky.Section.Title: "Небо"
+Sky.Section.SidebarTitle: "Небо та атмосфера"
+Sky.Section.SidebarMissing: "Відсутнє · створить небо"
+Sky.Section.MissingNote: "На цьому рівні немає неба, тому він відображається чорним."
+Sky.Section.Create: "Створити небо"

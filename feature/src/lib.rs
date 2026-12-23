@@ -12,21 +12,35 @@
 //! A scene has one sky, its atmosphere; its clouds are the row's cloud layer
 //! ([`CloudLayer`], the [`clouds`] module).
 
+mod row;
+pub use row::*;
+pub mod night;
+mod texture_files;
+pub use texture_files::{file_path, file_source};
+
+#[cfg(feature = "gpu")]
 pub mod atmosphere;
+#[cfg(feature = "gpu")]
 pub mod clouds;
+#[cfg(feature = "gpu")]
 mod feature;
 #[cfg(feature = "host-rows")]
 pub mod host_rows;
-pub mod night;
+#[cfg(feature = "gpu")]
 pub mod scene_rows;
+#[cfg(feature = "gpu")]
 pub mod sky_texture;
+#[cfg(feature = "gpu")]
 mod steps;
+#[cfg(feature = "gpu")]
 pub use atmosphere::ATMOSPHERES;
-pub use atmosphere::{
-    AtmosphereCompositePass, AtmospherePass, AtmosphereRow, CloudLayer, CloudRepresentation,
-    PlanetWeather,
-};
+#[cfg(feature = "gpu")]
+pub use atmosphere::{AtmosphereCompositePass, AtmospherePass};
+#[cfg(feature = "gpu")]
 pub use clouds::CloudTracePass;
+#[cfg(feature = "gpu")]
 mod settings;
+#[cfg(feature = "gpu")]
 pub use feature::SkyFeature;
+#[cfg(feature = "gpu")]
 pub use settings::{CloudQuality, SkySettings, SKY};
