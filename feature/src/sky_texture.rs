@@ -250,6 +250,7 @@ impl SkyTextureCache {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         // wgpu zero-initialises textures: the fallback is transparent black.
         Self {
@@ -379,6 +380,7 @@ fn upload(
         format: wgpu::TextureFormat::Rgba16Float,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     for (level, bits) in image.mips.iter().enumerate() {
         let (w, h) = (
