@@ -24,7 +24,7 @@
 //! The functions here are the CPU twins of `sky_layers.wgsl` and
 //! `clouds_common.wgsl`: `tests/night.rs` holds the constants to each other.
 
-use crate::atmosphere::{placement, AtmosphereRow};
+use crate::{placement, AtmosphereRow};
 
 /// The tint of the night sky's fill (`CLOUD_NIGHT_TINT`), linear.
 pub const CLOUD_FILL_TINT: [f32; 3] = [0.55, 0.72, 1.0];
