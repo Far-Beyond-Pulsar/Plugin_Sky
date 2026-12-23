@@ -22,8 +22,8 @@ pub mod placement {
 }
 
 /// The air around a planet (or above a flat world). Coefficients are per
-/// kilometre, heights and radii in kilometres. The first enabled row is
-/// used.
+/// kilometre, heights and radii in kilometres. Every enabled row is drawn, up
+/// to the largest few in view; the one the camera is in is the frame's sky.
 #[derive(Pod, Zeroable, Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 pub struct AtmosphereRow {

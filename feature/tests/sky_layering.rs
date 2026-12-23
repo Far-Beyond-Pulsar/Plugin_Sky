@@ -60,13 +60,13 @@ fn aerial_perspective_density_scales_only_the_air_in_front() {
             "{function}"
         );
     }
-    assert!(body_of(COMPOSITE, "fn march_from_space").contains("if limit <= 1.0e37"));
+    assert!(body_of(COMPOSITE, "fn march_air").contains("if limit < NO_GEOMETRY"));
 }
 
 #[test]
 fn composite_keeps_every_directional_light() {
     for function in [
-        "fn march_from_space",
+        "fn march_air",
         "fn directional_disk_radiance",
         "fn emitter_disk_radiance",
     ] {
@@ -178,7 +178,8 @@ fn a_turning_sky_is_outside_the_hash_that_rebuilds_the_tables() {
     ] {
         assert!(!LUTS.contains(field), "a table kernel reads {field}");
     }
-    assert!(body_of(LUTS, "fn resolve").contains("w < resolve_input.row_words.y"));
+    assert!(body_of(LUTS, "fn resolve")
+        .contains("row_hash(first, PLACE_WORDS, resolve_input.row_words.y)"));
 }
 
 #[test]

@@ -18,6 +18,10 @@
 // would spend their resolution on empty space around a thin shell (and the
 // volume would not reach the planet), so each pixel marches its own ray
 // through the shell instead.
+//
+// The other atmospheres in sight (`SkyAir`s 1 on, `vs_shell`) are drawn over
+// that, farthest first, each only over the pixels it covers and always by a
+// march, in front of or behind the frame's own air as the ray meets them.
 
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
 @group(0) @binding(1) var<storage, read> frame: SkyFrame;
@@ -39,7 +43,11 @@
 // The air's transmittance per channel (`SKY_AERIAL_TRANSMITTANCE`), for the
 // colour path (`fs_attenuate`).
 @group(0) @binding(14) var aerial_transmittance_lut: texture_3d<f32>;
-
+// The frame's atmospheres: its sky, then the others in sight.
+@group(0) @binding(15) var<storage, read> airs: array<SkyAir, SKY_AIRS>;
+// The transmittance and multiple scattering of the one a shell draw draws.
+@group(1) @binding(0) var shell_transmittance_lut: texture_2d<f32>;
+@group(1) @binding(1) var shell_multi_scattering_lut: texture_2d<f32>;
 
 // A cloud footprint reaching the sky (`cloud_trace.wgsl`), km.
 const CLOUD_UNLIMITED: f32 = 60000.0;
@@ -64,16 +72,21 @@ fn transmittance(r: f32, mu: f32) -> vec3<f32> {
     return textureSampleLevel(transmittance_lut, lut_sampler, transmittance_uv(frame.params, r, mu), 0.0).rgb;
 }
 
-// The air along `d` from the camera, marched per pixel: up to geometry
-// `limit` km away, or (sky pixels, `limit` infinite) to the analytic ground,
-// whose sunlit albedo it then includes.
-fn march_from_space(eye: vec3<f32>, d: vec3<f32>, limit: f32) -> Scattering {
-    var p = frame.params;
+// A ray that meets no geometry.
+const NO_GEOMETRY: f32 = 3.0e38;
+
+// The air of `medium` along `d` from the camera at `eye` (relative to its
+// planet's centre), marched per pixel: up to geometry `limit` km away, or
+// (sky pixels, `limit` infinite) to the analytic ground, whose sunlit albedo
+// it then includes and which nothing shows through.
+fn march_air(medium: SkyMedium, aerial_extra: f32, sun_lut: texture_2d<f32>, multi_lut: texture_2d<f32>,
+    eye: vec3<f32>, d: vec3<f32>, limit: f32) -> Scattering {
+    var p = medium;
     // In front of geometry this is aerial perspective; the sky is not.
-    if limit <= 1.0e37 {
-        p = sky_aerial_air(p, layers.params.aerial_extra_density);
+    if limit < NO_GEOMETRY {
+        p = sky_aerial_air(p, aerial_extra);
     }
-    let segment = sky_segment(p, eye, d, limit > 1.0e37);
+    let segment = sky_segment(p, eye, d, limit >= NO_GEOMETRY);
     let end = min(segment.y, limit);
     var out: Scattering;
     out.radiance = vec3<f32>(0.0);
@@ -83,17 +96,50 @@ fn march_from_space(eye: vec3<f32>, d: vec3<f32>, limit: f32) -> Scattering {
         let base = i * 3u;
         let light_dir = frame.directional_lights[base].xyz;
         let energy = frame.directional_lights[base + 1u].rgb;
-        let s = sky_integrate(p, light_dir, transmittance_lut, multi_scattering_lut, lut_sampler,
+        let s = sky_integrate(p, light_dir, sun_lut, multi_lut, lut_sampler,
             eye, d, segment.x, end, SPACE_STEPS, false);
         out.radiance += s.radiance * energy;
         if i == 0u { out.transmittance = s.transmittance; }
-        if segment.z > 0.5 && limit >= segment.y {
+        if segment.z > 0.5 {
             let n = normalize(eye + d * segment.y);
             let mu_s = dot(n, light_dir);
             out.radiance += s.transmittance * energy
-                * sky_sun_transmittance_lut(p, transmittance_lut, lut_sampler, p.bottom_radius, mu_s)
+                * sky_sun_transmittance_lut(p, sun_lut, lut_sampler, p.bottom_radius, mu_s)
                 * max(mu_s, 0.0) * p.ground_albedo / SKY_PI;
         }
+    }
+    if segment.z > 0.5 { out.transmittance = vec3<f32>(0.0); }
+    return out;
+}
+
+fn in_space() -> bool {
+    return length(frame.eye.xyz) > frame.params.top_radius;
+}
+
+// The frame's own air along `d` up to geometry `limit` km away at screen
+// `uv`, or the sky (NO_GEOMETRY), whose ground nothing shows through.
+fn own_air(uv: vec2<f32>, d: vec3<f32>, limit: f32) -> Scattering {
+    let eye = frame.eye.xyz;
+    if in_space() {
+        return march_air(frame.params, layers.params.aerial_extra_density, transmittance_lut,
+            multi_scattering_lut, eye, d, limit);
+    }
+    var out: Scattering;
+    if limit < NO_GEOMETRY {
+        // Slices hold values at their centres; the first fades in from the
+        // eye (`aerial_near_fade`).
+        let aerial = aerial_perspective_at(aerial_lut, lut_sampler, uv, limit, frame.sun_illuminance.w);
+        out.radiance = aerial.rgb;
+        out.transmittance = vec3<f32>(aerial.a);
+        return out;
+    }
+    let r = length(eye);
+    let angles = sky_view_direction_angles(frame, d);
+    out.radiance = textureSampleLevel(sky_view_lut, lut_sampler,
+        sky_view_uv(frame.params, r, angles.x, angles.y), 0.0).rgb;
+    out.transmittance = vec3<f32>(0.0);
+    if ray_sphere(eye, d, frame.params.bottom_radius).x < 0.0 {
+        out.transmittance = transmittance(r, dot(eye / r, d));
     }
     return out;
 }
@@ -105,7 +151,7 @@ fn march_from_space(eye: vec3<f32>, d: vec3<f32>, limit: f32) -> Scattering {
 // a texel's clouds count only where their front is nearer than the
 // geometry.
 fn clouds_in_front(uv: vec2<f32>, distance: f32) -> vec4<f32> {
-    if !sky_has_clouds(frame.planet, layers) { return vec4<f32>(0.0); }
+    if !sky_has_clouds(frame.planet, layers) || layers.night.y <= 0.0 { return vec4<f32>(0.0); }
     let size = vec2<i32>(textureDimensions(cloud_color));
     let at = uv * vec2<f32>(size) - 0.5;
     let base = vec2<i32>(floor(at));
@@ -141,8 +187,8 @@ fn clouds_in_front(uv: vec2<f32>, distance: f32) -> vec4<f32> {
             matched_weight += weight * match_w;
         }
     }
-    if matched_weight > 1e-3 { return matched / matched_weight; }
-    return unmatched;
+    if matched_weight > 1e-3 { return matched / matched_weight * layers.night.y; }
+    return unmatched * layers.night.y;
 }
 
 fn directional_disk_radiance(d: vec3<f32>, through: vec3<f32>) -> vec3<f32> {
@@ -590,62 +636,59 @@ fn fs_composite(in: VertexOut) -> @location(0) vec4<f32> {
 fn composite(in: VertexOut) -> vec4<f32> {
     if frame.planet.w < 0.5 { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     let camera = cameras[0];
-    let pixel = vec2<i32>(in.position.xy);
-    let depth = textureLoad(depth_texture, pixel, 0);
-    let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
-    let ray = sky_view_ray(camera.view, camera.proj, ndc);
-    let d = normalize(ray);
-    let eye = frame.eye.xyz;
-    let r = length(eye);
-    let in_space = r > frame.params.top_radius;
-    if helio_is_sky(depth) {
-        var radiance: vec3<f32>;
-        // The air between the eye and the sun's disk along `d`.
-        var through = vec3<f32>(1.0);
-        if in_space {
-            let air = march_from_space(eye, d, 3.0e38);
-            radiance = air.radiance;
-            through = air.transmittance;
-        } else {
-            through = transmittance(r, dot(eye / r, d));
-            let angles = sky_view_direction_angles(frame, d);
-            radiance = textureSampleLevel(sky_view_lut, lut_sampler,
-                sky_view_uv(frame.params, r, angles.x, angles.y), 0.0).rgb;
-        }
-        // Every untextured directional emitter gets the atmosphere's normal
-        // angular radius; textured or enlarged emitters use their own size.
-        // The stars and the panorama show where the eye's own sky is dark
-        // (night by its local horizon, `layers.night.x`), and come out as the
-        // eye climbs out of the air whatever the sun does, dimmed by the air
-        // still in front of them.
-        let altitude = (r - frame.params.bottom_radius) / max(frame.params.top_radius - frame.params.bottom_radius, 1e-3);
-        let darkness = max(layers.night.x, smoothstep(0.15, 0.45, altitude));
-        if ray_sphere(eye, d, frame.params.bottom_radius).x < 0.0 {
-            // Backdrop panorama under the air, the emitter disks and the stars.
-            let dims = textureDimensions(depth_texture);
-            let pixel_angle = 2.0 / (camera.proj[1][1] * f32(dims.y));
-            radiance += sky_texture_radiance(d, pixel_angle) * through * darkness;
-            radiance += directional_disk_radiance(d, through);
-            radiance += emitter_disk_radiance(d) * through;
-            // Procedural stars (gated by `night_sky_enabled` inside).
-            if darkness > 0.001 {
-                radiance += night_radiance(layers.night_from_world * d, abs(pixel_angle)) * through * darkness;
-            }
-        }
-        let clouds = clouds_in_front(in.uv, CLOUD_UNLIMITED);
-        return vec4<f32>(radiance * (1.0 - clouds.a) + clouds.rgb, 0.0);
-    }
-    let distance = length(ray) * helio_view_depth(camera.proj, depth) * 0.001;
-    let clouds = clouds_in_front(in.uv, distance);
+    let pixel = pixel_at(in.position.xy);
+    let d = pixel.direction;
+    let air = own_air(in.uv, d, pixel.distance);
+    let clouds = clouds_in_front(in.uv, pixel.distance);
     let clear = 1.0 - clouds.a;
-    if in_space {
-        let air = march_from_space(eye, d, distance);
+    if pixel.distance < NO_GEOMETRY {
         return vec4<f32>(air.radiance * clear + clouds.rgb, dot(air.transmittance, vec3<f32>(1.0 / 3.0)) * clear);
     }
-    // Slices hold values at their centres; the first fades in from the eye
-    // (`aerial_near_fade`).
-    let aerial = aerial_perspective_at(aerial_lut, lut_sampler, in.uv, distance, frame.sun_illuminance.w);
-    return vec4<f32>(aerial.rgb * clear + clouds.rgb, aerial.a * clear);
+    var radiance = air.radiance;
+    // Every untextured directional emitter gets the atmosphere's normal
+    // angular radius; textured or enlarged emitters use their own size.
+    // The stars and the panorama show where the eye's own sky is dark
+    // (night by its local horizon, `layers.night.x`), and come out as the
+    // eye climbs out of the air whatever the sun does, dimmed by the air
+    // still in front of them.
+    let eye = frame.eye.xyz;
+    let altitude = (length(eye) - frame.params.bottom_radius) / max(frame.params.top_radius - frame.params.bottom_radius, 1e-3);
+    let darkness = max(layers.night.x, smoothstep(0.15, 0.45, altitude));
+    if ray_sphere(eye, d, frame.params.bottom_radius).x < 0.0 {
+        // Backdrop panorama under the air, the emitter disks and the stars.
+        let through = air.transmittance;
+        let dims = textureDimensions(depth_texture);
+        let pixel_angle = 2.0 / (camera.proj[1][1] * f32(dims.y));
+        radiance += sky_texture_radiance(d, pixel_angle) * through * darkness;
+        radiance += directional_disk_radiance(d, through);
+        radiance += emitter_disk_radiance(d) * through;
+        // Procedural stars (gated by `night_sky_enabled` inside).
+        if darkness > 0.001 {
+            radiance += night_radiance(layers.night_from_world * d, abs(pixel_angle)) * through * darkness;
+        }
+    }
+    return vec4<f32>(radiance * clear + clouds.rgb, 0.0);
+}
+
+// What a pixel looks at: its unit world direction and how far its geometry is
+// (km; NO_GEOMETRY: none).
+struct Pixel {
+    direction: vec3<f32>,
+    distance: f32,
+}
+
+fn pixel_at(position: vec2<f32>) -> Pixel {
+    let camera = cameras[0];
+    let depth = textureLoad(depth_texture, vec2<i32>(position), 0);
+    let uv = position / vec2<f32>(textureDimensions(depth_texture));
+    let ray = sky_view_ray(camera.view, camera.proj, vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0));
+    var out: Pixel;
+    out.direction = normalize(ray);
+    out.distance = NO_GEOMETRY;
+    if !helio_is_sky(depth) {
+        out.distance = length(ray) * helio_view_depth(camera.proj, depth) * 0.001;
+    }
+    return out;
 }
 
 // The colour path (`sky.aerial_colour_transmittance`): the scene behind the
@@ -657,22 +700,101 @@ fn composite(in: VertexOut) -> vec4<f32> {
 @fragment
 fn fs_attenuate(in: VertexOut) -> @location(0) vec4<f32> {
     if frame.planet.w < 0.5 { return vec4<f32>(1.0); }
-    let camera = cameras[0];
-    let depth = textureLoad(depth_texture, vec2<i32>(in.position.xy), 0);
-    if helio_is_sky(depth) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
-    let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
-    let ray = sky_view_ray(camera.view, camera.proj, ndc);
-    let distance = length(ray) * helio_view_depth(camera.proj, depth) * 0.001;
-    let clear = 1.0 - clouds_in_front(in.uv, distance).a;
-    let eye = frame.eye.xyz;
-    if length(eye) > frame.params.top_radius {
-        return vec4<f32>(march_from_space(eye, normalize(ray), distance).transmittance * clear, 1.0);
+    let pixel = pixel_at(in.position.xy);
+    if pixel.distance >= NO_GEOMETRY { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+    let clear = 1.0 - clouds_in_front(in.uv, pixel.distance).a;
+    if in_space() {
+        return vec4<f32>(own_air(in.uv, pixel.direction, pixel.distance).transmittance * clear, 1.0);
     }
-    let through = aerial_transmittance_at(aerial_transmittance_lut, lut_sampler, in.uv, distance, frame.sun_illuminance.w);
+    let through = aerial_transmittance_at(aerial_transmittance_lut, lut_sampler, in.uv, pixel.distance, frame.sun_illuminance.w);
     return vec4<f32>(through * clear, 1.0);
 }
 
 @fragment
 fn fs_composite_add(in: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(composite(in).rgb, 0.0);
+}
+
+struct ShellOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(flat) air: u32,
+}
+
+// The square around atmosphere `air`'s disk on the screen (a strip of four);
+// nothing where the frame has no such atmosphere.
+@vertex
+fn vs_shell(@builtin(vertex_index) v: u32, @builtin(instance_index) air: u32) -> ShellOut {
+    var out: ShellOut;
+    out.air = air;
+    out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    if frame.planet.w < 0.5 || airs[air].medium.enabled == 0u { return out; }
+    let corner = vec2<f32>(f32(v & 1u), f32(v >> 1u)) * 2.0 - 1.0;
+    let center = -airs[air].eye.xyz;
+    let distance = length(center);
+    // A little over its size, for the pixels its edge passes through.
+    let radius = airs[air].medium.top_radius * 1.002;
+    if distance <= radius {
+        out.position = vec4<f32>(corner, 0.0, 1.0);
+        return out;
+    }
+    // The circle the cone from the eye touches the sphere at.
+    let forward = center / distance;
+    let right = normalize(cross(forward, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(forward.y) > 0.9)));
+    let up = cross(right, forward);
+    let sine = radius / distance;
+    let cosine = sqrt(max(1.0 - sine * sine, 0.0));
+    let world = forward * (cosine * cosine) + (right * corner.x + up * corner.y) * (sine * cosine);
+    let camera = cameras[0];
+    let view = mat3x3<f32>(camera.view[0].xyz, camera.view[1].xyz, camera.view[2].xyz) * world;
+    // `sky_view_ray` the other way round.
+    out.position = vec4<f32>(
+        camera.proj[0][0] * view.x + camera.proj[2][0] * view.z,
+        camera.proj[1][1] * view.y + camera.proj[2][1] * view.z,
+        0.0, -view.z);
+    return out;
+}
+
+// What another atmosphere does to a pixel already drawn: `add` its light,
+// `keep` of what is there. Behind the frame's own air A (its clouds
+// included), the pixel P = A + a X becomes A + a (S + s X), which is
+// s P + (1 - s) A + a S; in front of it, S + s P. `grey`: the draw can keep
+// only one share for all channels, so A is scaled by that one too.
+fn shell(in: ShellOut, grey: bool) -> Scattering {
+    let pixel = pixel_at(in.position.xy);
+    let d = pixel.direction;
+    let medium = airs[in.air].medium;
+    let eye = airs[in.air].eye;
+    var own = march_air(medium, eye.w, shell_transmittance_lut, shell_multi_scattering_lut, eye.xyz, d, pixel.distance);
+    if grey { own.transmittance = vec3<f32>(dot(own.transmittance, vec3<f32>(1.0 / 3.0))); }
+    let to_ground = pixel.distance >= NO_GEOMETRY;
+    let near = sky_segment(frame.params, frame.eye.xyz, d, to_ground);
+    let far = sky_segment(medium, eye.xyz, d, to_ground);
+    if near.y <= near.x || near.x > far.x { return own; }
+    let uv = in.position.xy / vec2<f32>(textureDimensions(depth_texture));
+    let front = own_air(uv, d, pixel.distance);
+    let clouds = clouds_in_front(uv, pixel.distance);
+    let clear = 1.0 - clouds.a;
+    var out: Scattering;
+    out.radiance = front.transmittance * clear * own.radiance
+        + (vec3<f32>(1.0) - own.transmittance) * (front.radiance * clear + clouds.rgb);
+    out.transmittance = own.transmittance;
+    return out;
+}
+
+// A shell in one draw (`dst * alpha + src`), or for the colour path in two
+// (`dst * src`, then `dst + src`), as the composite.
+@fragment
+fn fs_shell(in: ShellOut) -> @location(0) vec4<f32> {
+    let air = shell(in, true);
+    return vec4<f32>(air.radiance, air.transmittance.x);
+}
+
+@fragment
+fn fs_shell_attenuate(in: ShellOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(shell(in, false).transmittance, 1.0);
+}
+
+@fragment
+fn fs_shell_add(in: ShellOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(shell(in, false).radiance, 0.0);
 }

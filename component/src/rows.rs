@@ -64,30 +64,10 @@ fn atmosphere_dispatch(mirror: &GpuMirrorHandle, row: u32, data: *const (), is_n
     // `ComponentId`, with a pointer to a live value.
     let authored = unsafe { &*(data as *const AtmosphereComponent) };
     // The pass reads the row on the GPU; the CPU needs the sky texture to keep
-    // resident (a level has one sky), so announce it alongside the row.
-    let sky_texture = authored.sky_texture_source();
-    {
-        // Diagnostic: one line whenever the sky texture's authored state changes.
-        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
-        let state = (authored.sky_texture_enabled as u64)
-            | ((authored.enabled as u64) << 1)
-            | ((sky_texture as u64) << 2);
-        if LAST.swap(state, std::sync::atomic::Ordering::Relaxed) != state {
-            tracing::info!(
-                "atmosphere row derived: enabled={}, sky_texture_enabled={}, source={:#x}, intensity={}, opacity={}",
-                authored.enabled,
-                authored.sky_texture_enabled,
-                sky_texture,
-                authored.sky_texture_intensity,
-                authored.sky_texture_opacity,
-            );
-        }
-    }
-    helio_pass_sky::sky_texture::set_requested(if authored.enabled {
-        sky_texture
-    } else {
-        helio_pass_sky::sky_texture::source::NONE
-    });
+    // resident, so announce it alongside the row.
+    let texture = authored.sky_texture_source();
+    let night = authored.night_sky_enabled || texture != helio_pass_sky::sky_texture::source::NONE;
+    helio_pass_sky::sky_texture::set_requested(row, (authored.enabled && night).then_some(texture));
     pulsar_scenedb::gpu::write_derived_row(
         mirror,
         row,
@@ -97,7 +77,7 @@ fn atmosphere_dispatch(mirror: &GpuMirrorHandle, row: u32, data: *const (), is_n
 }
 
 fn atmosphere_clear(mirror: &GpuMirrorHandle, row: u32) {
-    helio_pass_sky::sky_texture::set_requested(helio_pass_sky::sky_texture::source::NONE);
+    helio_pass_sky::sky_texture::set_requested(row, None);
     pulsar_scenedb::gpu::clear_derived_row::<AtmosphereSourceRow>(mirror, row);
 }
 

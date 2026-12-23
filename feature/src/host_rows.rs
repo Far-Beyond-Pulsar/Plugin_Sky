@@ -8,8 +8,8 @@ use helio_components::same_layout;
 use pulsar_scenedb_derive::SceneStore;
 
 /// The air around a planet (or above a flat world). Coefficients are per
-/// kilometre, heights and radii in kilometres. The first enabled row is
-/// used.
+/// kilometre, heights and radii in kilometres. Every enabled row is drawn, up
+/// to the largest few in view; the one the camera is in is the frame's sky.
 #[derive(SceneStore, bytemuck::Pod, bytemuck::Zeroable, Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 #[gpu(layout = packed, buffer = "atmospheres")]
