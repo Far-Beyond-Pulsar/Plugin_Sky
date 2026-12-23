@@ -7,10 +7,10 @@
 //! value; the sky's row join places it as the sky pass's
 //! `helio_pass_sky::AtmosphereRow` row in `"atmospheres"`.
 use engine_class_derive::{engine_class, world_component};
-use helio_pass_sky::AtmosphereRow;
-use helio_pass_sky::atmosphere::placement;
-use helio_pass_sky::sky_texture::{self, source as sky_source};
-use helio_pass_sky::{CloudLayer, CloudRepresentation, PlanetWeather};
+use helio_pass_sky::{
+    AtmosphereRow, CloudLayer, CloudRepresentation, PlanetWeather, file_path, file_source,
+    placement, source as sky_source,
+};
 use pulsar_reflection::Reflectable;
 use pulsar_reflection::TextureSrc;
 use serde::{Deserialize, Serialize};
@@ -335,7 +335,7 @@ impl AtmosphereComponent {
             shooting_star_speed: row.shooting_star_speed,
             shooting_star_length: row.shooting_star_length,
             sky_texture_enabled: row.sky_texture_source != sky_source::NONE,
-            sky_texture_file: sky_texture::file_path(row.sky_texture_source)
+            sky_texture_file: file_path(row.sky_texture_source)
                 .map(|path| TextureSrc::new(path.to_string_lossy()))
                 .unwrap_or_default(),
             sky_texture_intensity: row.sky_texture_intensity,
@@ -395,7 +395,7 @@ impl AtmosphereComponent {
             return sky_source::NONE;
         }
         match self.sky_texture_path() {
-            Some(path) => sky_texture::file_source(&path),
+            Some(path) => file_source(&path),
             None => sky_source::NONE,
         }
     }
