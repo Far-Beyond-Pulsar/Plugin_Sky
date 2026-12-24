@@ -46,7 +46,9 @@ fn lattice_centre(eye: vec3<f32>, right: vec3<f32>, up: vec3<f32>, texel: f32) -
 
 @compute @workgroup_size(1)
 fn cloud_shadow_resolve() {
-    if !sky_has_clouds(frame.planet, layers) {
+    // No clouds, or clouds told not to shade: nothing is published, and every
+    // reader of the sun's transmittance takes the sun whole.
+    if !sky_has_clouds(frame.planet, layers) || layers.params.clouds_unshaded_sun != 0u {
         sun_transmittance_frame.right = vec4<f32>(0.0);
         return;
     }

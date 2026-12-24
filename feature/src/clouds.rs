@@ -30,6 +30,10 @@
 //! sun by `sun_transmittance_at(p)`, as the volumetric fog's shafts and the
 //! GI probes' hits do, knowing nothing of the sky.
 //!
+//! With the sky's `clouds_in_sky_light` it also measures what the clouds add
+//! to the sky's light round the eye (`sky_capture_trace`) and writes it to
+//! `SkyFrame.cover_sky`, which the sky table and radiance lookups add.
+//!
 //! [`CloudTracePass`] runs once the depth is complete. It writes the sun's
 //! visibility at each pixel ([`SUN_VISIBILITY`]: the terrain's
 //! `directional_visibility` times the clouds' shadow), which deferred
@@ -47,7 +51,8 @@ use helio_frame_api::sampling;
 
 use crate::atmosphere::{
     plan_args_offset, ATMOSPHERE_MULTI_SCATTERING, ATMOSPHERE_TRANSMITTANCE, SKY_AERIAL, SKY_FRAME,
-    SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_PLAN_WEATHER, SKY_SNIPPET, SKY_TABLE, SKY_TABLE_SNIPPET,
+    SKY_FRAME_COVER_OFFSET, SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_PLAN_WEATHER, SKY_SNIPPET,
+    SKY_TABLE, SKY_TABLE_SNIPPET,
 };
 use crate::steps::Steps;
 
@@ -110,6 +115,11 @@ const CLOUD_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// quarter kilometre at 400 km, more than the gap between a cloud and the
 /// ground under it seen from orbit.
 const CLOUD_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
+
+/// `SKY_CAPTURE_DIRECTIONS` in `cloud_trace.wgsl`, and the capture buffer's
+/// bytes: a `vec4` a direction, then nine harmonics.
+const SKY_CAPTURE_DIRECTIONS: u64 = 256;
+const SKY_CAPTURE_BYTES: u64 = (SKY_CAPTURE_DIRECTIONS + 9) * 16;
 
 fn entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
@@ -757,6 +767,11 @@ pub struct CloudTracePass {
     history: bool,
     xr_mode: bool,
     active: bool,
+    /// The capture of the clouds into the sky's light (`sky_capture_trace`):
+    /// its pipeline, its buffer, and whether it runs.
+    sky_capture: helio_core::shader::DeferredCompute,
+    sky_capture_buffer: wgpu::Buffer,
+    sky_light: bool,
 }
 
 impl CloudTracePass {
@@ -819,6 +834,7 @@ impl CloudTracePass {
                         multisampled: false,
                     },
                 ),
+                buffer(30, wgpu::BufferBindingType::Storage { read_only: false }),
             ],
         });
         let reconstruct_layout =
@@ -889,6 +905,14 @@ impl CloudTracePass {
         let trace = compute_pipeline_with(device, &module, &trace_layout, "trace", &steps);
         let reconstruct =
             compute_pipeline_with(device, &module, &reconstruct_layout, "reconstruct", &steps);
+        let sky_capture =
+            compute_pipeline_with(device, &module, &trace_layout, "sky_capture_trace", &steps);
+        let sky_capture_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Cloud sky capture"),
+            size: SKY_CAPTURE_BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Cloud trace params"),
             size: std::mem::size_of::<TraceParams>() as u64,
@@ -921,7 +945,17 @@ impl CloudTracePass {
             history: false,
             xr_mode: false,
             active: false,
+            sky_capture,
+            sky_capture_buffer,
+            sky_light: true,
         }
+    }
+
+    /// Whether the clouds round the eye are measured into the sky's light
+    /// (the sky's `clouds_in_sky_light`).
+    pub fn with_sky_light(mut self, on: bool) -> Self {
+        self.sky_light = on;
+        self
     }
 
     /// Forget the clouds' history: the next frame reconstructs from its
@@ -1106,6 +1140,7 @@ impl RenderPass for CloudTracePass {
                     (25, view(planet_weather)),
                     (26, layers.as_entire_binding()),
                     (28, view(blue_noise)),
+                    (30, self.sky_capture_buffer.as_entire_binding()),
                 ],
             );
             self.trace_group = Some((views, buffers, group));
@@ -1207,7 +1242,21 @@ impl RenderPass for CloudTracePass {
         pass.set_pipeline(&self.reconstruct);
         pass.set_bind_group(0, Some(&reconstruct_groups[current]), &[]);
         pass.dispatch_workgroups(targets.half[0].div_ceil(8), targets.half[1].div_ceil(8), 1);
+        if self.sky_light {
+            pass.set_pipeline(&self.sky_capture);
+            pass.set_bind_group(0, Some(trace_group), &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
         drop(pass);
+        if self.sky_light {
+            cmds.copy_buffer_to_buffer(
+                &self.sky_capture_buffer,
+                SKY_CAPTURE_DIRECTIONS * 16,
+                frame,
+                SKY_FRAME_COVER_OFFSET,
+                9 * 16,
+            );
+        }
         self.history = true;
         Ok(())
     }
