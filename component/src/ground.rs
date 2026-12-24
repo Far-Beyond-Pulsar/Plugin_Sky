@@ -84,7 +84,9 @@ pub fn sky_for_air(
         planet_radius_km: sky.planet_radius_km,
         sun_angular_radius_deg: sky.sun_angular_radius_deg,
         ground_albedo: sky.ground_albedo,
+        below_horizon: sky.below_horizon,
         aerial_perspective_density: sky.aerial_perspective_density,
+        aerial_perspective_start_m: sky.aerial_perspective_start_m,
         rayleigh_scattering: times(
             preset.rayleigh_scattering,
             tint.map(|t| t.max(0.0) * density),
@@ -94,6 +96,7 @@ pub fn sky_for_air(
         ozone_absorption: preset.ozone_absorption.map(|v| v * density),
         // The clouds stay as authored.
         clouds_enabled: sky.clouds_enabled,
+        clouds_shade_the_sun: sky.clouds_shade_the_sun,
         cloud_bottom_km: sky.cloud_bottom_km,
         cloud_top_km: sky.cloud_top_km,
         cloud_coverage: sky.cloud_coverage,
@@ -212,12 +215,14 @@ mod tests {
     /// as authored.
     #[test]
     fn a_worlds_air_derives_its_sky() {
-        use crate::{AtmosphereComponent, AtmospherePlacement};
+        use crate::{AtmosphereComponent, AtmospherePlacement, BelowHorizon};
         use helio_pass_sky::AtmosphereRow;
         let sky = AtmosphereComponent {
             placement: AtmospherePlacement::PlanetAtOwner,
             planet_radius_km: 1737.0,
+            below_horizon: BelowHorizon::Black,
             clouds_enabled: true,
+            clouds_shade_the_sun: false,
             cloud_coverage: 0.7,
             ..Default::default()
         };
@@ -238,6 +243,7 @@ mod tests {
             (AtmospherePlacement::PlanetAtOwner, 1737.0),
             "the planet stays"
         );
+        assert_eq!(earth.below_horizon, BelowHorizon::Black);
         assert_eq!(
             earth.rayleigh_scattering,
             AtmosphereRow::earth().rayleigh_scattering
@@ -256,7 +262,7 @@ mod tests {
         );
         let air = sky_for_air(&sky, AirPreset::Thin, 1.0, [1.0; 3], 1.0).unwrap();
         assert!(
-            air.clouds_enabled && air.cloud_coverage == 0.7,
+            air.clouds_enabled && !air.clouds_shade_the_sun && air.cloud_coverage == 0.7,
             "a world's air keeps its clouds"
         );
     }
