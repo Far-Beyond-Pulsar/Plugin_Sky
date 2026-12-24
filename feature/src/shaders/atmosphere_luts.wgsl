@@ -309,7 +309,8 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     layers.cloud_meso_offset = vec4<f32>(fract(layers.cloud_meso_offset.xyz - CLOUD_MESO_TURN_A * meso), layers.cloud_meso_offset.w + resolve_input.clock.x);
     layers.cloud_meso_fine_offset = vec4<f32>(fract(layers.cloud_meso_fine_offset.xyz - CLOUD_MESO_TURN_B * (meso * CLOUD_MESO_RATIO)), 0.0);
     layers.cloud_shape_offset = vec4<f32>(fract(layers.cloud_shape_offset.xyz - drift / max(own.cloud_shape_scale, 1e-3)), 0.0);
-    layers.cloud_detail_offset = vec4<f32>(fract(layers.cloud_detail_offset.xyz - drift / max(own.cloud_detail_scale, 1e-3)), 0.0);
+    layers.cloud_detail_offset = vec4<f32>(fract(layers.cloud_detail_offset.xyz
+        - CLOUD_DETAIL_TURN * (drift / (CLOUD_DETAIL_TILE * max(own.cloud_detail_scale, 1e-3)))), 0.0);
 }
 
 // How much of the clouds shows (`SkyLayersFrame::night.y`): only the frame's

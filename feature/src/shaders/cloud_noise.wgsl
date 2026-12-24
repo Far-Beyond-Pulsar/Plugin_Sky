@@ -10,7 +10,8 @@
 //   standard deviations under each texel (zero at the top level).
 // - shape (128^3): r Schneider's billows (Perlin dilated by a Worley fbm,
 //   remapped by it), g their standard deviation under each texel.
-// - detail (32^3): r g b Worley fbm at three frequencies (the wisps).
+// - detail (128^3): r g b Worley fbm at three frequencies (the wisps), the
+//   widest eight cells across.
 //
 // `downsample` builds each mip from the one above, as the mean of its
 // texels; `downsample_spread` keeps the spread of the pairs (r, g) and
@@ -113,7 +114,9 @@ fn shape_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
 fn detail_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id >= textureDimensions(noise_out)) { return; }
     let t = texel_coordinate(id);
-    textureStore(noise_out, id, vec4<f32>(worley_fbm(t, 2, 17u), worley_fbm(t, 4, 19u), worley_fbm(t, 8, 29u), 1.0));
+    // A cell of the widest wisps every 16 texels.
+    let cells = i32(textureDimensions(noise_out).x) / 16;
+    textureStore(noise_out, id, vec4<f32>(worley_fbm(t, cells, 17u), worley_fbm(t, cells * 2, 19u), worley_fbm(t, cells * 4, 29u), 1.0));
 }
 
 // One mip from the level above (`noise_in`): the mean of its 2x2x2 texels.
