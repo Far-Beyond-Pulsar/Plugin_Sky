@@ -325,6 +325,7 @@ impl CloudVolumes {
                     usage: wgpu::TextureUsages::TEXTURE_BINDING
                         | wgpu::TextureUsages::STORAGE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 let level = |mip: u32| {
                     texture.create_view(&wgpu::TextureViewDescriptor {
@@ -399,6 +400,7 @@ impl CloudVolumes {
             format: PLANET_WEATHER_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let planet_faces = planet_weather.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -659,6 +661,7 @@ impl Targets {
                     usage: wgpu::TextureUsages::TEXTURE_BINDING
                         | wgpu::TextureUsages::STORAGE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default())
         };
@@ -833,6 +836,7 @@ impl CloudTracePass {
                 format: CLOUD_FORMAT,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2Array),
