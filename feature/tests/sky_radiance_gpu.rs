@@ -786,7 +786,9 @@ fn atmosphere_selects_sun_by_light_id_and_falls_back_to_brightest() {
             .clone();
         let words = read(gpu, &sky_buf);
         let sun_vec = words[1];
-        let count_vec: [u32; 4] = bytemuck::cast(words[words.len() - 1]);
+        // `directional_light_count` is the row before `cloud_sky`.
+        let count_row = helio_frame_api::lighting::sky::SKY_FRAME_CLOUD_OFFSET as usize / 16 - 1;
+        let count_vec: [u32; 4] = bytemuck::cast(words[count_row]);
         (sun_vec, count_vec)
     };
 
