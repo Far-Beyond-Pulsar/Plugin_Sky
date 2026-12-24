@@ -64,7 +64,8 @@ struct SkyLayers {
     // Aerial perspective's density over the air's own, less one (0: as the
     // air is).
     aerial_extra_density: f32,
-    aerial_pad0: f32,
+    // How far from the eye (km) aerial perspective begins; nearer is clear.
+    aerial_start_km: f32,
     aerial_pad1: f32,
     aerial_pad2: f32,
     // One-based scene light-list row (`row + 1`) of the sky's sun (`0` = brightest default).

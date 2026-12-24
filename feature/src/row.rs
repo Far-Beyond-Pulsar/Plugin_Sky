@@ -150,7 +150,7 @@ pub struct AtmosphereRow {
     /// Aerial perspective's density over the air's own, less one (0: the
     /// air as it is; zeroed rows are unchanged).
     pub aerial_extra_density: f32,
-    pub aerial_pad0: f32,
+    pub aerial_start_km: f32,
     pub aerial_pad1: f32,
     pub aerial_pad2: f32,
     /// One-based scene light-list row (`row + 1`) of the directional light

@@ -403,8 +403,10 @@ fn aerial_kernel(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation
         if k > 0u { t_prev = aerial_distance((f32(k - 1u) + 0.5) / AERIAL_SLICES, range); }
         let t = aerial_distance((f32(k) + 0.5) / AERIAL_SLICES, range);
         // Only the part of [t_prev, t] inside the atmosphere scatters.
-        let a = clamp(t_prev, segment.x, max(segment.y, segment.x));
-        let b = clamp(t, segment.x, max(segment.y, segment.x));
+        // Nothing of the air nearer than the start distance counts.
+        let start = layers.params.aerial_start_km;
+        let a = clamp(max(t_prev, start), segment.x, max(segment.y, segment.x));
+        let b = clamp(max(t, start), segment.x, max(segment.y, segment.x));
         if b > a {
             for (var i = 0u; i < frame.directional_light_count.x; i++) {
                 let base = i * 3u;
