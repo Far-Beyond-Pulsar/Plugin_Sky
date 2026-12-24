@@ -9,9 +9,13 @@
 
 use helio_feature_api::{BuildEnv, Feature, FeatureRegistrar, NodeDescriptor, ParamDesc};
 use helio_frame_api::lighting::sun_transmittance;
-use helio_frame_api::{sampling, FrameNode, Slot};
+use helio_frame_api::{media, sampling, FrameNode, Slot};
 
-use crate::{AtmosphereCompositePass, AtmospherePass, CloudTracePass, SkySettings};
+use crate::clouds::{ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH};
+use crate::{AtmosphereCompositePass, AtmospherePass, CloudTracePass, SkySettings, ATMOSPHERES};
+
+/// The scene buffers its clouds come from.
+const ROWS: &[&str] = &[ATMOSPHERES.name()];
 
 /// The sky's settings in the graph being built.
 fn sky_settings(env: &BuildEnv<'_>) -> SkySettings {
@@ -31,7 +35,7 @@ impl Feature for SkyFeature {
         registrar.swappable::<AtmospherePass>();
         registrar.swappable::<CloudTracePass>();
         registrar.swappable::<AtmosphereCompositePass>();
-        registrar.consumes(crate::ATMOSPHERES);
+        registrar.consumes(ATMOSPHERES);
         registrar.consumes(helio_light_api::DIRECTIONAL_LIGHTS_ROW);
         registrar.node(
             NodeDescriptor::new(
@@ -70,7 +74,18 @@ impl Feature for SkyFeature {
                         build.env.device,
                         sky_settings(build.env).cloud_quality,
                     )));
-                    Ok(())
+                    // The sky's composite draws the clouds (what water reflects is
+                    // that image); the frame's other media go around them.
+                    media::publish_layer(
+                        build.env,
+                        media::MediaLayer {
+                            colour: ATMOSPHERE_CLOUDS,
+                            info: ATMOSPHERE_CLOUD_DEPTH,
+                            metres: 1000.0,
+                            in_scene_colour: true,
+                            rows: ROWS,
+                        },
+                    )
                 },
             )
             .with_param(ParamDesc::boolean("enabled", "Enabled", true))
