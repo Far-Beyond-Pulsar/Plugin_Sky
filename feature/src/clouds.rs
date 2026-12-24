@@ -23,7 +23,8 @@
 //! frame while it evolves) and, each frame, the clouds' shadow:
 //! orthographic maps along the sun around the camera, a near cascade
 //! marching the billows and a far one out to the horizon taking the
-//! weather's cover ([`CLOUD_SHADOW_MAP`], a Beer shadow map, and
+//! weather's cover ([`CLOUD_SHADOW_MAP`], a Beer shadow map whose depths
+//! count from the clouds' outer sphere, so a view from space keeps them, and
 //! [`CLOUD_SHADOW_FRAME`]), published as the frame's sun transmittance
 //! ([`SUN_TRANSMITTANCE`]). Passes lighting anything under the clouds opt
 //! into the frame's snippet (`//!use sun_transmittance`) and multiply the
