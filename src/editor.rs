@@ -2,7 +2,7 @@
 //! level editor entries and its starter content (the Deep-Space panoramas).
 
 use sky_editor::{labels, level_editor, panoramas};
-use ui_level_editor::extend::{CreateEntry, LevelComponentSection, StarterContent};
+use ui_level_editor::extend::{CreateEntry, LevelComponentSection, PinnedFile, StarterContent};
 
 /// Everything the sky plugin registers for the editor.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
@@ -31,8 +31,10 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         description: "Galaxy and nebula equirect HDRs by Toolbench, for the Sky's Texture",
         license: "CC0 1.0",
         license_url: "https://creativecommons.org/publicdomain/zero/1.0/",
-        archive_url: panoramas::ARCHIVE_URL,
-        sha256: panoramas::ARCHIVE_SHA256,
+        files: &[PinnedFile {
+            url: panoramas::ARCHIVE_URL,
+            sha256: panoramas::ARCHIVE_SHA256,
+        }],
         max_bytes: 256 << 20,
         destination: panoramas::PROJECT_DIR,
         order: 0,

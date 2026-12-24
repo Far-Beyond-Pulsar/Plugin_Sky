@@ -115,7 +115,10 @@ pub fn write_project_files(dir: &Path, layers: &Layers) -> Result<Vec<PathBuf>, 
 /// The `StarterContent` install: extracts the verified archive and writes
 /// the files into the request's destination (the project's [`PROJECT_DIR`]).
 pub fn install(request: &InstallRequest) -> Result<Vec<PathBuf>, String> {
-    let layers = extract(request.archive.clone())?;
+    let [archive] = request.files.as_slice() else {
+        return Err("the pack is one archive".into());
+    };
+    let layers = extract(archive.clone())?;
     if request.job.cancelled() {
         return Err("cancelled".into());
     }

@@ -126,8 +126,12 @@ impl RenderPass for Probe {
     }
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
         use helio_core::ResourceKey;
-        let frame = ctx.registry.get(ResourceKey::<&wgpu::Buffer>::new(SKY_FRAME));
-        let table = ctx.registry.get(ResourceKey::<&wgpu::Buffer>::new(SKY_TABLE));
+        let frame = ctx
+            .registry
+            .get(ResourceKey::<&wgpu::Buffer>::new(SKY_FRAME));
+        let table = ctx
+            .registry
+            .get(ResourceKey::<&wgpu::Buffer>::new(SKY_TABLE));
         let radiance = ctx
             .registry
             .get(ResourceKey::<&wgpu::TextureView>::new(SKY_RADIANCE));
@@ -276,7 +280,10 @@ fn measure(row: AtmosphereRow, eye_m: f32, elevation: f32, energy: [f32; 3]) -> 
         ),
         (
             BufferKey::of(DIRECTIONAL_LIGHTS),
-            handle(&directional, std::mem::size_of::<DirectionalLights>() as u64),
+            handle(
+                &directional,
+                std::mem::size_of::<DirectionalLights>() as u64,
+            ),
         ),
     ]);
     let module = helio_core::shader::module_with(
@@ -413,25 +420,65 @@ fn report(name: &str, out: &[[f32; 4]]) -> f64 {
         }
     }
     let e_sky = scale(table, pi);
-    let e_sun = [energy[0] * t[0] * mu, energy[1] * t[1] * mu, energy[2] * t[2] * mu];
+    let e_sun = [
+        energy[0] * t[0] * mu,
+        energy[1] * t[1] * mu,
+        energy[2] * t[2] * mu,
+    ];
     let ratio = lum(e_sky) / lum(e_sun);
     eprintln!("== {name}");
-    eprintln!("  sun radiance (colour x intensity)            {}", fmt(energy));
+    eprintln!(
+        "  sun radiance (colour x intensity)            {}",
+        fmt(energy)
+    );
     eprintln!("  sun mu_s {mu:.4}, transmittance to sun       {}", fmt(t));
-    eprintln!("  E_sun mu_s after the air (horizontal)        {}", fmt(e_sun));
-    eprintln!("  sky_table_eval(up) = E_sky / pi              {}", fmt(table));
-    eprintln!("  E_sky = pi x sky_table_eval                  {}", fmt(e_sky));
-    eprintln!("  E_sky reference (radiance table integral)    {}", fmt(reference));
-    eprintln!("  table / reference                            {:.4}", lum(e_sky) / lum(reference));
+    eprintln!(
+        "  E_sun mu_s after the air (horizontal)        {}",
+        fmt(e_sun)
+    );
+    eprintln!(
+        "  sky_table_eval(up) = E_sky / pi              {}",
+        fmt(table)
+    );
+    eprintln!(
+        "  E_sky = pi x sky_table_eval                  {}",
+        fmt(e_sky)
+    );
+    eprintln!(
+        "  E_sky reference (radiance table integral)    {}",
+        fmt(reference)
+    );
+    eprintln!(
+        "  table / reference                            {:.4}",
+        lum(e_sky) / lum(reference)
+    );
     eprintln!("  E_sky / E_sun mu_s                           {ratio:.4}");
     eprintln!("  albedo 0.2, roughness 1, V 45 deg:");
-    eprintln!("    bsdf_diffuse_reflectance                   {}", fmt(diffuse));
-    eprintln!("    pi x bsdf_eval(V, up) (cos 1)              {}", fmt(rgb(out[7])));
-    eprintln!("    direct  = bsdf_eval x radiance x T         {}", fmt(direct));
-    eprintln!("    ambient before AO (hemi)                   {}", fmt(hemi));
+    eprintln!(
+        "    bsdf_diffuse_reflectance                   {}",
+        fmt(diffuse)
+    );
+    eprintln!(
+        "    pi x bsdf_eval(V, up) (cos 1)              {}",
+        fmt(rgb(out[7]))
+    );
+    eprintln!(
+        "    direct  = bsdf_eval x radiance x T         {}",
+        fmt(direct)
+    );
+    eprintln!(
+        "    ambient before AO (hemi)                   {}",
+        fmt(hemi)
+    );
     eprintln!("    near multibounce(visibility 1)             {near:.4}");
-    eprintln!("    ambient after ao 1 x near x far 1          {}", fmt(after));
-    eprintln!("    ambient / direct                           {:.4}", lum(after) / lum(direct));
+    eprintln!(
+        "    ambient after ao 1 x near x far 1          {}",
+        fmt(after)
+    );
+    eprintln!(
+        "    ambient / direct                           {:.4}",
+        lum(after) / lum(direct)
+    );
     ratio
 }
 
