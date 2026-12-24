@@ -13,7 +13,7 @@ use engine_fs::{FileIndexQuery, ProjectFileIndex, open_project_file_index, virtu
 use pulsar_reflection::{TextureRef, TextureSrc};
 use sky_component::AtmosphereComponent;
 use sky_plugin::sky_editor::panoramas;
-use ui_level_editor::extend::{self, InstallError, InstallJob, Phase, StarterContent};
+use ui_level_editor::extend::{self, InstallError, InstallJob, Phase, PinnedFile, StarterContent};
 
 const PACK_ID: &str = "sky.deep_space_panoramas";
 
@@ -79,8 +79,11 @@ fn pack_at(url: String, sha256: &'static str) -> StarterContent {
         description: registered.description,
         license: registered.license,
         license_url: registered.license_url,
-        archive_url: leak(url),
-        sha256,
+        files: vec![PinnedFile {
+            url: leak(url),
+            sha256,
+        }]
+        .leak(),
         max_bytes: registered.max_bytes,
         destination: registered.destination,
         order: registered.order,
