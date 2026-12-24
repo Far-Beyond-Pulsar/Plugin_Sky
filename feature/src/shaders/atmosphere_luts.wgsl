@@ -82,8 +82,15 @@ fn row_has_night(i: u32) -> bool {
         || atmospheres[i].layers.sky_texture_source != 0u;
 }
 
+// How far open space's point is: its metre of radius is a millionth of a
+// radian there, a thousandth of a pixel.
+const OPEN_SPACE_KM: f32 = 1000.0;
+
 // The camera relative to the centre of row `i`'s planet, km.
 fn row_eye(i: u32) -> vec3<f32> {
+    // Open space (`placement::OPEN_SPACE`): the row's planet is a point no ray
+    // meets, as far from the camera wherever that goes.
+    if atmospheres[i].medium.placement == 2u { return vec3<f32>(0.0, OPEN_SPACE_KM, 0.0); }
     var center = atmospheres[i].medium.center;
     if atmospheres[i].medium.placement == 0u {
         center = vec3<f32>(0.0, -atmospheres[i].medium.bottom_radius * 1000.0, 0.0);

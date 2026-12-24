@@ -387,6 +387,25 @@ fn a_flat_level_far_from_the_origin_has_the_worlds_night() {
     );
 }
 
+/// A level in space has no planet: at the origin, metres from it and far
+/// away the stars are all around, and without them nothing is drawn (a planet
+/// of a metre used to hang there as a white ball).
+#[test]
+fn open_space_is_stars_wherever_the_camera_is() {
+    let Some(gpu) = gpu() else { return };
+    let gpu = gpu.as_ref().unwrap();
+    let row = stars(AtmosphereRow::earth()).in_open_space();
+    for (at, look) in [
+        (Vec3::ZERO, Vec3::NEG_Y),
+        (Vec3::new(0.0, 0.0, 0.004), Vec3::NEG_Z),
+        (Vec3::new(3.0, -2.0, 5.0), Vec3::X),
+    ] {
+        let (sky, seen) = sky_and_stars(gpu, row, Eye::looking(at, look), HIGH_SUN);
+        assert!(seen > STARRY, "{seen} star pixels at {at} towards {look}");
+        assert_eq!(sky, 0.0, "something but stars at {at} towards {look}");
+    }
+}
+
 /// 60 degrees up over the world's horizon.
 const HIGH_SUN: Vec3 = Vec3::new(0.5, 0.866_025_4, 0.0);
 
