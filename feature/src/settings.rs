@@ -93,7 +93,7 @@ pub struct SkySettings {
     /// off, one grey number (one draw).
     pub aerial_colour_transmittance: bool,
     /// The clouds round the eye are measured into the sky's light
-    /// (`SkyFrame.cloud_sky`).
+    /// (`SkyFrame.cover_sky`).
     pub clouds_in_sky_light: bool,
 }
 

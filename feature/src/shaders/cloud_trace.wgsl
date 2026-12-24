@@ -395,7 +395,7 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
 // SKY_CAPTURE_A_FRAME of them marched a frame with the clouds' own march,
 // each keeping the drawn clouds less the clear sky they cover (averaged over
 // its visits), and all of them projected on L2 harmonics every frame. The
-// pass copies those into `SkyFrame.cloud_sky`.
+// pass copies those into `SkyFrame.cover_sky`.
 
 const SKY_CAPTURE_DIRECTIONS: u32 = 256u;
 const SKY_CAPTURE_A_FRAME: u32 = 32u;
@@ -457,7 +457,7 @@ fn sky_capture_trace(@builtin(local_invocation_index) lane: u32) {
     let up = normalize(sky_frame.eye.xyz);
     var sh: array<vec3<f32>, 9>;
     for (var k = 0u; k < SKY_CAPTURE_DIRECTIONS; k++) {
-        let basis = sky_cloud_basis(sky_capture_direction(k, up));
+        let basis = sky_cover_basis(sky_capture_direction(k, up));
         let v = sky_capture[k].rgb;
         for (var n = 0u; n < 9u; n++) { sh[n] += v * basis[n]; }
     }

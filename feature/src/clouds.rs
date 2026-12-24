@@ -32,7 +32,7 @@
 //!
 //! With the sky's `clouds_in_sky_light` it also measures what the clouds add
 //! to the sky's light round the eye (`sky_capture_trace`) and writes it to
-//! `SkyFrame.cloud_sky`, which the sky table and radiance lookups add.
+//! `SkyFrame.cover_sky`, which the sky table and radiance lookups add.
 //!
 //! [`CloudTracePass`] runs once the depth is complete. It writes the sun's
 //! visibility at each pixel ([`SUN_VISIBILITY`]: the terrain's
@@ -51,7 +51,7 @@ use helio_frame_api::sampling;
 
 use crate::atmosphere::{
     plan_args_offset, ATMOSPHERE_MULTI_SCATTERING, ATMOSPHERE_TRANSMITTANCE, SKY_AERIAL, SKY_FRAME,
-    SKY_FRAME_CLOUD_OFFSET, SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_PLAN_WEATHER, SKY_SNIPPET,
+    SKY_FRAME_COVER_OFFSET, SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_PLAN_WEATHER, SKY_SNIPPET,
     SKY_TABLE, SKY_TABLE_SNIPPET,
 };
 use crate::steps::Steps;
@@ -1253,7 +1253,7 @@ impl RenderPass for CloudTracePass {
                 &self.sky_capture_buffer,
                 SKY_CAPTURE_DIRECTIONS * 16,
                 frame,
-                SKY_FRAME_CLOUD_OFFSET,
+                SKY_FRAME_COVER_OFFSET,
                 9 * 16,
             );
         }
