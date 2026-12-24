@@ -767,7 +767,7 @@ pub struct CloudTracePass {
     active: bool,
     /// The capture of the clouds into the sky's light (`sky_capture_trace`):
     /// its pipeline, its buffer, and whether it runs.
-    sky_capture: wgpu::ComputePipeline,
+    sky_capture: helio_core::shader::DeferredCompute,
     sky_capture_buffer: wgpu::Buffer,
     sky_light: bool,
 }
