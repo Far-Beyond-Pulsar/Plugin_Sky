@@ -509,8 +509,15 @@ fn sky_table_kernel(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocat
             let q = sqrt(max(1.0 - zc * zc, 0.0));
             // y is up: the sphere's axis.
             let d = vec3<f32>(q * cos(a), zc, q * sin(a));
-            let l = textureSampleLevel(sky_radiance_lut, lut_sampler,
+            // A sky that returns black towards the ground gives no light
+            // from there to a surface either: the irradiance is the
+            // integral of what a ray takes (`sky_radiance_eval`). The table's
+            // local up is y.
+            var l = textureSampleLevel(sky_radiance_lut, lut_sampler,
                 sky_radiance_uvw(p, r, d, f32(entry)), 0.0).rgb;
+            if frame.directional_light_count.z != 0u && hits_ground(p, r, d.y) {
+                l = vec3<f32>(0.0);
+            }
             sh[0] += l * 0.282095;
             sh[1] += l * 0.488603 * d.y;
             sh[2] += l * 0.488603 * d.x;

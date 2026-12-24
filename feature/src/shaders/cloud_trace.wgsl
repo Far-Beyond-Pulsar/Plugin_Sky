@@ -210,6 +210,21 @@ struct CloudTrace {
     front: f32,
 }
 
+// Irradiance / pi the planet's sunlit ground gives a surface facing down at
+// radius `r` under local up `up`: a flat Lambertian ground lit by each sun.
+fn cloud_ground_light(r: f32, up: vec3<f32>) -> vec3<f32> {
+    let p = sky_frame.params;
+    var light = vec3<f32>(0.0);
+    for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
+        let base = i * 3u;
+        let mu_s = dot(up, sky_frame.directional_lights[base].xyz);
+        light += sky_sun_transmittance_lut(p, transmittance_lut, lut_sampler, p.bottom_radius, mu_s)
+            * max(mu_s, 0.0) * sky_frame.directional_lights[base + 1u].rgb;
+    }
+    let above = max(r / p.bottom_radius, 1.0);
+    return light * p.ground_albedo / (SKY_PI * above * above);
+}
+
 // The cirrus sheet seen along `d` (unit) from the eye, crossed `t` km away
 // with `footprint` km pixels: rgb its radiance, w its transmittance.
 fn trace_cirrus(c: CloudLayerParams, d: vec3<f32>, t: f32, footprint: f32) -> vec4<f32> {
@@ -272,7 +287,12 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32) -> CloudTr
     let mid = d * (t0 + 0.5 * span);
     let up = normalize(eye + mid);
     let sky_above = sky_table_eval(mid, up);
-    let sky_below = sky_table_eval(mid, -up);
+    // The ground under the layer lights it whether or not the sky's light
+    // below the horizon is black for surfaces (the table then holds none).
+    var sky_below = sky_table_eval(mid, -up);
+    if sky_frame.directional_light_count.z != 0u {
+        sky_below += cloud_ground_light(length(eye + mid), up);
+    }
     var radiance = vec3<f32>(0.0);
     var transmittance = 1.0;
     var depth_sum = 0.0;

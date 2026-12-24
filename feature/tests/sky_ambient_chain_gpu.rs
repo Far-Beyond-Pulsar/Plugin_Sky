@@ -24,7 +24,7 @@ use helio_pass_sky::{AtmospherePass, AtmosphereRow};
 /// Directions of the sphere the reference integral takes.
 const DIRECTIONS: u32 = 16384;
 /// Fixed outputs before the directions.
-const FIXED: u32 = 8;
+const FIXED: u32 = 9;
 
 struct Gpu {
     device: Arc<wgpu::Device>,
@@ -67,7 +67,7 @@ const PROBE: &str = r#"//!use helio_prelude
 @group(0) @binding(3) var sky_radiance_sampler: sampler;
 @group(0) @binding(4) var<storage, read_write> out: array<vec4<f32>>;
 
-const FIXED: u32 = 8u;
+const FIXED: u32 = 9u;
 
 @compute @workgroup_size(64)
 fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -107,6 +107,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     out[5] = vec4<f32>(hemi, 0.0);
     out[6] = vec4<f32>(after, near);
     out[7] = vec4<f32>(bsdf_eval(surface, v, up) * HELIO_PI, 0.0);
+    out[8] = vec4<f32>(sky_table_eval(vec3<f32>(0.0), -up), 0.0);
 }
 "#;
 
@@ -466,4 +467,38 @@ fn sky_ambient_against_the_sun_on_a_level_surface() {
         &measure(AtmosphereRow::earth(), 160.0, 38.0, sun),
     );
     assert!(bench_ratio.is_finite() && earth_ratio.is_finite());
+}
+
+/// A sky that is black below the horizon gives a surface facing down no light,
+/// as it gives a ray none: the irradiance table holds no ground. Facing up
+/// loses next to nothing.
+#[test]
+fn a_black_lower_half_leaves_the_irradiance_table_without_ground() {
+    if gpu().is_none() {
+        eprintln!("no software adapter; skipping");
+        return;
+    }
+    let sun = [10.0, 9.5, 8.8];
+    let lit = measure(AtmosphereRow::earth(), 2.0, 38.0, sun);
+    let black = measure(
+        AtmosphereRow {
+            miss_ground_black: 1,
+            ..AtmosphereRow::earth()
+        },
+        2.0,
+        38.0,
+        sun,
+    );
+    let (lit_up, lit_down) = (lum(rgb(lit[0])), lum(rgb(lit[8])));
+    let (black_up, black_down) = (lum(rgb(black[0])), lum(rgb(black[8])));
+    assert!(lit_down > 0.0);
+    // Six harmonics ring a little across the horizon.
+    assert!(
+        black_down < 0.1 * lit_down,
+        "facing down: {black_down} against {lit_down} with the ground"
+    );
+    assert!(
+        (black_up - lit_up).abs() < 0.05 * lit_up,
+        "facing up: {black_up} against {lit_up}"
+    );
 }
