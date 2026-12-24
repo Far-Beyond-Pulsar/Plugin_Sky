@@ -150,7 +150,7 @@ pub struct AtmosphereRow {
     /// Aerial perspective's density over the air's own, less one (0: the
     /// air as it is; zeroed rows are unchanged).
     pub aerial_extra_density: f32,
-    pub aerial_pad0: f32,
+    pub aerial_start_km: f32,
     pub aerial_pad1: f32,
     pub aerial_pad2: f32,
     /// One-based scene light-list row (`row + 1`) of the directional light
@@ -186,8 +186,12 @@ pub struct AtmosphereRow {
     pub constellation_reach: f32,
     /// How strongly bright pairs win over faint ones (0: all alike).
     pub constellation_selectivity: f32,
-    pub night_pad0: f32,
-    pub night_pad1: f32,
+    /// Non-zero: the clouds take none of the sun's light from what lies under
+    /// them (a zeroed row: they shade it).
+    pub clouds_unshaded_sun: u32,
+    /// Non-zero: a ray that leaves the level towards the planet's ground
+    /// returns black (a zeroed row: the sunlit ground, `ground_albedo`).
+    pub miss_ground_black: u32,
     pub night_pad2: f32,
 }
 

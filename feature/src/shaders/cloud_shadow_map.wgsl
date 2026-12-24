@@ -39,7 +39,9 @@ const CLOUD_SHADOW_FAR_DENSITY: f32 = 0.25;
 
 @compute @workgroup_size(1)
 fn cloud_shadow_resolve() {
-    if !sky_has_clouds(frame.planet, layers) {
+    // No clouds, or clouds told not to shade: nothing is published, and every
+    // reader of the sun's transmittance takes the sun whole.
+    if !sky_has_clouds(frame.planet, layers) || layers.params.clouds_unshaded_sun != 0u {
         sun_transmittance_frame.high.right = vec4<f32>(0.0);
         return;
     }

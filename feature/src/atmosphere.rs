@@ -63,7 +63,8 @@ pub use crate::row::{
     placement, shooting_star_style, AtmosphereRow, CloudLayer, CloudRepresentation, PlanetWeather,
 };
 pub use helio_frame_api::lighting::sky::{
-    SKY_AERIAL, SKY_AERIAL_TRANSMITTANCE, SKY_FRAME, SKY_FRAME_BYTES, SKY_MARKER, SKY_RADIANCE,
+    SKY_AERIAL, SKY_AERIAL_TRANSMITTANCE, SKY_FRAME, SKY_FRAME_BYTES, SKY_FRAME_COVER_OFFSET,
+    SKY_MARKER, SKY_RADIANCE,
     SKY_RADIANCE_FORMAT, SKY_RADIANCE_MARKER, SKY_RADIANCE_SIZE, SKY_RADIANCE_SNIPPET, SKY_SNIPPET,
     SKY_TABLE, SKY_TABLE_BYTES, SKY_TABLE_ENTRIES, SKY_TABLE_MARKER, SKY_TABLE_SNIPPET, SKY_VIEW,
     SKY_VIEW_SIZE,
@@ -116,8 +117,11 @@ const _: () = assert!(std::mem::size_of::<AtmosphereRow>() == 384);
 
 /// The row's words `resolve` hashes to know whether the tables built from it
 /// still hold: all but how the night sky is turned and what follows it (the
-/// shooting stars' style and the constellation lines), which nothing but the
-/// composite reads, so changing them every frame rebuilds nothing.
+/// shooting stars' style, the constellation lines, whether the clouds shade the
+/// sun), which no table is built from, so changing them every frame rebuilds
+/// nothing. What a ray that misses towards the ground returns lies past them
+/// too and is folded into the hash on its own (`resolve`): the irradiance
+/// table is built from it.
 pub const HASHED_ROW_WORDS: usize = std::mem::offset_of!(AtmosphereRow, sky_yaw) / 4;
 
 const TRANSMITTANCE: [u32; 2] = [256, 64];
@@ -544,7 +548,8 @@ impl AtmospherePass {
                     ),
                     (sampled_texture(13, compute, d2), view(&sun.map)),
                 ],
-                [AERIAL.div_ceil(8), AERIAL.div_ceil(8), 1],
+                // A workgroup a column.
+                [AERIAL, AERIAL, 1],
             ),
             gated(
                 SKY_PLAN_IRRADIANCE,

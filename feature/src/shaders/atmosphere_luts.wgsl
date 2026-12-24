@@ -170,7 +170,7 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
         frame.directional_lights[packed + 1u] = light.radiance;
         frame.directional_lights[packed + 2u] = light.disk;
     }
-    frame.directional_light_count = vec4<u32>(directional_count, sun_id, 0u, 0u);
+    frame.directional_light_count = vec4<u32>(directional_count, sun_id, own.miss_ground_black, 0u);
     // Aerial perspective reaches the horizon (and the far side of the
     // atmosphere's shell seen past it), at least 32 km.
     let horizon = sqrt(max(r * r - params.bottom_radius * params.bottom_radius, 0.0));
@@ -374,11 +374,22 @@ fn sky_radiance_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(sky_radiance_out, vec3<i32>(id), vec4<f32>(sky_along(vec3<f32>(0.0, r, 0.0), d, sun), 1.0));
 }
 
+// What a slice's own step of the column scatters toward the eye, and lets through.
+struct AerialStep {
+    radiance: vec3<f32>,
+    transmittance: vec3<f32>,
+}
+var<workgroup> aerial_steps: array<AerialStep, 32>;
+
 // Aerial perspective: per froxel column, summed in-scattered radiance from
-// all directional lights and mean transmittance to each slice's distance.
-@compute @workgroup_size(8, 8)
-fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
-    if !atmosphere_active() || any(vec2<f32>(id.xy) >= vec2<f32>(AERIAL_SLICES)) { return; }
+// all directional lights and mean transmittance to each slice's distance. A
+// workgroup is a column and a lane a slice: each integrates its own step, then
+// joins the steps before it, instead of one lane walking the column's 128
+// samples while the rest of the GPU waits for it.
+@compute @workgroup_size(32)
+fn aerial_kernel(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_index) k: u32) {
+    // No early return: the barrier below needs uniform control flow.
+    let draws = atmosphere_active() && all(vec2<f32>(id.xy) < vec2<f32>(AERIAL_SLICES));
     let camera = cameras[0];
     let uv = (vec2<f32>(id.xy) + 0.5) / AERIAL_SLICES;
     let d = normalize(sky_view_ray(camera.view, camera.proj, vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0)));
@@ -387,17 +398,17 @@ fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     // Geometry the volume is sampled for may lie below the analytic ground.
     let segment = sky_segment(frame.params, eye, d, false);
     let air = sky_aerial_air(frame.params, layers.params.aerial_extra_density);
-    var radiance = vec3<f32>(0.0);
-    var throughput = vec3<f32>(1.0);
-    var t_prev = 0.0;
-    for (var k = 0u; k < u32(AERIAL_SLICES); k++) {
+    var own = AerialStep(vec3<f32>(0.0), vec3<f32>(1.0));
+    if draws {
+        var t_prev = 0.0;
+        if k > 0u { t_prev = aerial_distance((f32(k - 1u) + 0.5) / AERIAL_SLICES, range); }
         let t = aerial_distance((f32(k) + 0.5) / AERIAL_SLICES, range);
         // Only the part of [t_prev, t] inside the atmosphere scatters.
-        let a = clamp(t_prev, segment.x, max(segment.y, segment.x));
-        let b = clamp(t, segment.x, max(segment.y, segment.x));
+        // Nothing of the air nearer than the start distance counts.
+        let start = layers.params.aerial_start_km;
+        let a = clamp(max(t_prev, start), segment.x, max(segment.y, segment.x));
+        let b = clamp(max(t, start), segment.x, max(segment.y, segment.x));
         if b > a {
-            var step_radiance = vec3<f32>(0.0);
-            var step_transmittance = vec3<f32>(1.0);
             for (var i = 0u; i < frame.directional_light_count.x; i++) {
                 let base = i * 3u;
                 let s = sky_integrate(air, frame.directional_lights[base].xyz, transmittance_lut,
@@ -408,17 +419,24 @@ fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
                 if i == 0u {
                     lit = sun_transmittance_high(d * ((a + b) * 500.0));
                 }
-                step_radiance += s.radiance * frame.directional_lights[base + 1u].rgb * lit;
-                if i == 0u { step_transmittance = s.transmittance; }
+                own.radiance += s.radiance * frame.directional_lights[base + 1u].rgb * lit;
+                if i == 0u { own.transmittance = s.transmittance; }
             }
-            radiance += throughput * step_radiance;
-            throughput *= step_transmittance;
         }
-        t_prev = t;
-        let mean = dot(throughput, vec3<f32>(1.0 / 3.0));
-        textureStore(aerial_out, vec3<i32>(vec2<i32>(id.xy), i32(k)), vec4<f32>(radiance, mean));
-        textureStore(aerial_transmittance_out, vec3<i32>(vec2<i32>(id.xy), i32(k)), vec4<f32>(throughput, 1.0));
     }
+    aerial_steps[k] = own;
+    workgroupBarrier();
+    if !draws { return; }
+    var radiance = vec3<f32>(0.0);
+    var throughput = vec3<f32>(1.0);
+    for (var j = 0u; j <= k; j++) {
+        let part = aerial_steps[j];
+        radiance += throughput * part.radiance;
+        throughput *= part.transmittance;
+    }
+    let mean = dot(throughput, vec3<f32>(1.0 / 3.0));
+    textureStore(aerial_out, vec3<i32>(vec2<i32>(id.xy), i32(k)), vec4<f32>(radiance, mean));
+    textureStore(aerial_transmittance_out, vec3<i32>(vec2<i32>(id.xy), i32(k)), vec4<f32>(throughput, 1.0));
 }
 
 // Sky irradiance (diffuse ambient) projected onto L2 spherical harmonics
@@ -492,8 +510,15 @@ fn sky_table_kernel(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocat
             let q = sqrt(max(1.0 - zc * zc, 0.0));
             // y is up: the sphere's axis.
             let d = vec3<f32>(q * cos(a), zc, q * sin(a));
-            let l = textureSampleLevel(sky_radiance_lut, lut_sampler,
+            // A sky that returns black towards the ground gives no light
+            // from there to a surface either: the irradiance is the
+            // integral of what a ray takes (`sky_radiance_eval`). The table's
+            // local up is y.
+            var l = textureSampleLevel(sky_radiance_lut, lut_sampler,
                 sky_radiance_uvw(p, r, d, f32(entry)), 0.0).rgb;
+            if frame.directional_light_count.z != 0u && hits_ground(p, r, d.y) {
+                l = vec3<f32>(0.0);
+            }
             sh[0] += l * 0.282095;
             sh[1] += l * 0.488603 * d.y;
             sh[2] += l * 0.488603 * d.x;

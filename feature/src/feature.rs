@@ -70,12 +70,11 @@ impl Feature for SkyFeature {
                 |build| {
                     // The march's start is jittered by the frame's blue noise.
                     sampling::request(build)?;
-                    build
-                        .graph
-                        .add_pass(Box::new(CloudTracePass::with_quality(
-                        build.env.device,
-                        sky_settings(build.env).cloud_quality,
-                    )));
+                    let settings = sky_settings(build.env);
+                    let pass =
+                        CloudTracePass::with_quality(build.env.device, settings.cloud_quality)
+                            .with_sky_light(settings.clouds_in_sky_light);
+                    build.graph.add_pass(Box::new(pass));
                     // The sky's composite draws the clouds (what water reflects is
                     // that image); the frame's other media go around them.
                     media::publish_layer(
