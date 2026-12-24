@@ -208,6 +208,7 @@ fn picture_of(gpu: &Gpu, rows: &[AtmosphereRow], eye: Eye, sun: Vec3) -> Vec<Vec
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     };
     let color = texture(FORMAT, wgpu::TextureUsages::COPY_SRC);
