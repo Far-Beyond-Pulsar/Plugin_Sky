@@ -4,7 +4,8 @@
 //! [`AtmospherePass`] resolves the first enabled [`AtmosphereRow`] row
 //! and the first directional light into the atmosphere LUTs and frame that
 //! lighting reads, and the clouds' noise and shadow; [`CloudTracePass`]
-//! marches the clouds seen from the camera; [`AtmosphereCompositePass`]
+//! marches the clouds seen from the camera, [`rays`] answers rays that cross
+//! them; [`AtmosphereCompositePass`]
 //! draws the sky where nothing was drawn, aerial perspective over geometry
 //! and the clouds in front of both. Without an atmosphere row none draws
 //! anything, and the sky stays the graph's black background.
@@ -24,6 +25,8 @@ pub mod atmosphere;
 pub mod clouds;
 #[cfg(feature = "gpu")]
 mod feature;
+#[cfg(feature = "gpu")]
+pub mod rays;
 #[cfg(feature = "host-rows")]
 pub mod host_rows;
 #[cfg(feature = "gpu")]

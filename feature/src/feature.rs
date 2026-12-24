@@ -9,6 +9,7 @@
 
 use helio_feature_api::{BuildEnv, Feature, FeatureRegistrar, NodeDescriptor, ParamDesc};
 use helio_frame_api::lighting::sun_transmittance;
+use helio_frame_api::rays::stream::RegisterRayTracer;
 use helio_frame_api::{media, sampling, FrameNode, Slot};
 
 use crate::clouds::{ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH};
@@ -37,6 +38,7 @@ impl Feature for SkyFeature {
         registrar.swappable::<AtmosphereCompositePass>();
         registrar.consumes(ATMOSPHERES);
         registrar.consumes(helio_light_api::DIRECTIONAL_LIGHTS_ROW);
+        registrar.medium_tracer(crate::rays::tracer());
         registrar.node(
             NodeDescriptor::new(
                 "helio.pass.atmosphere",
