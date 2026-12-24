@@ -31,6 +31,22 @@ impl Default for AtmospherePlacement {
     }
 }
 
+/// What light that bounces, and reflections, find below the horizon where the
+/// level has nothing: past its edge and through its holes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable)]
+pub enum BelowHorizon {
+    /// The planet's ground in the sun, of the ground's albedo.
+    SunlitGround,
+    /// Nothing: no light comes from there.
+    Black,
+}
+
+impl Default for BelowHorizon {
+    fn default() -> Self {
+        Self::SunlitGround
+    }
+}
+
 /// How a shooting star is drawn. Both cross the same paths at the same
 /// irregular times.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable)]
@@ -75,6 +91,11 @@ pub struct AtmosphereComponent {
     /// Light the ground reflects back into the air.
     #[property(category = "Planet")]
     pub ground_albedo: [f32; 3],
+    /// What bounced light and reflections take from below the horizon where the
+    /// level has nothing there: the planet's sunlit ground, or no light. The
+    /// sky above the horizon, its light and the drawn sky stay the same.
+    #[property(category = "Planet", label = "Below the Horizon")]
+    pub below_horizon: BelowHorizon,
     /// Half the sun's apparent diameter.
     #[property(min = 0.01, max = 20.0, step = 0.01, category = "Atmosphere")]
     pub sun_angular_radius_deg: f32,
@@ -85,6 +106,11 @@ pub struct AtmosphereComponent {
     /// change.
     #[property(min = 0.0, max = 100.0, step = 0.1, category = "Atmosphere")]
     pub aerial_perspective_density: f32,
+    /// Distance from the camera, in metres, at which the air's haze in front
+    /// of surfaces begins; nearer surfaces are seen clear (0: from the camera
+    /// on). The volume has 32 slices out to its range, so the edge is soft.
+    #[property(min = 0.0, max = 100000.0, step = 1.0, category = "Atmosphere")]
+    pub aerial_perspective_start_m: f32,
     /// Molecular (Rayleigh) scattering at the surface: what makes the sky blue.
     #[property(category = "Scattering")]
     pub rayleigh_scattering: [f32; 3],
@@ -110,6 +136,11 @@ pub struct AtmosphereComponent {
     /// A layer of clouds over the surface.
     #[property(category = "Clouds")]
     pub clouds_enabled: bool,
+    /// The clouds take light from the sun on the ground, in fog and in the air
+    /// under them. Off: the clouds look the same, but the sun reaches
+    /// everything as if the sky were clear.
+    #[property(category = "Clouds", label = "Clouds Shade the Sun")]
+    pub clouds_shade_the_sun: bool,
     /// The layer's bottom and top above the surface.
     #[property(min = 0.0, max = 100.0, step = 0.05, category = "Clouds")]
     pub cloud_bottom_km: f32,
@@ -331,8 +362,14 @@ impl AtmosphereComponent {
             planet_radius_km: row.bottom_radius,
             thickness_km: row.top_radius - row.bottom_radius,
             ground_albedo: row.ground_albedo,
+            below_horizon: if row.miss_ground_black != 0 {
+                BelowHorizon::Black
+            } else {
+                BelowHorizon::SunlitGround
+            },
             sun_angular_radius_deg: row.sun_angular_radius.to_degrees(),
             aerial_perspective_density: row.aerial_extra_density + 1.0,
+            aerial_perspective_start_m: row.aerial_start_km * 1000.0,
             rayleigh_scattering: row.rayleigh_scattering,
             rayleigh_scale_height_km: row.rayleigh_scale_height,
             mie_scattering: row.mie_scattering,
@@ -343,6 +380,7 @@ impl AtmosphereComponent {
             ozone_center_km: row.ozone_center,
             ozone_width_km: row.ozone_width,
             clouds_enabled: row.clouds_enabled != 0,
+            clouds_shade_the_sun: row.clouds_unshaded_sun == 0,
             cloud_bottom_km: row.cloud_bottom,
             cloud_top_km: row.cloud_top,
             cloud_coverage: row.cloud_coverage,
@@ -564,7 +602,10 @@ impl AtmosphereComponent {
             sky_texture_pitch: self.sky_texture_pitch_deg.to_radians(),
             sky_texture_roll: self.sky_texture_roll_deg.to_radians(),
             aerial_extra_density: self.aerial_perspective_density.max(0.0) - 1.0,
+            aerial_start_km: self.aerial_perspective_start_m.max(0.0) * 0.001,
             sun_light: self.sun_light,
+            clouds_unshaded_sun: u32::from(!self.clouds_shade_the_sun),
+            miss_ground_black: u32::from(self.below_horizon == BelowHorizon::Black),
             ..AtmosphereRow::earth()
         }
         .with_clouds(self.cloud_layer());
@@ -594,6 +635,45 @@ mod tests {
         assert!((row.sun_angular_radius - earth.sun_angular_radius).abs() < 1e-6);
         assert_eq!(row.rayleigh_scattering, earth.rayleigh_scattering);
         assert_eq!(row.enabled, 1);
+    }
+
+    /// Shading the sun is the default, stored as zero so a zeroed row keeps it,
+    /// and is apart from whether the clouds are drawn.
+    #[test]
+    fn clouds_shade_the_sun_unless_told_not_to() {
+        let shading = AtmosphereComponent {
+            clouds_enabled: true,
+            ..Default::default()
+        };
+        assert!(shading.clouds_shade_the_sun);
+        assert_eq!(shading.to_row().clouds_unshaded_sun, 0);
+        let row = AtmosphereComponent {
+            clouds_shade_the_sun: false,
+            ..shading
+        }
+        .to_row();
+        assert_eq!((row.clouds_unshaded_sun, row.clouds_enabled), (1, 1));
+        assert!(!AtmosphereComponent::from_row(&row).clouds_shade_the_sun);
+    }
+
+    /// The sunlit ground is the default, stored as zero so a zeroed row keeps
+    /// it; black leaves the ground's albedo, which the sky above is made with.
+    #[test]
+    fn below_the_horizon_is_the_ground_unless_told_black() {
+        let lit = AtmosphereComponent::default();
+        assert_eq!(lit.below_horizon, BelowHorizon::SunlitGround);
+        assert_eq!(lit.to_row().miss_ground_black, 0);
+        let row = AtmosphereComponent {
+            below_horizon: BelowHorizon::Black,
+            ..lit
+        }
+        .to_row();
+        assert_eq!(row.miss_ground_black, 1);
+        assert_eq!(row.ground_albedo, AtmosphereRow::earth().ground_albedo);
+        assert_eq!(
+            AtmosphereComponent::from_row(&row).below_horizon,
+            BelowHorizon::Black
+        );
     }
 
     #[test]
