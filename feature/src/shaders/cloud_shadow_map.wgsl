@@ -4,8 +4,8 @@
 //!use sun_transmittance
 // The clouds' shadow map (`cloud_shadow.wgsl`), built each frame after the
 // atmosphere resolves: `cloud_shadow_resolve` places its cascades round the
-// camera (their texels on lattices fixed to the planet, so shadows hold
-// still while the camera moves), `cloud_shadow_kernel` follows each
+// ground under the camera (their texels on lattices fixed to the planet, so
+// shadows hold still while the camera moves), `cloud_shadow_kernel` follows each
 // texel's line through the layer towards the sun: the near cascade marches
 // the billows, the far one (texels too large for them) takes the share of
 // the sun the weather's cover lets through.
@@ -22,8 +22,13 @@
 @group(0) @binding(8) var cloud_planet_weather: texture_cube<f32>;
 @group(0) @binding(9) var<storage, read> layers: SkyLayersFrame;
 
-// Half the near cascade's extent (km), at most the layer's radius.
+// Half the near cascade's extent (km) near the ground, at most the layer's
+// radius.
 const CLOUD_SHADOW_HALF_KM: f32 = 16.0;
+// From higher up it reaches this many times the camera's height: the ground
+// a view looks down on, and the camera itself whatever the sun's angle. Its
+// texels grow with the ground's pixels.
+const CLOUD_SHADOW_HALF_HEIGHTS: f32 = 2.0;
 // The far cascade reaches at least this many times as far.
 const CLOUD_SHADOW_FAR_MIN: f32 = 4.0;
 // The longest path through the layer a texel marches (km): a low sun's
@@ -36,12 +41,27 @@ const CLOUD_SHADOW_NONE: f32 = 60000.0;
 // the weather covers the sky.
 const CLOUD_SHADOW_FAR_DENSITY: f32 = 0.25;
 
-// The texel corner nearest the camera on a lattice of `texel` km along the
-// map's axes, relative to the camera.
-fn lattice_centre(eye: vec3<f32>, right: vec3<f32>, up: vec3<f32>, texel: f32) -> vec3<f32> {
-    let px = dot(eye, right);
-    let py = dot(eye, up);
-    return right * (round(px / texel) * texel - px) + up * (round(py / texel) * texel - py);
+// The texel corner nearest `at` on a lattice of `texel` km along the map's
+// axes, relative to `eye`, in the plane through it across the light.
+fn lattice_centre(eye: vec3<f32>, at: vec3<f32>, right: vec3<f32>, up: vec3<f32>, texel: f32) -> vec3<f32> {
+    return right * (round(dot(at, right) / texel) * texel - dot(eye, right))
+        + up * (round(dot(at, up) / texel) * texel - dot(eye, up));
+}
+
+// `x` rounded up in steps of a factor of two's square root: each step is a
+// lattice of its own, which the texels stay on until the next (a step itself
+// stays one, however the logarithm rounds).
+fn cascade_step(x: f32) -> f32 {
+    return exp2(ceil(log2(x) * 2.0 - 0.01) * 0.5);
+}
+
+// Half the near cascade's extent (km) for a camera `height` km up: as far as
+// it looks down on, while its texels (`side` across) resolve the billows. Past
+// that the weather's cover, the far cascade's, is what shows of them.
+fn near_half(c: CloudLayerParams, height: f32, side: f32) -> f32 {
+    let billows = 0.125 * side / c.inv_shape;
+    let wanted = cascade_step(max(CLOUD_SHADOW_HALF_HEIGHTS * height, CLOUD_SHADOW_HALF_KM));
+    return min(max(min(wanted, billows), CLOUD_SHADOW_HALF_KM), c.outer);
 }
 
 @compute @workgroup_size(1)
@@ -57,21 +77,21 @@ fn cloud_shadow_resolve() {
     let up = cross(forward, right);
     let side = f32(textureDimensions(shadow_out).y);
     let eye = frame.eye.xyz;
-    let near = min(CLOUD_SHADOW_HALF_KM, c.outer);
-    // The far cascade reaches the horizon of the layer's top seen from the
-    // eye, in steps of a factor of two's square root (each step a lattice
-    // of its own).
     let r = length(eye);
+    let ground = eye * min(c.planet_radius / r, 1.0);
+    let near = near_half(c, r - c.planet_radius, side);
+    // The far cascade reaches the horizon of the layer's top seen from the
+    // eye.
     let horizon = sqrt(max(r * r - c.planet_radius * c.planet_radius, 0.0))
         + sqrt(max(c.outer * c.outer - c.planet_radius * c.planet_radius, 0.0));
     let largest = max(c.outer, near);
     let reach = min(max(horizon, near * CLOUD_SHADOW_FAR_MIN), largest);
-    let far = min(exp2(ceil(log2(reach) * 2.0) * 0.5), largest);
+    let far = min(cascade_step(reach), largest);
     sun_transmittance_frame.right = vec4<f32>(right, 1.0);
     sun_transmittance_frame.up = vec4<f32>(up, 0.0);
     sun_transmittance_frame.forward = vec4<f32>(forward, side);
-    sun_transmittance_frame.near = vec4<f32>(lattice_centre(eye, right, up, 2.0 * near / side), near);
-    sun_transmittance_frame.far = vec4<f32>(lattice_centre(eye, right, up, 2.0 * far / side), far);
+    sun_transmittance_frame.near = vec4<f32>(lattice_centre(eye, ground, right, up, 2.0 * near / side), near);
+    sun_transmittance_frame.far = vec4<f32>(lattice_centre(eye, eye, right, up, 2.0 * far / side), far);
 }
 
 // Whether the line through `o` along `d` meets the sphere of radius `r`.
