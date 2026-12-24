@@ -27,6 +27,14 @@ pub static SKY: Group = Group {
          cost more",
         ),
         toggle(
+            "clouds_in_sky_light",
+            "Clouds In Sky Light",
+            "Clouds",
+            true,
+            "Let the clouds round the eye change the light the sky gives surfaces, fog and \
+             reflections: a few hundred rays through them, spread over eight frames",
+        ),
+        toggle(
             "aerial_colour_transmittance",
             "Aerial Perspective In Colour",
             "Air",
@@ -84,6 +92,9 @@ pub struct SkySettings {
     /// The air's transmittance per colour in the composite (two draws);
     /// off, one grey number (one draw).
     pub aerial_colour_transmittance: bool,
+    /// The clouds round the eye are measured into the sky's light
+    /// (`SkyFrame.cloud_sky`).
+    pub clouds_in_sky_light: bool,
 }
 
 impl Default for SkySettings {
@@ -91,6 +102,7 @@ impl Default for SkySettings {
         Self {
             cloud_quality: CloudQuality::default(),
             aerial_colour_transmittance: true,
+            clouds_in_sky_light: true,
         }
     }
 }
@@ -107,6 +119,7 @@ impl SkySettings {
                 _ => CloudQuality::High,
             },
             aerial_colour_transmittance: settings.bool("aerial_colour_transmittance"),
+            clouds_in_sky_light: settings.bool("clouds_in_sky_light"),
         }
     }
 }
@@ -129,7 +142,9 @@ mod tests {
         let qualities: Vec<CloudQuality> = QUALITIES
             .iter()
             .map(|option| {
-                let settings = SKY.resolve(|key| (key == "cloud_quality").then(|| Value::Text(option.value.into())));
+                let settings = SKY.resolve(|key| {
+                    (key == "cloud_quality").then(|| Value::Text(option.value.into()))
+                });
                 SkySettings::from_settings(&settings).cloud_quality
             })
             .collect();
@@ -150,8 +165,17 @@ mod tests {
     #[test]
     fn the_colour_transmittance_is_on_by_default_and_reaches_the_settings() {
         assert!(SkySettings::default().aerial_colour_transmittance);
-        let off = SKY.resolve(|key| (key == "aerial_colour_transmittance").then_some(Value::Bool(false)));
+        let off =
+            SKY.resolve(|key| (key == "aerial_colour_transmittance").then_some(Value::Bool(false)));
         assert!(!SkySettings::from_settings(&off).aerial_colour_transmittance);
+    }
+
+    /// The clouds light the sky's light unless a project turns it off.
+    #[test]
+    fn clouds_in_sky_light_is_on_by_default_and_reaches_the_settings() {
+        assert!(SkySettings::default().clouds_in_sky_light);
+        let off = SKY.resolve(|key| (key == "clouds_in_sky_light").then_some(Value::Bool(false)));
+        assert!(!SkySettings::from_settings(&off).clouds_in_sky_light);
     }
 
     /// The default quality's steps are the shaders' own defaults.

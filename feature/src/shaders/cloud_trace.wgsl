@@ -246,21 +246,22 @@ fn trace_cirrus(c: CloudLayerParams, d: vec3<f32>, t: f32, footprint: f32) -> ve
         direct += gain * sunlight * energy
             * cloud_sun_scattering(dot(d, toward_light), od_sun);
     }
-    let sky = sky_table_eval(d * t, up);
+    let sky = sky_table_eval_clear(d * t, up);
     let source = c.albedo * (direct + 0.5 * (sky + c.night_fill));
     let opacity = 1.0 - exp(-od);
     return vec4<f32>(source * opacity, 1.0 - opacity);
 }
 
-fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32) -> CloudTrace {
+// The clouds along `d` as far as `limit`. `pixel_angle`: radians between
+// neighbouring rays, for the noise's mips. `on_screen`: `uv` is where the ray
+// crosses the view, and the air in front is the aerial volume's; else it is
+// integrated along the ray.
+fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angle: f32, on_screen: bool) -> CloudTrace {
     var out: CloudTrace;
     out.color = vec4<f32>(0.0);
     out.front = limit;
     let c = cloud_layer_params(sky_frame.params, layers);
     let eye = sky_frame.eye.xyz;
-    // Radians between traced rays (a quarter-resolution pixel), for the
-    // noise's mips: finer noise would alias between them.
-    let pixel_angle = 2.0 / (cameras[0].proj[1][1] * f32(params.quarter.y));
     let cirrus_t = cirrus_crossing(c, eye, d);
     var cirrus = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     if c.cirrus > 0.0 && cirrus_t > 0.0 && cirrus_t < limit {
@@ -286,10 +287,10 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32) -> CloudTr
     // (dimmed towards the base, under the cloud) and below (the ground's).
     let mid = d * (t0 + 0.5 * span);
     let up = normalize(eye + mid);
-    let sky_above = sky_table_eval(mid, up);
+    let sky_above = sky_table_eval_clear(mid, up);
     // The ground under the layer lights it whether or not the sky's light
     // below the horizon is black for surfaces (the table then holds none).
-    var sky_below = sky_table_eval(mid, -up);
+    var sky_below = sky_table_eval_clear(mid, -up);
     if sky_frame.directional_light_count.z != 0u {
         sky_below += cloud_ground_light(length(eye + mid), up);
     }
@@ -363,7 +364,7 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32) -> CloudTr
     // The air between the eye and the clouds' front.
     var air_radiance: vec3<f32>;
     var air_transmittance: f32;
-    if length(eye) > sky_frame.params.top_radius {
+    if !on_screen || length(eye) > sky_frame.params.top_radius {
         let air_segment = sky_segment(sky_frame.params, eye, d, false);
         air_radiance = vec3<f32>(0.0);
         air_transmittance = 1.0;
@@ -387,6 +388,86 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32) -> CloudTr
     return out;
 }
 
+// ── Clouds in the sky's light ─────────────────────────────────────────────
+//
+// The sky's tables hold air and ground. What the clouds round the eye change
+// is measured here: a fixed set of directions over the upper hemisphere,
+// SKY_CAPTURE_A_FRAME of them marched a frame with the clouds' own march,
+// each keeping the drawn clouds less the clear sky they cover (averaged over
+// its visits), and all of them projected on L2 harmonics every frame. The
+// pass copies those into `SkyFrame.cloud_sky`.
+
+const SKY_CAPTURE_DIRECTIONS: u32 = 256u;
+const SKY_CAPTURE_A_FRAME: u32 = 32u;
+// Radians a capture ray stands for, for the noise's mips: about the clouds'
+// own scale seen overhead, well under the directions' spacing.
+const SKY_CAPTURE_ANGLE: f32 = 0.03;
+// How much of a direction's new march it takes.
+const SKY_CAPTURE_BLEND: f32 = 0.25;
+
+// The directions' values (rgb), then the nine harmonics.
+@group(0) @binding(30) var<storage, read_write> sky_capture: array<vec4<f32>, 265>;
+
+fn sky_capture_direction(i: u32, up: vec3<f32>) -> vec3<f32> {
+    let z = 1.0 - (f32(i) + 0.5) / f32(SKY_CAPTURE_DIRECTIONS);
+    let a = f32(i) * 2.39996323;
+    let q = sqrt(max(1.0 - z * z, 0.0));
+    let side = normalize(cross(up, select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(up.x) > 0.9)));
+    return up * z + side * (q * cos(a)) + cross(up, side) * (q * sin(a));
+}
+
+// The clear sky along `d` from the eye, which the drawn clouds cover.
+fn sky_capture_clear(d: vec3<f32>) -> vec3<f32> {
+    let p = sky_frame.params;
+    let eye = sky_frame.eye.xyz;
+    let segment = sky_segment(p, eye, d, false);
+    var radiance = vec3<f32>(0.0);
+    if segment.y <= segment.x { return radiance; }
+    for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
+        let base = i * 3u;
+        radiance += sky_integrate(p, sky_frame.directional_lights[base].xyz, transmittance_lut,
+            multi_scattering_lut, lut_sampler, eye, d, segment.x, segment.y, CLOUD_SPACE_AIR_STEPS, true).radiance
+            * sky_frame.directional_lights[base + 1u].rgb;
+    }
+    return radiance;
+}
+
+@compute @workgroup_size(32)
+fn sky_capture_trace(@builtin(local_invocation_index) lane: u32) {
+    let turn = params.frame % (SKY_CAPTURE_DIRECTIONS / SKY_CAPTURE_A_FRAME);
+    let i = turn * SKY_CAPTURE_A_FRAME + lane;
+    let c = cloud_layer_params(sky_frame.params, layers);
+    // Above the layer the clouds lie under the eye: nothing to add to the
+    // sky over it.
+    var value = vec4<f32>(0.0);
+    if sky_has_clouds(sky_frame.planet, layers)
+        && length(sky_frame.eye.xyz) < c.inner + 1.0 / c.inv_thickness {
+        let d = sky_capture_direction(i, normalize(sky_frame.eye.xyz));
+        let jitter = fract(f32(params.frame / 8u) * 0.618034 + f32(i) * 0.754878);
+        let cloud = trace_clouds(d, CLOUD_UNLIMITED, vec2<f32>(0.5), jitter, SKY_CAPTURE_ANGLE, false);
+        let delta = cloud.color.rgb - cloud.color.a * sky_capture_clear(d);
+        let held = sky_capture[i];
+        // A direction not yet marched takes its first whole (w: marched).
+        value = vec4<f32>(mix(held.rgb, delta, select(1.0, SKY_CAPTURE_BLEND, held.w > 0.5)), 1.0);
+    }
+    sky_capture[i] = value;
+    storageBarrier();
+    workgroupBarrier();
+    if lane != 0u { return; }
+    let up = normalize(sky_frame.eye.xyz);
+    var sh: array<vec3<f32>, 9>;
+    for (var k = 0u; k < SKY_CAPTURE_DIRECTIONS; k++) {
+        let basis = sky_cloud_basis(sky_capture_direction(k, up));
+        let v = sky_capture[k].rgb;
+        for (var n = 0u; n < 9u; n++) { sh[n] += v * basis[n]; }
+    }
+    // Each direction stands for an equal share of the hemisphere.
+    let solid = 2.0 * SKY_PI / f32(SKY_CAPTURE_DIRECTIONS);
+    for (var n = 0u; n < 9u; n++) {
+        sky_capture[SKY_CAPTURE_DIRECTIONS + n] = vec4<f32>(sh[n] * solid, 0.0);
+    }
+}
+
 @compute @workgroup_size(8, 8)
 fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= params.quarter) { return; }
@@ -400,7 +481,10 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
         // A different start along the ray each time the pixel is traced.
         let jitter = cloud_jitter(id.xy, params.frame);
         let uv = (vec2<f32>(p) + 0.5) / vec2<f32>(params.half);
-        result = trace_clouds(ray.xyz, limit, uv, jitter);
+        // Radians between traced rays (a quarter-resolution pixel): finer
+        // noise would alias between them.
+        let pixel_angle = 2.0 / (cameras[0].proj[1][1] * f32(params.quarter.y));
+        result = trace_clouds(ray.xyz, limit, uv, jitter, pixel_angle, true);
     }
     textureStore(trace_color_out, id.xy, result.color);
     textureStore(trace_depth_out, id.xy, vec4<f32>(result.front, limit, 0.0, 0.0));

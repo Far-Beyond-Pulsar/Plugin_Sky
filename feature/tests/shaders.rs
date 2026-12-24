@@ -176,7 +176,11 @@ fn the_atmosphere_row_is_the_medium_then_the_layers() {
     );
     assert_eq!(
         std::mem::offset_of!(AtmosphereRow, constellation_selectivity),
-        at(&layers, SKY_MEDIUM_BYTES as usize, "constellation_selectivity")
+        at(
+            &layers,
+            SKY_MEDIUM_BYTES as usize,
+            "constellation_selectivity"
+        )
     );
     // Only the composite reads the shooting stars' style and the lines:
     // changing them rebuilds no table.
@@ -194,4 +198,15 @@ fn the_meteor_stays_the_default_and_lines_are_off() {
     assert_eq!(row.shooting_star_style, shooting_star_style::METEOR);
     assert_eq!(shooting_star_style::METEOR, 0);
     assert_eq!(row.constellation_lines_enabled, 0);
+}
+
+/// The clouds' capture buffer is sized and read back by the same direction
+/// count the shader marches.
+#[test]
+fn the_cloud_capture_is_sized_for_its_directions() {
+    let shader = include_str!("../src/shaders/cloud_trace.wgsl");
+    let pass = include_str!("../src/clouds.rs");
+    assert!(shader.contains("const SKY_CAPTURE_DIRECTIONS: u32 = 256u;"));
+    assert!(pass.contains("const SKY_CAPTURE_DIRECTIONS: u64 = 256;"));
+    assert!(shader.contains("var<storage, read_write> sky_capture: array<vec4<f32>, 265>;"));
 }
