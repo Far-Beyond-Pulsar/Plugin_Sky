@@ -227,3 +227,8 @@ const WEATHER_PERIOD_S: f32 = 2592000.0;
 const CLOUD_MESO_TURN_A: mat3x3<f32> = mat3x3<f32>(0.0, 0.8, 0.6, -0.8, 0.36, -0.48, -0.6, -0.48, 0.64);
 const CLOUD_MESO_TURN_B: mat3x3<f32> = mat3x3<f32>(0.64, -0.6, 0.48, 0.48, 0.8, 0.36, -0.6, 0.0, 0.8);
 const CLOUD_MESO_RATIO: f32 = 1.618034;
+// The wisps' volume spans this many detail scales, so its repeat holds
+// 8^3 of the widest wisps, and is turned from the layer: seen from above, a
+// volume of few cells lying along it shows as a weave over the cloud tops.
+const CLOUD_DETAIL_TILE: f32 = 4.0;
+const CLOUD_DETAIL_TURN: mat3x3<f32> = CLOUD_MESO_TURN_B;
