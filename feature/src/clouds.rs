@@ -46,9 +46,8 @@ use helio_core::{PassContext, PrepareContext, RenderPass, ResourceKey, Result as
 use helio_frame_api::sampling;
 
 use crate::atmosphere::{
-    plan_args_offset, SKY_AERIAL, ATMOSPHERE_MULTI_SCATTERING, ATMOSPHERE_TRANSMITTANCE,
-    SKY_FRAME, SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_PLAN_WEATHER, SKY_SNIPPET, SKY_TABLE,
-    SKY_TABLE_SNIPPET,
+    plan_args_offset, ATMOSPHERE_MULTI_SCATTERING, ATMOSPHERE_TRANSMITTANCE, SKY_AERIAL, SKY_FRAME,
+    SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_PLAN_WEATHER, SKY_SNIPPET, SKY_TABLE, SKY_TABLE_SNIPPET,
 };
 use crate::steps::Steps;
 
@@ -102,7 +101,9 @@ const PLANET_WEATHER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Fl
 /// of the planet's weather.
 const PLANET_WEATHER_STRIDE: u32 = 16;
 const SHAPE_SIDE: u32 = 128;
-const DETAIL_SIDE: u32 = 32;
+/// `CLOUD_DETAIL_TILE` detail scales (`sky_layers.wgsl`) of
+/// `CLOUD_DETAIL_TEXELS` texels (`clouds_common.wgsl`).
+const DETAIL_SIDE: u32 = 128;
 const NOISE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const CLOUD_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The clouds' depths (km) at full precision: a half float's step is a
@@ -1233,5 +1234,29 @@ impl RenderPass for CloudTracePass {
 
     fn on_resize(&mut self, _device: &wgpu::Device, _size: helio_core::RenderSize) {
         self.history = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The value of `const name: f32 = value;` in `source`.
+    fn wgsl_const(source: &str, name: &str) -> f32 {
+        let start = format!("const {name}: f32 = ");
+        let rest = &source[source.find(&start).expect(name) + start.len()..];
+        rest[..rest.find(';').unwrap()].parse().unwrap()
+    }
+
+    /// The shaders place and filter the wisps by constants of their own: a
+    /// volume of another side would change their size, or their mips.
+    #[test]
+    fn the_shaders_know_the_wisps_volume_as_it_is_built() {
+        let tile = wgsl_const(include_str!("shaders/sky_layers.wgsl"), "CLOUD_DETAIL_TILE");
+        let texels = wgsl_const(
+            include_str!("shaders/clouds_common.wgsl"),
+            "CLOUD_DETAIL_TEXELS",
+        );
+        assert_eq!(tile * texels, DETAIL_SIDE as f32);
     }
 }

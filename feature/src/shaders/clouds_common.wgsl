@@ -126,7 +126,7 @@ fn cloud_layer_params(p: SkyMedium, layers: SkyLayersFrame) -> CloudLayerParams 
     c.inv_groups = 1.0 / max(l.cloud_weather_scale, 1e-3);
     c.inv_meso = 1.0 / max(l.cloud_mesoscale_scale, 1e-3);
     c.inv_shape = 1.0 / max(l.cloud_shape_scale, 1e-3);
-    c.inv_detail = 1.0 / max(l.cloud_detail_scale, 1e-3);
+    c.inv_detail = 1.0 / (CLOUD_DETAIL_TILE * max(l.cloud_detail_scale, 1e-3));
     c.meso_share = CLOUD_MESO_SHARE * smoothstep(1.0, 4.0, p.bottom_radius * c.inv_meso);
     c.groups_share = 1.0 - c.meso_share;
     c.groups_texels = c.inv_groups * CLOUD_WEATHER_TEXELS;
@@ -312,7 +312,8 @@ fn cloud_smooth_density(c: CloudLayerParams, x: vec3<f32>, h: f32, weather: vec2
     let inside = cloud_logistic(mean / max(sigma * 0.5513, 1e-5));
     if !detail { return cloud_clumped(c, d, inside, footprint); }
     let detail_lod = max(lod + c.detail_lod_bias, 0.0);
-    let n = textureSampleLevel(cloud_detail, cloud_noise_sampler, x * c.inv_detail + c.detail_offset, detail_lod);
+    let n = textureSampleLevel(cloud_detail, cloud_noise_sampler,
+        CLOUD_DETAIL_TURN * (x * c.inv_detail) + c.detail_offset, detail_lod);
     let wisps = n.r * 0.625 + n.g * 0.25 + n.b * 0.125;
     // Wispy at the base, billowing towards the crown.
     let erode = mix(wisps, 1.0 - wisps, clamp(h * 4.0, 0.0, 1.0)) * c.erosion;
@@ -353,7 +354,7 @@ fn cirrus_depth(c: CloudLayerParams, x: vec3<f32>, footprint: f32) -> f32 {
     let streaked = x - along * (dot(x, along) * (1.0 - 1.0 / CLOUD_CIRRUS_STRETCH));
     let sheets = textureSampleLevel(cloud_weather, cloud_noise_sampler, streaked * (c.inv_meso * 2.0) + c.meso_offset * 2.0,
         cloud_lod(footprint, c.meso_texels * 2.0));
-    let streaks = textureSampleLevel(cloud_detail, cloud_noise_sampler, streaked * (c.inv_shape * 0.5),
+    let streaks = textureSampleLevel(cloud_detail, cloud_noise_sampler, streaked * (c.inv_shape * 0.5 / CLOUD_DETAIL_TILE),
         cloud_lod(footprint, c.inv_shape * 0.5 * CLOUD_DETAIL_TEXELS));
     let field = sheets.r * 0.6 + (streaks.r * 0.625 + streaks.g * 0.375) * 0.4;
     // Thin veils where the weather brings a little, streaked sheets where
