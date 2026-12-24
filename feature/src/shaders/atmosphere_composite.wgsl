@@ -88,16 +88,19 @@ fn march_air(medium: SkyMedium, aerial_extra: f32, sun_lut: texture_2d<f32>, mul
     }
     let segment = sky_segment(p, eye, d, limit >= NO_GEOMETRY);
     let end = min(segment.y, limit);
+    // Aerial perspective in front of geometry begins at its start distance.
+    var near = segment.x;
+    if limit < NO_GEOMETRY { near = max(near, layers.params.aerial_start_km); }
     var out: Scattering;
     out.radiance = vec3<f32>(0.0);
     out.transmittance = vec3<f32>(1.0);
-    if end <= segment.x { return out; }
+    if end <= near { return out; }
     for (var i = 0u; i < frame.directional_light_count.x; i++) {
         let base = i * 3u;
         let light_dir = frame.directional_lights[base].xyz;
         let energy = frame.directional_lights[base + 1u].rgb;
         let s = sky_integrate(p, light_dir, sun_lut, multi_lut, lut_sampler,
-            eye, d, segment.x, end, SPACE_STEPS, false);
+            eye, d, near, end, SPACE_STEPS, false);
         out.radiance += s.radiance * energy;
         if i == 0u { out.transmittance = s.transmittance; }
         if segment.z > 0.5 {

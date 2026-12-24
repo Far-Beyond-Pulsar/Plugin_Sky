@@ -39,7 +39,8 @@ pub struct AtmosphereSourceRow {
     pub weather: [f32; 16],
     #[gpu]
     pub night: [f32; 16],
-    /// The aerial perspective density less one, then padding.
+    /// The aerial perspective density less one, its start distance in km,
+    /// then padding.
     #[gpu]
     pub air: [f32; 4],
     /// The sun (a `u32`: `row + 1`, `0` = brightest), then how the night sky
@@ -147,6 +148,25 @@ mod tests {
         assert_eq!(
             AtmosphereComponent::from_row(&row).aerial_perspective_density,
             4.0
+        );
+    }
+
+    /// The default keeps the haze from the camera on; an authored start
+    /// distance reaches the row in kilometres.
+    #[test]
+    fn the_aerial_perspective_start_reaches_the_row() {
+        let mut atmosphere = AtmosphereComponent::default();
+        assert_eq!(atmosphere.aerial_perspective_start_m, 0.0);
+        assert_eq!(atmosphere.to_row().aerial_start_km, 0.0);
+        atmosphere.aerial_perspective_start_m = 100.0;
+        let row = atmosphere.to_row();
+        assert!((row.aerial_start_km - 0.1).abs() < 1e-6);
+        assert_eq!(
+            AtmosphereSourceRow::of(&atmosphere).air[1],
+            row.aerial_start_km
+        );
+        assert!(
+            (AtmosphereComponent::from_row(&row).aerial_perspective_start_m - 100.0).abs() < 1e-3
         );
     }
 
