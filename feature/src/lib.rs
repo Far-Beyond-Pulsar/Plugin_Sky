@@ -25,10 +25,10 @@ pub mod atmosphere;
 pub mod clouds;
 #[cfg(feature = "gpu")]
 mod feature;
-#[cfg(feature = "gpu")]
-pub mod rays;
 #[cfg(feature = "host-rows")]
 pub mod host_rows;
+#[cfg(feature = "gpu")]
+pub mod rays;
 #[cfg(feature = "gpu")]
 pub mod scene_rows;
 #[cfg(feature = "gpu")]
