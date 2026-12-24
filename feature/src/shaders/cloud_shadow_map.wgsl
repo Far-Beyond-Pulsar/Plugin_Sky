@@ -2,7 +2,7 @@
 //!use sky_layers
 //!use atmosphere_clouds
 //!use sun_transmittance
-// The clouds' shadow map (`cloud_shadow.wgsl`), built each frame after the
+// The clouds' shadow map (`sun_transmittance.wgsl`), built each frame after the
 // atmosphere resolves: `cloud_shadow_resolve` places its cascades round the
 // ground under the camera (their texels on lattices fixed to the planet, so
 // shadows hold still while the camera moves), `cloud_shadow_kernel` follows each
@@ -35,11 +35,15 @@ const CLOUD_SHADOW_FAR_MIN: f32 = 4.0;
 // grazing lines are cut to it.
 const CLOUD_SHADOW_MAX_PATH_KM: f32 = 40.0;
 override CLOUD_SHADOW_STEPS: u32 = 40u;
-// Stored where a line meets no cloud: its clouds begin past any point.
-const CLOUD_SHADOW_NONE: f32 = 60000.0;
 // A far texel's clouds: their mean density (of the full extinction) where
 // the weather covers the sky.
 const CLOUD_SHADOW_FAR_DENSITY: f32 = 0.25;
+
+// How fast the near cascade takes over from its edge inwards, where it covers
+// the ground the view looks down on. From higher up it is a patch of it, and
+// the billows it shows are ever fewer pixels: it fades into the far one's
+// cover over more of its width, then altogether.
+const CLOUD_SHADOW_NEAR_FADE: f32 = 16.0;
 
 // The texel corner nearest `at` on a lattice of `texel` km along the map's
 // axes, relative to `eye`, in the plane through it across the light.
@@ -55,13 +59,15 @@ fn cascade_step(x: f32) -> f32 {
     return exp2(ceil(log2(x) * 2.0 - 0.01) * 0.5);
 }
 
-// Half the near cascade's extent (km) for a camera `height` km up: as far as
-// it looks down on, while its texels (`side` across) resolve the billows. Past
-// that the weather's cover, the far cascade's, is what shows of them.
-fn near_half(c: CloudLayerParams, height: f32, side: f32) -> f32 {
-    let billows = 0.125 * side / c.inv_shape;
-    let wanted = cascade_step(max(CLOUD_SHADOW_HALF_HEIGHTS * height, CLOUD_SHADOW_HALF_KM));
-    return min(max(min(wanted, billows), CLOUD_SHADOW_HALF_KM), c.outer);
+// The near cascade for a camera `height` km up. x: half its extent (km), as far
+// as the view looks down on while its texels (`side` across) resolve the
+// billows; past that the weather's cover, the far cascade's, is what shows of
+// them. y: how fast it takes over from its edge inwards.
+fn near_cascade(c: CloudLayerParams, height: f32, side: f32) -> vec2<f32> {
+    let billows = max(0.125 * side / c.inv_shape, CLOUD_SHADOW_HALF_KM);
+    let wanted = max(CLOUD_SHADOW_HALF_HEIGHTS * height, CLOUD_SHADOW_HALF_KM);
+    let covers = min(billows / wanted, 1.0);
+    return vec2<f32>(min(min(cascade_step(wanted), billows), c.outer), CLOUD_SHADOW_NEAR_FADE * covers * covers);
 }
 
 @compute @workgroup_size(1)
@@ -81,7 +87,8 @@ fn cloud_shadow_resolve() {
     let eye = frame.eye.xyz;
     let r = length(eye);
     let ground = eye * min(c.planet_radius / r, 1.0);
-    let near = near_half(c, r - c.planet_radius, side);
+    let near_shown = near_cascade(c, r - c.planet_radius, side);
+    let near = near_shown.x;
     // The far cascade reaches the horizon of the layer's top seen from the
     // eye.
     let horizon = sqrt(max(r * r - c.planet_radius * c.planet_radius, 0.0))
@@ -90,10 +97,11 @@ fn cloud_shadow_resolve() {
     let reach = min(max(horizon, near * CLOUD_SHADOW_FAR_MIN), largest);
     let far = min(cascade_step(reach), largest);
     sun_transmittance_frame.right = vec4<f32>(right, 1.0);
-    sun_transmittance_frame.up = vec4<f32>(up, 0.0);
+    sun_transmittance_frame.up = vec4<f32>(up, near_shown.y);
     sun_transmittance_frame.forward = vec4<f32>(forward, side);
     sun_transmittance_frame.near = vec4<f32>(lattice_centre(eye, ground, right, up, 2.0 * near / side), near);
     sun_transmittance_frame.far = vec4<f32>(lattice_centre(eye, eye, right, up, 2.0 * far / side), far);
+    sun_transmittance_frame.shell = vec4<f32>(-eye, c.outer);
 }
 
 // Whether the line through `o` along `d` meets the sphere of radius `r`.
@@ -128,9 +136,8 @@ fn cloud_shadow_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
         + sun_transmittance_frame.up.xyz * ((1.0 - uv.y * 2.0) * half);
     let o = frame.eye.xyz + q;
     let sun = frame.sun.xyz;
-    let none = vec4<f32>(CLOUD_SHADOW_NONE, 0.0, 0.0, 0.0);
     if !line_meets(o, sun, c.outer) {
-        textureStore(shadow_out, id.xy, none);
+        textureStore(shadow_out, id.xy, vec4<f32>(0.0));
         return;
     }
     let cirrus = cirrus_shadow(c, o, sun, texel);
@@ -142,7 +149,7 @@ fn cloud_shadow_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     if line_meets(o, sun, c.inner) { lo = max(lo, ray_sphere(o, sun, c.inner).y); }
     lo = max(lo, hi - CLOUD_SHADOW_MAX_PATH_KM);
     if hi <= lo || !c.covered {
-        textureStore(shadow_out, id.xy, vec4<f32>(none.xyz, cirrus));
+        textureStore(shadow_out, id.xy, vec4<f32>(0.0, 0.0, 0.0, cirrus));
         return;
     }
     if is_far {
@@ -152,11 +159,7 @@ fn cloud_shadow_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
         let weather = cloud_weather_at(c, mid * (c.inner / length(mid)), texel);
         let inside = c.extinction * (hi - lo) * CLOUD_SHADOW_FAR_DENSITY * mix(0.4, 0.7, weather.y);
         let od = -log(max(1.0 - weather.x * (1.0 - exp(-inside)), 1e-4));
-        if od <= 1e-4 {
-            textureStore(shadow_out, id.xy, vec4<f32>(none.xyz, cirrus));
-            return;
-        }
-        textureStore(shadow_out, id.xy, vec4<f32>(-hi, od / (hi - lo), od, cirrus));
+        textureStore(shadow_out, id.xy, vec4<f32>(0.0, od / (hi - lo), od, cirrus));
         return;
     }
     let dt = (hi - lo) / f32(CLOUD_SHADOW_STEPS);
@@ -175,11 +178,11 @@ fn cloud_shadow_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     if !found {
-        textureStore(shadow_out, id.xy, vec4<f32>(none.xyz, cirrus));
+        textureStore(shadow_out, id.xy, vec4<f32>(0.0, 0.0, 0.0, cirrus));
         return;
     }
-    // Along the light, from the map's plane: z = -s.
-    let front = -first;
-    let back = -last;
+    // The light enters the layer's top (the shell) at `hi`.
+    let front = hi - first;
+    let back = hi - last;
     textureStore(shadow_out, id.xy, vec4<f32>(front, od / max(back - front, dt), od, cirrus));
 }
