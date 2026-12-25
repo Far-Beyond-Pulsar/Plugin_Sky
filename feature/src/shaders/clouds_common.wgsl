@@ -412,6 +412,10 @@ fn cloud_hg(cos_theta: f32, g: f32) -> f32 {
 // tops are brighter than the ground) at the price of thin ones scattering
 // about twice their single scattering.
 const CLOUD_OCTAVES: u32 = 4u;
+// The phase's lobes (their mean cosines) and the backward one's share.
+const CLOUD_FORWARD: f32 = 0.8;
+const CLOUD_BACK: f32 = -0.3;
+const CLOUD_BACK_SHARE: f32 = 0.3;
 
 fn cloud_sun_scattering(cos_theta: f32, od: f32) -> f32 {
     var total = 0.0;
@@ -419,7 +423,7 @@ fn cloud_sun_scattering(cos_theta: f32, od: f32) -> f32 {
     var b = 1.0;
     var c = 1.0;
     for (var k = 0u; k < CLOUD_OCTAVES; k++) {
-        let phase = mix(cloud_hg(cos_theta, 0.8 * c), cloud_hg(cos_theta, -0.3 * c), 0.3);
+        let phase = mix(cloud_hg(cos_theta, CLOUD_FORWARD * c), cloud_hg(cos_theta, CLOUD_BACK * c), CLOUD_BACK_SHARE);
         total += a * phase * exp(-od * b);
         a *= 0.6;
         b *= 0.3;

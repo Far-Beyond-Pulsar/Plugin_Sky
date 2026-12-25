@@ -8,20 +8,19 @@
 
 use std::sync::Arc;
 
-use bytemuck::Zeroable;
 use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Ports, Texture};
 use helio_core::PortReads;
-use helio_core::{
-    BufferHandle, BufferKey, GpuCameraUniforms, PassContext, RenderGraph, RenderPass,
-    Result as HelioResult, SceneBufferProjection, SceneInput,
-};
+use helio_core::{PassContext, RenderPass, Result as HelioResult};
 use helio_frame_api::lighting::sky::{
     SKY_FRAME, SKY_RADIANCE, SKY_RADIANCE_SNIPPET, SKY_SNIPPET, SKY_TABLE, SKY_TABLE_SNIPPET,
     SKY_VIEW, SURFACE_AMBIENT_SNIPPET, SURFACE_ENVIRONMENT_SNIPPET,
 };
 use helio_frame_api::lighting::sun_transmittance;
-use helio_light_api::{DirectionalLight, DirectionalLights, DIRECTIONAL_LIGHTS};
-use helio_pass_sky::{AtmospherePass, AtmosphereRow, CloudLayer, PlanetWeather};
+use helio_light_api::DirectionalLight;
+use helio_pass_sky::{AtmosphereRow, CloudLayer, PlanetWeather};
+
+mod common;
+use common::{gpu, read, sun, sun_with_row, Frames};
 
 /// Directions of the sphere each pose is judged at.
 const DIRECTIONS: u32 = 16384;
@@ -36,29 +35,6 @@ const DIRECTIONS: u32 = 16384;
 const RATIO: f64 = 0.02;
 const MEAN: f64 = 0.02;
 const P99: f64 = 0.10;
-
-struct Gpu {
-    device: Arc<wgpu::Device>,
-    queue: Arc<wgpu::Queue>,
-}
-
-fn gpu() -> Option<&'static Gpu> {
-    static GPU: std::sync::OnceLock<Option<Gpu>> = std::sync::OnceLock::new();
-    GPU.get_or_init(|| {
-        let instance = wgpu::Instance::new(helio_core::wgpu_instance_descriptor());
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_limits: adapter.limits(),
-            ..Default::default()
-        }))
-        .ok()?;
-        Some(Gpu {
-            device: Arc::new(device),
-            queue: Arc::new(queue),
-        })
-    })
-    .as_ref()
-}
 
 /// The roughnesses whose lobes the probe reads the sky through.
 const LOBES: [f64; 4] = [0.0, 0.35, 0.6, 1.0];
@@ -215,94 +191,6 @@ impl RenderPass for Probe {
     }
 }
 
-struct Input {
-    gpu: &'static Gpu,
-    camera: wgpu::Buffer,
-    camera_data: GpuCameraUniforms,
-    buffers: SceneBufferProjection,
-    frame: u64,
-}
-
-impl SceneInput for Input {
-    fn world_origin(&self) -> glam::DVec3 {
-        glam::DVec3::ZERO
-    }
-    fn device(&self) -> &Arc<wgpu::Device> {
-        &self.gpu.device
-    }
-    fn queue(&self) -> &Arc<wgpu::Queue> {
-        &self.gpu.queue
-    }
-    fn frame_count(&self) -> u64 {
-        self.frame
-    }
-    fn camera(&self) -> &wgpu::Buffer {
-        &self.camera
-    }
-    fn camera_data(&self) -> &GpuCameraUniforms {
-        &self.camera_data
-    }
-    fn camera_generation(&self) -> u64 {
-        0
-    }
-    fn scene_buffers(&self) -> &SceneBufferProjection {
-        &self.buffers
-    }
-}
-
-fn read(gpu: &Gpu, buffer: &wgpu::Buffer) -> Vec<[f32; 4]> {
-    let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-        label: None,
-        size: buffer.size(),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, buffer.size());
-    gpu.queue.submit([encoder.finish()]);
-    staging
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, |r| r.unwrap());
-    gpu.device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .unwrap();
-    bytemuck::cast_slice(&staging.slice(..).get_mapped_range().unwrap()).to_vec()
-}
-
-fn storage(gpu: &Gpu, label: &str, bytes: &[u8]) -> wgpu::Buffer {
-    use wgpu::util::DeviceExt;
-    gpu.device
-        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(label),
-            contents: bytes,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::UNIFORM
-                | wgpu::BufferUsages::COPY_SRC,
-        })
-}
-
-/// A sun `elevation` degrees above the horizon (azimuth `azimuth` degrees
-/// from +x towards +z), of radiance `energy` at `light_row`.
-fn sun(elevation: f32, azimuth: f32, energy: [f32; 3]) -> DirectionalLight {
-    sun_with_row(elevation, azimuth, energy, None)
-}
-
-fn sun_with_row(
-    elevation: f32,
-    azimuth: f32,
-    energy: [f32; 3],
-    row: Option<u32>,
-) -> DirectionalLight {
-    let (e, a) = (elevation.to_radians(), azimuth.to_radians());
-    let mut light = DirectionalLight {
-        toward: [e.cos() * a.cos(), e.sin(), e.cos() * a.sin(), 1.0],
-        radiance: [energy[0], energy[1], energy[2], 0.0],
-        disk: [0.0; 4],
-    };
-    light.set_light_row(row);
-    light
-}
-
 /// A direction's sky: as the pass draws it, as a miss takes it, and through
 /// each of `LOBES` about it.
 type Seen = ([f32; 3], [f32; 3], [[f32; 3]; LOBES.len()]);
@@ -324,43 +212,6 @@ fn observed(
     ground_km: f32,
 ) -> (Vec<Seen>, Vec<f32>, f64) {
     let gpu = gpu().expect("checked by the caller");
-    let mut lights = DirectionalLights::zeroed();
-    lights.lights[..suns.len()].copy_from_slice(suns);
-    lights.count = [suns.len() as u32, 0, 0, 0];
-    let atmospheres = storage(gpu, "atmospheres", bytemuck::bytes_of(&row));
-    let directional = storage(gpu, "directional", bytemuck::bytes_of(&lights));
-    let mut camera = GpuCameraUniforms::zeroed();
-    let identity = glam::Mat4::IDENTITY.to_cols_array();
-    camera.view = identity;
-    camera.proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.0, 0.1)
-        .to_cols_array();
-    camera.view_proj = camera.proj;
-    camera.inv_view_proj = glam::Mat4::from_cols_array(&camera.proj)
-        .inverse()
-        .to_cols_array();
-    camera.position_near = [0.0, eye_m, 0.0, 0.1];
-    let cameras = storage(gpu, "cameras", bytemuck::cast_slice(&[camera, camera]));
-    let buffers = |generation| {
-        let handle = |buffer: &wgpu::Buffer, row_bytes| BufferHandle {
-            buffer: buffer.clone(),
-            epoch: 0,
-            row_bytes,
-            content_generation: generation,
-        };
-        SceneBufferProjection::from_handles([
-            (
-                BufferKey::of("atmospheres"),
-                handle(&atmospheres, std::mem::size_of::<AtmosphereRow>() as u64),
-            ),
-            (
-                BufferKey::of(DIRECTIONAL_LIGHTS),
-                handle(
-                    &directional,
-                    std::mem::size_of::<DirectionalLights>() as u64,
-                ),
-            ),
-        ])
-    };
     let module = helio_core::shader::module_with(
         &gpu.device,
         "SkyProbe",
@@ -402,74 +253,20 @@ fn observed(
         mapped_at_creation: false,
     });
     let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut graph = RenderGraph::new(&gpu.device, &gpu.queue);
-    let maps = sun_transmittance::Maps::new(&gpu.device, Vec::new());
-    graph.add_pass(Box::new(sun_transmittance::MapsPass::new(maps.clone())));
-    graph.add_pass(Box::new(AtmospherePass::shadowing(
-        &gpu.device,
-        Default::default(),
-        maps,
-    )));
     let (decls, io) = ProbePorts::declared(Vec::new());
-    graph.add_pass(Box::new(Probe {
-        decls,
-        io,
-        pipeline,
-        sampler: linear("SkyProbe view"),
-        table_sampler: helio_frame_api::lighting::sky::sky_radiance_sampler(&gpu.device),
-        out: out.clone(),
-        ran: ran.clone(),
-    }));
-    graph.lock(16, 16);
-    let mut input = Input {
-        gpu,
-        camera: cameras,
-        camera_data: camera,
-        buffers: buffers(1),
-        frame: 0,
-    };
-    let texture = |format| {
-        gpu.device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: None,
-                size: wgpu::Extent3d {
-                    width: 16,
-                    height: 16,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            })
-            .create_view(&Default::default())
-    };
-    let (target, depth) = (
-        texture(wgpu::TextureFormat::Rgba8Unorm),
-        texture(wgpu::TextureFormat::Depth32Float),
-    );
-    let mut frame = |input: &mut Input| {
-        graph
-            .execute(input, &target, &depth)
-            .expect("the frame renders");
-        gpu.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .unwrap();
-        input.frame += 1;
-    };
+    let mut frames = Frames::new(gpu, row, eye_m, suns, |graph| {
+        graph.add_pass(Box::new(Probe {
+            decls,
+            io,
+            pipeline,
+            sampler: linear("SkyProbe view"),
+            table_sampler: helio_frame_api::lighting::sky::sky_radiance_sampler(&gpu.device),
+            out: out.clone(),
+            ran: ran.clone(),
+        }));
+    });
     // The pass's readiness: the probe ran on a frame the atmosphere drew.
-    let start = std::time::Instant::now();
-    while !ran.load(std::sync::atomic::Ordering::Acquire) {
-        assert!(
-            start.elapsed() < std::time::Duration::from_secs(60),
-            "the atmosphere never published its sky"
-        );
-        frame(&mut input);
-    }
+    frames.until(|| ran.load(std::sync::atomic::Ordering::Acquire));
     let probed = read(gpu, &out);
     let under_clouds = probed
         .iter()
@@ -484,18 +281,18 @@ fn observed(
         })
         .collect();
     // Frames with the rows unchanged, then frames with them rewritten.
-    let mut timed = |input: &mut Input, changing: bool| {
+    let mut timed = |changing: bool| {
         let start = std::time::Instant::now();
         for _ in 0..16 {
             if changing {
-                input.buffers = buffers(input.frame + 2);
+                frames.rewrite_rows();
             }
-            frame(input);
+            frames.frame(|_| ());
         }
         start.elapsed().as_secs_f64() * 1e3 / 16.0
     };
-    let still = timed(&mut input, false);
-    let changing = timed(&mut input, true);
+    let still = timed(false);
+    let changing = timed(true);
     (skies, under_clouds, changing - still)
 }
 
@@ -860,89 +657,13 @@ fn atmosphere_selects_sun_by_light_id_and_falls_back_to_brightest() {
     let dim = sun_with_row(20.0, 40.0, [2.0, 2.0, 2.0], Some(2));
     let bright = sun_with_row(60.0, 170.0, [20.0, 20.0, 20.0], Some(5));
     let run_case = |row: AtmosphereRow| -> ([f32; 4], [u32; 4]) {
-        let mut lights = DirectionalLights::zeroed();
-        lights.lights[0] = dim;
-        lights.lights[1] = bright;
-        lights.count = [2, 0, 0, 0];
-        let atmospheres = storage(gpu, "atmospheres", bytemuck::bytes_of(&row));
-        let directional = storage(gpu, "directional", bytemuck::bytes_of(&lights));
-        let mut camera = GpuCameraUniforms::zeroed();
-        camera.view = glam::Mat4::IDENTITY.to_cols_array();
-        camera.proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.0, 0.1)
-            .to_cols_array();
-        camera.view_proj = camera.proj;
-        camera.inv_view_proj = glam::Mat4::from_cols_array(&camera.proj)
-            .inverse()
-            .to_cols_array();
-        camera.position_near = [0.0, 2.0, 0.0, 0.1];
-        let cameras = storage(gpu, "cameras", bytemuck::cast_slice(&[camera, camera]));
-        let handle = |buffer: &wgpu::Buffer, row_bytes| BufferHandle {
-            buffer: buffer.clone(),
-            epoch: 0,
-            row_bytes,
-            content_generation: 1,
-        };
-        let scene_buffers = SceneBufferProjection::from_handles([
-            (
-                BufferKey::of("atmospheres"),
-                handle(&atmospheres, std::mem::size_of::<AtmosphereRow>() as u64),
-            ),
-            (
-                BufferKey::of(DIRECTIONAL_LIGHTS),
-                handle(
-                    &directional,
-                    std::mem::size_of::<DirectionalLights>() as u64,
-                ),
-            ),
-        ]);
-        let mut graph = RenderGraph::new(&gpu.device, &gpu.queue);
-        let maps = sun_transmittance::Maps::new(&gpu.device, Vec::new());
-        graph.add_pass(Box::new(sun_transmittance::MapsPass::new(maps.clone())));
-        graph.add_pass(Box::new(AtmospherePass::shadowing(
-            &gpu.device,
-            Default::default(),
-            maps,
-        )));
-        graph.lock(16, 16);
-        let tex = |format| {
-            gpu.device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: None,
-                    size: wgpu::Extent3d {
-                        width: 16,
-                        height: 16,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                    texture_binding_view_dimension: None,
-                })
-                .create_view(&Default::default())
-        };
-        let (target, depth) = (
-            tex(wgpu::TextureFormat::Rgba8Unorm),
-            tex(wgpu::TextureFormat::Depth32Float),
-        );
-        let input = Input {
-            gpu,
-            camera: cameras,
-            camera_data: camera,
-            buffers: scene_buffers,
-            frame: 0,
-        };
-        graph
-            .execute(&input, &target, &depth)
-            .expect("atmosphere pass renders");
-        let sky_buf = graph
-            .host(SKY_FRAME)
-            .and_then(|column| graph.buffer_of(column))
-            .expect("sky_frame published")
-            .clone();
+        let sky_buf = Frames::new(gpu, row, 2.0, &[dim, bright], |_| ()).frame(|graph| {
+            graph
+                .host(SKY_FRAME)
+                .and_then(|column| graph.buffer_of(column))
+                .expect("sky_frame published")
+                .clone()
+        });
         let words = read(gpu, &sky_buf);
         let sun_vec = words[1];
         // `directional_light_count` is the row before `cover_sky`.

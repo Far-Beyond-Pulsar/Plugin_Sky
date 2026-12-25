@@ -361,7 +361,7 @@ fn bind_group(
 }
 
 /// The sampler the noise is read with: linear, repeating, mipmapped.
-fn noise_sampler(device: &wgpu::Device) -> wgpu::Sampler {
+pub(crate) fn noise_sampler(device: &wgpu::Device) -> wgpu::Sampler {
     device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("Cloud noise"),
         address_mode_u: wgpu::AddressMode::Repeat,
