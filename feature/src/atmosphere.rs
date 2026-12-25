@@ -7,6 +7,15 @@
 //! albedo. The scene's first directional light is its sun. Without a row
 //! there is no atmosphere (space, a moon).
 //!
+//! A scene may have several, one for each planet with air. The frame's sky is
+//! the one the camera is in, or from space the one that looks largest: it has
+//! the tables below, the clouds and the aerial volume. The next largest
+//! ([`SKY_AIRS`]) are shells: the composite marches each over the pixels it
+//! covers, with its own transmittance and multiple scattering. From space the
+//! frame's sky is marched the same way, so nothing shows when two change
+//! places. The night sky (stars, panorama) is the level's: the first row that
+//! has one brings it, whichever air the camera is in.
+//!
 //! [`AtmospherePass`] resolves the row and the sun on the GPU each frame and
 //! builds the lookup tables: transmittance, multiple scattering, the sky
 //! seen from the camera, the aerial-perspective volume (light scattered
@@ -52,12 +61,14 @@ use bytemuck::{Pod, Zeroable};
 use helio_core::graph::ports::{
     Buffer, Contract, Io, Layout, Opt, Port, PortDecl, Ports, Texture, TextureType, Value,
 };
-use helio_core::{PassContext, PassIo, PortReads, PrepareContext, RenderPass, Result as HelioResult};
+use helio_core::{
+    PassContext, PassIo, PortReads, PrepareContext, RenderPass, Result as HelioResult,
+};
 
 use crate::clouds::{
-    CloudVolumes, ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH, ATMOSPHERE_CLOUD_DETAIL,
-    ATMOSPHERE_CLOUD_PLANET_WEATHER, ATMOSPHERE_CLOUD_SHAPE, ATMOSPHERE_CLOUD_WEATHER,
-    CloudVolumePorts,
+    CloudVolumePorts, CloudVolumes, ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH,
+    ATMOSPHERE_CLOUD_DETAIL, ATMOSPHERE_CLOUD_PLANET_WEATHER, ATMOSPHERE_CLOUD_SHAPE,
+    ATMOSPHERE_CLOUD_WEATHER,
 };
 use crate::steps::Steps;
 
@@ -135,6 +146,9 @@ pub struct AtmospherePorts {
     frame: Port<Buffer>,
     layers: Port<Buffer>,
     table: Port<Buffer>,
+    airs: Port<Buffer>,
+    airs_transmittance: Port<Texture>,
+    airs_multi_scattering: Port<Texture>,
     transmittance: Port<Texture>,
     multi_scattering: Port<Texture>,
     sky_view: Port<Texture>,
@@ -153,16 +167,17 @@ impl Ports for AtmospherePorts {
             frame: io.publish("sky_frame", SKY_FRAME),
             layers: io.publish("sky_layers", SKY_LAYERS),
             table: io.publish("sky_table", SKY_TABLE),
+            airs: io.publish("sky_airs", SKY_AIRS),
+            airs_transmittance: io.publish("sky_airs_transmittance", SKY_AIRS_TRANSMITTANCE),
+            airs_multi_scattering: io
+                .publish("sky_airs_multi_scattering", SKY_AIRS_MULTI_SCATTERING),
             transmittance: io.publish("atmosphere_transmittance", ATMOSPHERE_TRANSMITTANCE),
-            multi_scattering: io.publish(
-                "atmosphere_multi_scattering",
-                ATMOSPHERE_MULTI_SCATTERING,
-            ),
+            multi_scattering: io
+                .publish("atmosphere_multi_scattering", ATMOSPHERE_MULTI_SCATTERING),
             sky_view: io.publish("sky_view", SKY_VIEW),
             radiance: io.publish("sky_radiance", SKY_RADIANCE),
             aerial: io.publish("sky_aerial", SKY_AERIAL),
-            aerial_transmittance: io
-                .publish("sky_aerial_transmittance", SKY_AERIAL_TRANSMITTANCE),
+            aerial_transmittance: io.publish("sky_aerial_transmittance", SKY_AERIAL_TRANSMITTANCE),
             volumes: CloudVolumePorts::declare(io),
             active: io.publish("atmosphere_active", ATMOSPHERE_ACTIVE),
         }
@@ -175,6 +190,9 @@ pub struct AtmosphereCompositePorts {
     depth: Port<Texture>,
     frame: Port<Buffer>,
     layers: Port<Buffer>,
+    airs: Port<Buffer>,
+    airs_transmittance: Port<Texture>,
+    airs_multi_scattering: Port<Texture>,
     transmittance: Port<Texture>,
     multi_scattering: Port<Texture>,
     sky_view: Port<Texture>,
@@ -192,18 +210,51 @@ impl Ports for AtmosphereCompositePorts {
             depth: io.read("depth", helio_frame_api::gbuffer::DEPTH),
             frame: io.read("sky_frame", SKY_FRAME),
             layers: io.read("sky_layers", SKY_LAYERS),
+            airs: io.read("sky_airs", SKY_AIRS),
+            airs_transmittance: io.read("sky_airs_transmittance", SKY_AIRS_TRANSMITTANCE),
+            airs_multi_scattering: io.read("sky_airs_multi_scattering", SKY_AIRS_MULTI_SCATTERING),
             transmittance: io.read("atmosphere_transmittance", ATMOSPHERE_TRANSMITTANCE),
             multi_scattering: io.read("atmosphere_multi_scattering", ATMOSPHERE_MULTI_SCATTERING),
             sky_view: io.read("sky_view", SKY_VIEW),
             aerial: io.read("sky_aerial", SKY_AERIAL),
-            aerial_transmittance: io
-                .maybe("sky_aerial_transmittance", SKY_AERIAL_TRANSMITTANCE),
+            aerial_transmittance: io.maybe("sky_aerial_transmittance", SKY_AERIAL_TRANSMITTANCE),
             clouds: io.maybe("atmosphere_clouds", ATMOSPHERE_CLOUDS),
             cloud_depth: io.maybe("atmosphere_cloud_depth", ATMOSPHERE_CLOUD_DEPTH),
             active: io.maybe("atmosphere_active", ATMOSPHERE_ACTIVE),
         }
     }
 }
+
+/// Graph key of the frame's atmospheres (buffer, `SkyAir`s in
+/// `shaders/sky_layers.wgsl`): the frame's sky, then the others in sight,
+/// farthest first.
+pub const SKY_AIRS: Contract<Buffer> = Contract::buffer(
+    "sky_airs",
+    Layout {
+        id: "helio.sky_airs",
+        stride: SKY_AIR_BYTES,
+    },
+);
+/// Graph keys of those atmospheres' own tables: arrays of [`AIRS`] layers,
+/// layer 0 [`ATMOSPHERE_TRANSMITTANCE`] and [`ATMOSPHERE_MULTI_SCATTERING`].
+pub const SKY_AIRS_TRANSMITTANCE: Contract<Texture> =
+    Contract::texture("sky_airs_transmittance", airs_table(TRANSMITTANCE));
+pub const SKY_AIRS_MULTI_SCATTERING: Contract<Texture> = Contract::texture(
+    "sky_airs_multi_scattering",
+    airs_table([MULTI_SCATTERING; 2]),
+);
+const fn airs_table([width, height]: [u32; 2]) -> TextureType {
+    let extent = helio_core::graph::ports::Extent::Absolute(width, height);
+    let mut table = TextureType::internal(wgpu::TextureFormat::Rgba16Float).extent(extent);
+    table.dim = wgpu::TextureViewDimension::D2Array;
+    table.layers = helio_core::graph::ports::Layers::Fixed(AIRS);
+    table
+}
+/// How many atmospheres a frame draws (`SKY_AIRS` in `sky_layers.wgsl`).
+pub const AIRS: u32 = 5;
+/// Bytes of a `SkyAir`: a binding of its own, so a multiple of the largest
+/// offset alignment a device may ask for.
+pub const SKY_AIR_BYTES: u64 = 256;
 
 /// The buffer the renderer reads [`AtmosphereRow`]s from. Engines produce it
 /// (a SceneDB component stored under this key, or a scene derivation).
@@ -245,23 +296,48 @@ fn lut(
     size: [u32; 3],
     dimension: wgpu::TextureDimension,
 ) -> wgpu::TextureView {
-    device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: size[0],
-                height: size[1],
-                depth_or_array_layers: size[2],
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        })
-        .create_view(&Default::default())
+    lut_texture(device, label, size, dimension).create_view(&Default::default())
+}
+
+fn lut_texture(
+    device: &wgpu::Device,
+    label: &str,
+    size: [u32; 3],
+    dimension: wgpu::TextureDimension,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: size[2],
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+/// Layer `layer` of a table that has one for each atmosphere.
+fn air_layer(array: &wgpu::Texture, layer: u32) -> wgpu::TextureView {
+    array.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2),
+        base_array_layer: layer,
+        array_layer_count: Some(1),
+        ..Default::default()
+    })
+}
+
+/// The whole of such a table.
+fn air_layers(array: &wgpu::Texture) -> wgpu::TextureView {
+    array.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    })
 }
 
 fn storage_texture(
@@ -328,11 +404,12 @@ struct Kernel {
     gate: Option<u32>,
 }
 
-/// `SkyPlan` (`sky_layers.wgsl`) in bytes: the row's hash and whether it
-/// changed, then the indirect arguments of the gated dispatches.
-const SKY_PLAN_BYTES: u64 = 16 + 7 * 16;
+/// `SkyPlan` (`sky_layers.wgsl`) in bytes: the row, its hash and whether it
+/// changed, the shells' hashes, then the indirect arguments of the gated
+/// dispatches.
+const SKY_PLAN_BYTES: u64 = SKY_PLAN_ARGS + (7 + 2 * (AIRS as u64 - 1)) * 16;
 /// Where the plan's indirect arguments start.
-const SKY_PLAN_ARGS: u64 = 16;
+const SKY_PLAN_ARGS: u64 = 32;
 /// Plan slots of the dispatches that run only when the atmosphere's row
 /// changed (the slot is the index into `SkyPlan::args`).
 const SKY_PLAN_TRANSMITTANCE: u32 = 0;
@@ -345,6 +422,8 @@ pub(crate) const SKY_PLAN_WEATHER: u32 = 4;
 /// directional lights or the eye changed.
 const SKY_PLAN_SKY_VIEW: u32 = 5;
 const SKY_PLAN_IRRADIANCE: u32 = 6;
+/// Each shell's transmittance and multiple scattering, by turns.
+const SKY_PLAN_SHELLS: u32 = 7;
 
 /// Byte offset of a plan slot's indirect arguments.
 pub(crate) const fn plan_args_offset(slot: u32) -> u64 {
@@ -367,6 +446,11 @@ pub struct AtmospherePass {
     uniform: wgpu::Buffer,
     no_rows: wgpu::Buffer,
     sampler: wgpu::Sampler,
+    /// The frame's atmospheres ([`SKY_AIRS`]) and their own tables: every
+    /// layer, then the frame's sky's.
+    airs: wgpu::Buffer,
+    airs_transmittance: wgpu::TextureView,
+    airs_multi_scattering: wgpu::TextureView,
     transmittance: wgpu::TextureView,
     multi_scattering: wgpu::TextureView,
     sky_view: wgpu::TextureView,
@@ -434,19 +518,26 @@ impl AtmospherePass {
             ],
         });
         let d2 = wgpu::TextureViewDimension::D2;
-        let transmittance = lut(
+        let airs_transmittance = lut_texture(
             device,
             "Atmosphere transmittance",
-            [TRANSMITTANCE[0], TRANSMITTANCE[1], 1],
+            [TRANSMITTANCE[0], TRANSMITTANCE[1], AIRS],
             wgpu::TextureDimension::D2,
         );
-        let multi = lut(
+        let airs_multi_scattering = lut_texture(
             device,
             "Atmosphere multiple scattering",
-            [MULTI_SCATTERING, MULTI_SCATTERING, 1],
+            [MULTI_SCATTERING, MULTI_SCATTERING, AIRS],
             wgpu::TextureDimension::D2,
         );
-        let multi_scattering = multi.clone();
+        let transmittance = air_layer(&airs_transmittance, 0);
+        let multi = air_layer(&airs_multi_scattering, 0);
+        let airs = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Sky airs"),
+            size: SKY_AIR_BYTES * AIRS as u64,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         let sky_view = lut(
             device,
             "Atmosphere sky view",
@@ -552,15 +643,24 @@ impl AtmospherePass {
         });
         let plan_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Atmosphere plan"),
-            entries: &[buffer_entry(10, compute, storage(false))],
+            entries: &[
+                buffer_entry(10, compute, storage(false)),
+                buffer_entry(15, compute, storage(false)),
+            ],
         });
         let plan_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Atmosphere plan"),
             layout: &plan_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 10,
-                resource: plan.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: plan.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: airs.as_entire_binding(),
+                },
+            ],
         });
         let resolve = pipeline(Some(&plan_layout), "resolve");
         let frame = device.create_buffer(&wgpu::BufferDescriptor {
@@ -579,28 +679,48 @@ impl AtmospherePass {
             mapped_at_creation: false,
         });
         let clouds = CloudVolumes::new(device, &frame, &layers, &plan, &sun, quality);
-        let kernels = vec![
-            gated(
-                SKY_PLAN_TRANSMITTANCE,
+        // An atmosphere's own tables: the frame's sky's, then the shells'.
+        let mut kernels = Vec::new();
+        let own: [_; AIRS as usize] = std::array::from_fn(|air| {
+            [&airs_transmittance, &airs_multi_scattering].map(|array| air_layer(array, air as u32))
+        });
+        for (air, [own_transmittance, own_multi]) in (0..AIRS).zip(&own) {
+            let slots = match air {
+                0 => [SKY_PLAN_TRANSMITTANCE, SKY_PLAN_MULTI_SCATTERING],
+                _ => [0, 1].map(|table| SKY_PLAN_SHELLS + 2 * (air - 1) + table),
+            };
+            let medium = || {
+                (
+                    buffer_entry(14, compute, storage(true)),
+                    wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &airs,
+                        offset: SKY_AIR_BYTES * air as u64,
+                        size: std::num::NonZeroU64::new(SKY_AIR_BYTES),
+                    }),
+                )
+            };
+            kernels.push(gated(
+                slots[0],
                 kernel(
                     "Atmosphere: transmittance LUT",
                     "transmittance_lut_kernel",
-                    &[(storage_texture(0, d2), view(&transmittance))],
+                    &[medium(), (storage_texture(0, d2), view(own_transmittance))],
                     [
                         TRANSMITTANCE[0].div_ceil(8),
                         TRANSMITTANCE[1].div_ceil(8),
                         1,
                     ],
                 ),
-            ),
-            gated(
-                SKY_PLAN_MULTI_SCATTERING,
+            ));
+            kernels.push(gated(
+                slots[1],
                 kernel(
                     "Atmosphere: multi-scattering LUT",
                     "multi_scattering_kernel",
                     &[
-                        (sampled_texture(1, compute, d2), view(&transmittance)),
-                        (storage_texture(2, d2), view(&multi)),
+                        medium(),
+                        (sampled_texture(1, compute, d2), view(own_transmittance)),
+                        (storage_texture(2, d2), view(own_multi)),
                     ],
                     [
                         MULTI_SCATTERING.div_ceil(8),
@@ -608,7 +728,9 @@ impl AtmospherePass {
                         1,
                     ],
                 ),
-            ),
+            ));
+        }
+        kernels.extend([
             gated(
                 SKY_PLAN_SKY_VIEW,
                 kernel(
@@ -699,7 +821,7 @@ impl AtmospherePass {
                     [SKY_TABLE_ENTRIES as u32, 1, 1],
                 ),
             ),
-        ];
+        ]);
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Atmosphere resolve"),
             size: std::mem::size_of::<ResolveUniform>() as u64,
@@ -737,8 +859,11 @@ impl AtmospherePass {
             uniform,
             no_rows,
             sampler,
+            airs,
+            airs_transmittance: air_layers(&airs_transmittance),
+            airs_multi_scattering: air_layers(&airs_multi_scattering),
             transmittance,
-            multi_scattering,
+            multi_scattering: multi,
             sky_view,
             aerial,
             aerial_transmittance,
@@ -763,7 +888,8 @@ impl AtmospherePass {
     fn plan_groups(&self) -> [[u32; 4]; 8] {
         let mut groups = [[0u32; 4]; 8];
         for kernel in &self.kernels {
-            if let Some(slot) = kernel.gate {
+            // The shells' tables are the frame's sky's, of other media.
+            if let Some(slot) = kernel.gate.filter(|slot| *slot < SKY_PLAN_SHELLS) {
                 groups[slot as usize] = [kernel.groups[0], kernel.groups[1], kernel.groups[2], 0];
             }
         }
@@ -876,8 +1002,8 @@ impl RenderPass for AtmospherePass {
         }
         let scopes_on = ctx.gpu_scopes_enabled();
         let mut cmds = ctx.graphics_cmds();
-        // The atmosphere's parameters come only from its rows (`resolve`
-        // picks the first enabled one and, on the GPU, whether its words
+        // The atmospheres' parameters come only from their rows (`resolve`
+        // finds the ones in sight and, on the GPU, whether their words
         // changed since the last frame), so the tables built from them alone
         // are dispatched with zero groups unless they did.
         let shared = self.shared_group.as_ref();
@@ -938,7 +1064,10 @@ impl RenderPass for AtmospherePass {
         ports.publish_buffer(self.io.frame, &self.frame);
         ports.publish_buffer(self.io.layers, &self.layers);
         ports.publish_buffer(self.io.table, &self.sky_table);
+        ports.publish_buffer(self.io.airs, &self.airs);
         for (port, view) in [
+            (self.io.airs_transmittance, &self.airs_transmittance),
+            (self.io.airs_multi_scattering, &self.airs_multi_scattering),
             (self.io.transmittance, &self.transmittance),
             (self.io.multi_scattering, &self.multi_scattering),
             (self.io.sky_view, &self.sky_view),
@@ -966,7 +1095,13 @@ pub struct AtmosphereCompositePass {
     /// by the air's transmittance per channel, then the light added. `None`:
     /// the single grey draw.
     colour: Option<ColourComposite>,
+    /// The same draws for another atmosphere in sight, over its disk.
+    shell: helio_core::shader::DeferredRender,
+    shell_colour: Option<ColourComposite>,
     layout: wgpu::BindGroupLayout,
+    shell_layout: wgpu::BindGroupLayout,
+    /// The shells' tables, one group each, and the arrays they are layers of.
+    shells: Option<([wgpu::TextureView; 2], Vec<wgpu::BindGroup>)>,
     sampler: wgpu::Sampler,
     /// Its bind groups: one per set of inputs (the cloud trace's alternate
     /// frame to frame), kept while they are bound.
@@ -1002,12 +1137,14 @@ impl AtmosphereCompositePass {
             &[SKY_SNIPPET, SKY_LAYERS_SNIPPET],
         );
         let fragment = wgpu::ShaderStages::FRAGMENT;
+        // What places a shell on the screen.
+        let both = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let read_only = wgpu::BufferBindingType::Storage { read_only: true };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Atmosphere composite"),
             entries: &[
-                buffer_entry(0, fragment, read_only),
-                buffer_entry(1, fragment, read_only),
+                buffer_entry(0, both, read_only),
+                buffer_entry(1, both, read_only),
                 sampled_texture(2, fragment, wgpu::TextureViewDimension::D2),
                 sampled_texture(3, fragment, wgpu::TextureViewDimension::D2),
                 sampled_texture(4, fragment, wgpu::TextureViewDimension::D3),
@@ -1051,6 +1188,14 @@ impl AtmosphereCompositePass {
                 },
                 buffer_entry(13, fragment, read_only),
                 sampled_texture(14, fragment, wgpu::TextureViewDimension::D3),
+                buffer_entry(15, both, read_only),
+            ],
+        });
+        let shell_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Atmosphere shell"),
+            entries: &[
+                sampled_texture(0, fragment, wgpu::TextureViewDimension::D2),
+                sampled_texture(1, fragment, wgpu::TextureViewDimension::D2),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1058,46 +1203,71 @@ impl AtmosphereCompositePass {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        // Every composite draw: the fullscreen triangle, its fragment entry and
-        // the colour blend; the alpha channel is kept.
-        let composite_pipeline =
-            |label: &'static str, entry: &'static str, color: wgpu::BlendComponent| {
-                helio_core::shader::create_render_pipeline_deferred(
-                    device,
-                    wgpu::RenderPipelineDescriptor {
-                        label: Some(label),
-                        layout: Some(&pipeline_layout),
-                        vertex: wgpu::VertexState {
-                            module: &module,
-                            entry_point: Some("vs_fullscreen"),
-                            buffers: &[],
-                            compilation_options: Default::default(),
-                        },
-                        fragment: Some(wgpu::FragmentState {
-                            module: &module,
-                            entry_point: Some(entry),
-                            compilation_options: Default::default(),
-                            targets: &[Some(wgpu::ColorTargetState {
-                                format,
-                                blend: Some(wgpu::BlendState {
-                                    color,
-                                    alpha: wgpu::BlendComponent {
-                                        src_factor: wgpu::BlendFactor::Zero,
-                                        dst_factor: wgpu::BlendFactor::One,
-                                        operation: wgpu::BlendOperation::Add,
-                                    },
-                                }),
-                                write_mask: wgpu::ColorWrites::ALL,
-                            })],
-                        }),
-                        primitive: wgpu::PrimitiveState::default(),
-                        depth_stencil: None,
-                        multisample: wgpu::MultisampleState::default(),
-                        multiview_mask: None,
-                        cache: None,
+        let shell_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Atmosphere shell"),
+                bind_group_layouts: &[Some(&layout), Some(&shell_layout)],
+                immediate_size: 0,
+            });
+        // Every draw: the fullscreen triangle or a shell's square, its
+        // fragment entry and the colour blend; the alpha channel is kept.
+        let pipeline_of = |label: &'static str,
+                           (layout, vertex, topology): (
+            &wgpu::PipelineLayout,
+            &'static str,
+            wgpu::PrimitiveTopology,
+        ),
+                           entry: &'static str,
+                           color: wgpu::BlendComponent| {
+            helio_core::shader::create_render_pipeline_deferred(
+                device,
+                wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some(vertex),
+                        buffers: &[],
+                        compilation_options: Default::default(),
                     },
-                )
-            };
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some(entry),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend: Some(wgpu::BlendState {
+                                color,
+                                alpha: wgpu::BlendComponent {
+                                    src_factor: wgpu::BlendFactor::Zero,
+                                    dst_factor: wgpu::BlendFactor::One,
+                                    operation: wgpu::BlendOperation::Add,
+                                },
+                            }),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology,
+                        ..Default::default()
+                    },
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                },
+            )
+        };
+        let screen = (
+            &pipeline_layout,
+            "vs_fullscreen",
+            wgpu::PrimitiveTopology::TriangleList,
+        );
+        let disk = (
+            &shell_pipeline_layout,
+            "vs_shell",
+            wgpu::PrimitiveTopology::TriangleStrip,
+        );
         let blend = |src_factor, dst_factor| wgpu::BlendComponent {
             src_factor,
             dst_factor,
@@ -1105,18 +1275,39 @@ impl AtmosphereCompositePass {
         };
         use wgpu::BlendFactor::{One, Src, SrcAlpha, Zero};
         // dst * alpha + src: alpha 0 replaces (sky), alpha T attenuates.
-        let pipeline =
-            composite_pipeline("Atmosphere composite", "fs_composite", blend(One, SrcAlpha));
+        let pipeline = pipeline_of(
+            "Atmosphere composite",
+            screen,
+            "fs_composite",
+            blend(One, SrcAlpha),
+        );
+        let shell = pipeline_of("Atmosphere shell", disk, "fs_shell", blend(One, SrcAlpha));
+        // dst * src: the scene scaled per channel (0 where the sky goes);
+        // dst + src: the air's light, the sky where nothing was drawn.
+        let shell_colour = colour.then(|| ColourComposite {
+            attenuate: pipeline_of(
+                "Atmosphere shell: transmittance",
+                disk,
+                "fs_shell_attenuate",
+                blend(Zero, Src),
+            ),
+            add: pipeline_of(
+                "Atmosphere shell: in-scattering",
+                disk,
+                "fs_shell_add",
+                blend(One, One),
+            ),
+        });
         let colour = colour.then(|| ColourComposite {
-            // dst * src: the scene scaled per channel (0 where the sky goes).
-            attenuate: composite_pipeline(
+            attenuate: pipeline_of(
                 "Atmosphere composite: transmittance",
+                screen,
                 "fs_attenuate",
                 blend(Zero, Src),
             ),
-            // dst + src: the air's light, the sky where nothing was drawn.
-            add: composite_pipeline(
+            add: pipeline_of(
                 "Atmosphere composite: in-scattering",
+                screen,
                 "fs_composite_add",
                 blend(One, One),
             ),
@@ -1155,7 +1346,11 @@ impl AtmosphereCompositePass {
             io,
             pipeline,
             colour,
+            shell,
+            shell_colour,
             layout,
+            shell_layout,
+            shells: None,
             sampler,
             cache: helio_core::gpu_cache::GpuCache::new(),
             no_clouds,
@@ -1231,6 +1426,11 @@ impl RenderPass for AtmosphereCompositePass {
             ctx.view(self.io.aerial),
             ctx.view(self.io.depth),
         );
+        let airs = &ctx.buffer(self.io.airs);
+        let (airs_transmittance, airs_multi_scattering) = &(
+            ctx.view(self.io.airs_transmittance),
+            ctx.view(self.io.airs_multi_scattering),
+        );
         let aerial_transmittance = ctx.try_view(self.io.aerial_transmittance);
         let colour_ready = aerial_transmittance.is_some();
         let clouds = &ctx
@@ -1278,8 +1478,8 @@ impl RenderPass for AtmosphereCompositePass {
             self.moon_texture = Some(texture);
         }
         let moon = self.moon_view.as_ref().expect("moon texture initialized");
-        // The component publishes the requested source when it derives its
-        // row (a level has one sky); a texture still loading binds black.
+        // The components publish what they want when they derive their rows;
+        // a texture still loading binds black.
         let panorama = self
             .sky_textures
             .view(ctx.device, ctx.queue, crate::sky_texture::requested())
@@ -1352,22 +1552,51 @@ impl RenderPass for AtmosphereCompositePass {
                             aerial_transmittance.as_ref().unwrap_or(aerial),
                         ),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 15,
+                        resource: airs.as_entire_binding(),
+                    },
                 ],
             },
         );
         self.cache.end_frame();
         pass.set_bind_group(0, Some(&group), &[]);
-        match (&self.colour, colour_ready) {
-            // The air's transmittance per channel: two draws, scale then add.
-            (Some(colour), true) => {
-                pass.set_pipeline(&colour.attenuate);
-                pass.draw(0..3, 0..1);
-                pass.set_pipeline(&colour.add);
-                pass.draw(0..3, 0..1);
-            }
-            _ => {
-                pass.set_pipeline(&self.pipeline);
-                pass.draw(0..3, 0..1);
+        // One draw, or two for the air's transmittance per channel: scale,
+        // then add.
+        let (whole, shell) = match (&self.colour, &self.shell_colour) {
+            (Some(whole), Some(shell)) if colour_ready => (
+                vec![&whole.attenuate, &whole.add],
+                vec![&shell.attenuate, &shell.add],
+            ),
+            _ => (vec![&self.pipeline], vec![&self.shell]),
+        };
+        for pipeline in whole {
+            pass.set_pipeline(pipeline);
+            pass.draw(0..3, 0..1);
+        }
+        // The other atmospheres in sight over it, farthest first: nothing
+        // where the frame has fewer (`vs_shell`).
+        let arrays = [airs_transmittance, airs_multi_scattering];
+        if !matches!(&self.shells, Some((of, _)) if of.each_ref() == arrays) {
+            let groups = (1..AIRS).map(|air| {
+                let layers = arrays.map(|array| air_layer(array.texture(), air));
+                ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Atmosphere shell"),
+                    layout: &self.shell_layout,
+                    entries: &[0, 1].map(|binding| wgpu::BindGroupEntry {
+                        binding: binding as u32,
+                        resource: wgpu::BindingResource::TextureView(&layers[binding]),
+                    }),
+                })
+            });
+            self.shells = Some((arrays.map(Clone::clone), groups.collect()));
+        }
+        let (_, groups) = self.shells.as_ref().expect("just built");
+        for (air, group) in (1u32..).zip(groups) {
+            pass.set_bind_group(1, Some(group), &[]);
+            for pipeline in &shell {
+                pass.set_pipeline(pipeline);
+                pass.draw(0..4, air..air + 1);
             }
         }
         Ok(())

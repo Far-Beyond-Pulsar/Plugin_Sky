@@ -9,6 +9,8 @@
 use std::sync::Arc;
 
 use bytemuck::Zeroable;
+use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Ports, Texture};
+use helio_core::PortReads;
 use helio_core::{
     BufferHandle, BufferKey, GpuCameraUniforms, PassContext, RenderGraph, RenderPass,
     Result as HelioResult, SceneBufferProjection, SceneInput,
@@ -19,8 +21,6 @@ use helio_frame_api::lighting::sky::{
 };
 use helio_frame_api::lighting::sun_transmittance;
 use helio_light_api::{DirectionalLight, DirectionalLights, DIRECTIONAL_LIGHTS};
-use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Ports, Texture};
-use helio_core::PortReads;
 use helio_pass_sky::{AtmospherePass, AtmosphereRow, CloudLayer, PlanetWeather};
 
 /// Directions of the sphere each pose is judged at.
@@ -93,8 +93,10 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     let angles = sky_view_direction_angles(sky_frame, d);
     let drawn = textureSampleLevel(sky_view_lut, lut_sampler,
         sky_view_uv(sky_frame.params, length(sky_frame.eye.xyz), angles.x, angles.y), 0.0).rgb;
-    // What the clouds leave of the sun, over the ground a few km around.
-    let under_clouds = sun_transmittance_at(vec3<f32>(d.x, 0.0, d.z) * 4000.0);
+    // What the clouds leave of the sun, over the ground `GROUND_KM` around.
+    let eye = sky_frame.eye.xyz;
+    let reach = normalize(eye + vec3<f32>(d.x, 0.0, d.z) * GROUND_KM);
+    let under_clouds = sun_transmittance_at((reach * sky_frame.params.bottom_radius - eye) * 1000.0);
     out[id.x * 6u] = vec4<f32>(drawn, under_clouds);
     out[id.x * 6u + 1u] = vec4<f32>(sky_radiance_eval(vec3<f32>(0.0), d), 0.0);
     let roughness = array<f32, 4>(0.0, 0.35, 0.6, 1.0);
@@ -309,16 +311,17 @@ type Seen = ([f32; 3], [f32; 3], [[f32; 3]; LOBES.len()]);
 /// the wall time (ms) a frame takes more when the rows change (the tables
 /// that depend on the medium alone rebuilt) than when they do not.
 fn skies(row: AtmosphereRow, eye_m: f32, suns: &[DirectionalLight]) -> (Vec<Seen>, f64) {
-    let (skies, _, rebuild_ms) = observed(row, eye_m, suns);
+    let (skies, _, rebuild_ms) = observed(row, eye_m, suns, 4.0);
     (skies, rebuild_ms)
 }
 
-/// [`skies`], and what the clouds leave of the sun over the ground a
-/// few kilometres around, between the two.
+/// [`skies`], and what the clouds leave of the sun over the ground
+/// `ground_km` around, between the two.
 fn observed(
     row: AtmosphereRow,
     eye_m: f32,
     suns: &[DirectionalLight],
+    ground_km: f32,
 ) -> (Vec<Seen>, Vec<f32>, f64) {
     let gpu = gpu().expect("checked by the caller");
     let mut lights = DirectionalLights::zeroed();
@@ -361,7 +364,7 @@ fn observed(
     let module = helio_core::shader::module_with(
         &gpu.device,
         "SkyProbe",
-        PROBE,
+        &format!("{PROBE}const GROUND_KM: f32 = {ground_km:?};"),
         &[
             SKY_SNIPPET,
             SKY_TABLE_SNIPPET,
@@ -771,18 +774,52 @@ fn clouds_shade_the_sun_only_when_told_to() {
         ..CloudLayer::overcast()
     });
     let suns = [sun(60.0, 0.0, [1.0; 3])];
-    let (_, shaded, _) = observed(overcast, 2.0, &suns);
+    let (_, shaded, _) = observed(overcast, 2.0, &suns, 4.0);
     let darkest = shaded.iter().copied().fold(1.0, f32::min);
     assert!(darkest < 0.5, "the overcast sky left {darkest} of the sun");
     let unshaded = AtmosphereRow {
         clouds_unshaded_sun: 1,
         ..overcast
     };
-    let (_, whole, _) = observed(unshaded, 2.0, &suns);
+    let (_, whole, _) = observed(unshaded, 2.0, &suns, 4.0);
     assert!(
         whole.iter().all(|&left| left == 1.0),
         "clouds that shade nothing took sun"
     );
+}
+
+/// Seen from space the clouds shade the ground as much as from under them, and
+/// all of it: not a patch under the camera (a planet's curve and its distance
+/// both move the clouds by more than they are thick).
+#[test]
+fn clouds_shade_the_whole_ground_seen_from_space() {
+    if gpu().is_none() {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    }
+    let row = AtmosphereRow::earth().with_clouds(CloudLayer {
+        weather: PlanetWeather::calm(),
+        ..CloudLayer::cumulus()
+    });
+    let left = |eye_km: f32, elevation, ground_km| {
+        let suns = [sun(elevation, 0.0, [1.0; 3])];
+        let left = observed(row, eye_km * 1e3, &suns, ground_km).1;
+        let mean = left.iter().map(|&l| f64::from(l)).sum::<f64>() / left.len() as f64;
+        let whole = left.iter().filter(|&&l| l > 0.999).count() as f64 / left.len() as f64;
+        (mean, whole)
+    };
+    for elevation in [80.0, 45.0] {
+        let (under, _) = left(60.0, elevation, 100.0);
+        assert!(under < 0.95, "{under} of the sun under the clouds");
+        for ground_km in [100.0, 1500.0] {
+            let (space, whole) = left(4000.0, elevation, ground_km);
+            assert!(
+                (1.0 - space) > 0.6 * (1.0 - under) && (1.0 - space) < 1.6 * (1.0 - under),
+                "sun {elevation} up, {ground_km} km around: {space} of it, {under} from below"
+            );
+            assert!(whole < 0.1, "no cloud over {whole} of the ground");
+        }
+    }
 }
 
 /// Black below the horizon: a miss towards the planet's ground returns

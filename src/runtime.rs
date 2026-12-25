@@ -3,7 +3,7 @@
 
 use engine_backend::scene::level_rules::LevelSingletonRegistration;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
-use sky_component::{ATMOSPHERE_CLASS, AtmosphereComponent, ONE_ATMOSPHERE};
+use sky_component::{ATMOSPHERE_CLASS, AtmosphereComponent, ONE_GROUND_SKY, over_the_ground};
 
 /// Everything the sky plugin registers for a game.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
@@ -14,18 +14,23 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
 
     // ── Scene ───────────────────────────────────────────────────────────────
 
-    // A level has one sky (#1057): the atmosphere pass draws the first
-    // enabled row, so a second would only fight the first.
+    // A level has one sky over its ground (#1057): a second would only fight
+    // the first. Every planet may have air of its own.
     p.add(LevelSingletonRegistration {
         origin: p.origin(),
         class_name: ATMOSPHERE_CLASS,
-        refusal: ONE_ATMOSPHERE,
-        instances: sky_component::atmospheres,
-        is: |value| value.is::<AtmosphereComponent>(),
-        held: |world, instance| world.get::<AtmosphereComponent>(instance).is_some(),
+        refusal: ONE_GROUND_SKY,
+        instances: sky_component::ground_skies,
+        is: |value| value.downcast_ref().is_some_and(over_the_ground),
+        held: |world, instance| {
+            world
+                .get::<AtmosphereComponent>(instance)
+                .is_some_and(over_the_ground)
+        },
         default_is: true,
         enabled_only: false,
-        edits_checked: false,
+        // Its placement can be edited.
+        edits_checked: true,
     });
 
     #[cfg(feature = "gpu")]

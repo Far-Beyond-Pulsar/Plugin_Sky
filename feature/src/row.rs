@@ -19,11 +19,14 @@ pub mod placement {
     /// The planet's centre is at `AtmosphereRow::center` (world
     /// metres). For planets.
     pub const CENTER: u32 = 1;
+    /// No planet: the camera is in open space wherever it goes, and only what
+    /// is beyond the air shows (stars, the sun's disk, the panorama).
+    pub const OPEN_SPACE: u32 = 2;
 }
 
 /// The air around a planet (or above a flat world). Coefficients are per
-/// kilometre, heights and radii in kilometres. The first enabled row is
-/// used.
+/// kilometre, heights and radii in kilometres. Every enabled row is drawn, up
+/// to the largest few in view; the one the camera is in is the frame's sky.
 #[derive(Pod, Zeroable, Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 pub struct AtmosphereRow {
@@ -332,6 +335,24 @@ impl AtmosphereRow {
             top_radius: 3489.5,
             sun_angular_radius: 0.0031,
             ..Self::earth()
+        }
+    }
+
+    /// This sky in open space ([`placement::OPEN_SPACE`]): no planet, air or
+    /// clouds, the night sky and the sun's disk as they were.
+    pub fn in_open_space(self) -> Self {
+        const NONE: [f32; 3] = [0.0; 3];
+        Self {
+            placement: placement::OPEN_SPACE,
+            rayleigh_scattering: NONE,
+            mie_scattering: NONE,
+            mie_absorption: NONE,
+            ozone_absorption: NONE,
+            ground_albedo: NONE,
+            bottom_radius: 0.001,
+            top_radius: 0.002,
+            clouds_enabled: 0,
+            ..self
         }
     }
 

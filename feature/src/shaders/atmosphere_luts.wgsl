@@ -49,8 +49,12 @@ struct Resolve {
 @group(1) @binding(7) var<storage, read_write> sky_table_out: array<vec4<f32>>;
 @group(1) @binding(8) var sky_radiance_out: texture_storage_3d<rgba16float, write>;
 @group(1) @binding(9) var sky_radiance_lut: texture_3d<f32>;
-// `resolve`'s group 1: the frame's plan.
+// `resolve`'s group 1: the frame's plan and its atmospheres.
 @group(1) @binding(10) var<storage, read_write> plan: SkyPlan;
+@group(1) @binding(15) var<storage, read_write> airs: array<SkyAir, SKY_AIRS>;
+// The atmosphere whose own tables (transmittance, multiple scattering) a
+// kernel builds: one of `airs`.
+@group(1) @binding(14) var<storage, read> lut_air: SkyAir;
 // The aerial volume's transmittance per channel (`SKY_AERIAL_TRANSMITTANCE`).
 @group(1) @binding(11) var aerial_transmittance_out: texture_storage_3d<rgba16float, write>;
 // The clouds' shadow along the sun (`sun_transmittance_high`; last frame's map).
@@ -59,7 +63,13 @@ struct Resolve {
 
 const NO_ROW: u32 = 0xffffffffu;
 const RESOLVE_THREADS: u32 = 256u;
-var<workgroup> first_enabled: atomic<u32>;
+// A round of the search: the largest key, and the first row that has it.
+var<workgroup> best_key: atomic<u32>;
+var<workgroup> best_row: atomic<u32>;
+// The rows found so far, largest in view first (NO_ROW: no more).
+var<workgroup> chosen: array<u32, SKY_AIRS>;
+// The first row that brings a night sky.
+var<workgroup> first_night: atomic<u32>;
 
 fn row_is_enabled(i: u32) -> bool {
     return atmospheres[i].medium.enabled != 0u
@@ -67,45 +77,126 @@ fn row_is_enabled(i: u32) -> bool {
         && atmospheres[i].medium.bottom_radius > 0.0;
 }
 
-// Picks the first enabled atmosphere (the workgroup scans the rows together:
-// the table holds a row for every slot the component has used, and one thread
-// walking them each a memory latency long took half a millisecond), packs the
-// active directional lights, places the planet relative to the camera, and
-// plans the frame: whether the authored row, or anything the sky view is
-// built from, changed (`SkyPlan`).
+fn row_has_night(i: u32) -> bool {
+    return atmospheres[i].layers.night_sky_enabled != 0u
+        || atmospheres[i].layers.sky_texture_source != 0u;
+}
+
+// How far open space's point is: its metre of radius is a millionth of a
+// radian there, a thousandth of a pixel.
+const OPEN_SPACE_KM: f32 = 1000.0;
+
+// The camera relative to the centre of row `i`'s planet, km.
+fn row_eye(i: u32) -> vec3<f32> {
+    // Open space (`placement::OPEN_SPACE`): the row's planet is a point no ray
+    // meets, as far from the camera wherever that goes.
+    if atmospheres[i].medium.placement == 2u { return vec3<f32>(0.0, OPEN_SPACE_KM, 0.0); }
+    var center = atmospheres[i].medium.center;
+    if atmospheres[i].medium.placement == 0u {
+        center = vec3<f32>(0.0, -atmospheres[i].medium.bottom_radius * 1000.0, 0.0);
+    }
+    // Metres; the large terms cancel first.
+    let relative = (center - resolve_input.origin_hi.xyz) - resolve_input.origin_lo.xyz
+        - cameras[0].position_near.xyz;
+    return relative * -0.001;
+}
+
+// How large row `i`'s air looks: the sine of its angular radius, at least 1
+// from inside it.
+fn row_size(i: u32) -> f32 {
+    return atmospheres[i].medium.top_radius / max(length(row_eye(i)), 1e-3);
+}
+
+// How much larger another air has to look, both seen from space, before the
+// frame's sky becomes it: near the middle between two planets it must not
+// change back and forth, each change building its tables again.
+const AIR_HOLD: f32 = 1.1;
+
+// Orders the rows (as a positive float's bits do): the air the camera is in
+// before any other, then the largest in view.
+fn row_key(i: u32) -> u32 {
+    let size = row_size(i);
+    if size >= 1.0 { return bitcast<u32>(size + 1.0); }
+    return bitcast<u32>(size * select(1.0, AIR_HOLD, plan.row == i + 1u));
+}
+
+fn row_is_chosen(i: u32, found: u32) -> bool {
+    for (var k = 0u; k < found; k++) {
+        if chosen[k] == i { return true; }
+    }
+    return false;
+}
+
+// The FNV hash of `count` of row `row`'s words from `start` on, never 0.
+fn row_hash(row: u32, start: u32, count: u32) -> u32 {
+    var hash = 2166136261u;
+    let base = row * resolve_input.row_words.x;
+    for (var w = start; w < count; w++) {
+        hash = (hash ^ atmosphere_words[base + w]) * 16777619u;
+    }
+    return hash | 1u;
+}
+
+// A medium's words, and of them where the planet is (`center`, `placement`),
+// which no table is built from.
+const MEDIUM_WORDS: u32 = 28u;
+const PLACE_WORDS: u32 = 4u;
+
+// Finds the frame's atmospheres: the one the camera is in, or the largest in
+// view, is the frame's sky; the next largest are drawn as shells. (The
+// workgroup scans the rows together: the table holds a row for every slot the
+// component has used, and one thread walking them each a memory latency long
+// took half a millisecond.) Then it packs the active directional lights,
+// places the planet relative to the camera, and plans the frame: whether the
+// authored row, or anything the sky view is built from, changed (`SkyPlan`).
 @compute @workgroup_size(256)
 fn resolve(@builtin(local_invocation_index) lane: u32) {
-    if lane == 0u { atomicStore(&first_enabled, NO_ROW); }
-    workgroupBarrier();
+    if lane == 0u { atomicStore(&first_night, NO_ROW); }
     let count = arrayLength(&atmospheres);
-    for (var i = lane; i < count; i += RESOLVE_THREADS) {
-        if row_is_enabled(i) {
-            atomicMin(&first_enabled, i);
+    for (var k = 0u; k < SKY_AIRS; k++) {
+        if lane == 0u {
+            atomicStore(&best_key, 0u);
+            atomicStore(&best_row, NO_ROW);
         }
+        workgroupBarrier();
+        for (var i = lane; i < count; i += RESOLVE_THREADS) {
+            if row_is_enabled(i) && !row_is_chosen(i, k) {
+                atomicMax(&best_key, row_key(i));
+                if row_has_night(i) { atomicMin(&first_night, i); }
+            }
+        }
+        workgroupBarrier();
+        for (var i = lane; i < count; i += RESOLVE_THREADS) {
+            if row_is_enabled(i) && !row_is_chosen(i, k) && row_key(i) == atomicLoad(&best_key) {
+                atomicMin(&best_row, i);
+            }
+        }
+        workgroupBarrier();
+        if lane == 0u { chosen[k] = atomicLoad(&best_row); }
+        workgroupBarrier();
     }
-    workgroupBarrier();
     if lane != 0u { return; }
-    let first = atomicLoad(&first_enabled);
+    let first = chosen[0];
     frame.planet = vec4<f32>(0.0);
+    resolve_shells();
     if first == NO_ROW {
+        airs[0].medium.enabled = 0u;
         plan.row_hash = 0u;
         plan.rebuilt = 0u;
         plan.view_hash = 0u;
+        plan.row = 0u;
         for (var k = 0u; k < 7u; k++) { plan.args[k] = vec4<u32>(0u); }
         return;
     }
     let params = atmospheres[first].medium;
     var own = atmospheres[first].layers;
+    let night = atomicLoad(&first_night);
+    if night != NO_ROW { own = sky_layers_with_night(own, atmospheres[night].layers); }
     // A row whose words differ from the last frame's rebuilds what is built
-    // from its parameters alone (the LUTs, the planet's weather). How the
-    // night sky is turned is not hashed: a sky turning every frame rebuilds
-    // nothing.
-    var hash = 2166136261u;
-    let base = first * resolve_input.row_words.x;
-    for (var w = 0u; w < resolve_input.row_words.y; w++) {
-        hash = (hash ^ atmosphere_words[base + w]) * 16777619u;
-    }
-    hash |= 1u;
+    // from its parameters alone (the LUTs, the planet's weather). Where the
+    // planet is and how the night sky is turned are not hashed: a planet or a
+    // sky moving every frame rebuilds nothing.
+    let hash = row_hash(first, PLACE_WORDS, resolve_input.row_words.y);
     let rebuilt = hash != plan.row_hash;
     plan.row_hash = hash;
     plan.rebuilt = select(0u, 1u, rebuilt);
@@ -148,13 +239,8 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
         illuminance = chosen.radiance.rgb;
         sun_id = directional_light_row_id(chosen);
     }
-    var center = params.center;
-    if params.placement == 0u { center = vec3<f32>(0.0, -params.bottom_radius * 1000.0, 0.0); }
-    let camera = cameras[0].position_near.xyz;
-    // Metres; the large terms cancel first.
-    let relative = (center - resolve_input.origin_hi.xyz) - resolve_input.origin_lo.xyz - camera;
-    let planet = relative * 0.001;
-    let eye = -planet;
+    let eye = row_eye(first);
+    let planet = -eye;
     let r = length(eye);
     // Day and night by each light's height over the horizon. On a planet it is
     // the eye's own (its up from the centre), so there is a night side and
@@ -181,6 +267,9 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     frame.sun_illuminance = vec4<f32>(illuminance, range);
     frame.eye = vec4<f32>(eye, 0.0);
     frame.params = params;
+    airs[0].medium = params;
+    airs[0].eye = vec4<f32>(eye, own.aerial_extra_density);
+    plan.row = first + 1u;
     // The sky view reads the row's parameters, the eye and the directional
     // lights (and the irradiance reads the sky view): with all of them the
     // same bit for bit as last frame, both already hold this frame's values.
@@ -211,7 +300,7 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     plan.args[5] = select(vec4<u32>(0u), resolve_input.groups[5], view_changed);
     plan.args[6] = select(vec4<u32>(0u), resolve_input.groups[6], view_changed);
     layers.params = own;
-    layers.night = vec4<f32>(sky_darkness_of(daylight), 0.0, 0.0, 0.0);
+    layers.night = vec4<f32>(sky_darkness_of(daylight), clouds_shown(), 0.0, 0.0);
     let night_from_world = transpose(sky_orientation(own.sky_yaw, own.sky_pitch, own.sky_roll));
     layers.night_from_world = night_from_world;
     layers.panorama_from_world =
@@ -231,6 +320,54 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
         - CLOUD_DETAIL_TURN * (drift / (CLOUD_DETAIL_TILE * max(own.cloud_detail_scale, 1e-3)))), 0.0);
 }
 
+// How much of the clouds shows (`SkyLayersFrame::night.y`): only the frame's
+// sky has clouds, so as another air comes to look as large they leave before
+// the two change places, and nothing pops.
+fn clouds_shown() -> f32 {
+    let size = row_size(chosen[0]);
+    if size >= 1.0 || chosen[1] == NO_ROW { return 1.0; }
+    return 1.0 - smoothstep(0.6, 1.0 / AIR_HOLD, row_size(chosen[1]) / size);
+}
+
+// The other atmospheres in sight, farthest first, and whether each slot's
+// tables need building: a slot whose medium is the one it held keeps them.
+fn resolve_shells() {
+    var rows: array<u32, 4>;
+    var depths: array<f32, 4>;
+    var found = 0u;
+    for (var k = 1u; k < SKY_AIRS; k++) {
+        let row = chosen[k];
+        if row == NO_ROW { break; }
+        let depth = length(row_eye(row)) - atmospheres[row].medium.top_radius;
+        var at = found;
+        while at > 0u && depths[at - 1u] < depth {
+            rows[at] = rows[at - 1u];
+            depths[at] = depths[at - 1u];
+            at--;
+        }
+        rows[at] = row;
+        depths[at] = depth;
+        found++;
+    }
+    for (var slot = 0u; slot < SKY_AIRS - 1u; slot++) {
+        var hash = 0u;
+        if slot < found {
+            let row = rows[slot];
+            airs[slot + 1u].medium = atmospheres[row].medium;
+            airs[slot + 1u].eye = vec4<f32>(row_eye(row), atmospheres[row].layers.aerial_extra_density);
+            hash = row_hash(row, PLACE_WORDS, MEDIUM_WORDS);
+        } else {
+            airs[slot + 1u].medium.enabled = 0u;
+        }
+        // An emptied slot keeps its tables and their hash.
+        let build = hash != 0u && hash != plan.air_hashes[slot];
+        if build { plan.air_hashes[slot] = hash; }
+        for (var table = 0u; table < 2u; table++) {
+            plan.args[7u + slot * 2u + table] = select(vec4<u32>(0u), resolve_input.groups[table], build);
+        }
+    }
+}
+
 fn atmosphere_active() -> bool {
     return frame.planet.w > 0.5;
 }
@@ -247,8 +384,8 @@ fn integrate(sun: vec3<f32>, o: vec3<f32>, d: vec3<f32>, t0: f32, t1: f32, steps
 
 @compute @workgroup_size(8, 8)
 fn transmittance_lut_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
-    if !atmosphere_active() || any(vec2<f32>(id.xy) >= TRANSMITTANCE_SIZE) { return; }
-    let p = frame.params;
+    if lut_air.medium.enabled == 0u || any(vec2<f32>(id.xy) >= TRANSMITTANCE_SIZE) { return; }
+    let p = lut_air.medium;
     let uv = (vec2<f32>(id.xy) + 0.5) / TRANSMITTANCE_SIZE;
     let r_mu = transmittance_r_mu(p, uv);
     let o = vec3<f32>(0.0, r_mu.x, 0.0);
@@ -268,8 +405,8 @@ fn transmittance_lut_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
 // a point after any number of isotropic bounces, for a unit sun.
 @compute @workgroup_size(8, 8)
 fn multi_scattering_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
-    if !atmosphere_active() || any(vec2<f32>(id.xy) >= vec2<f32>(MULTI_SCATTERING_SIZE)) { return; }
-    let p = frame.params;
+    if lut_air.medium.enabled == 0u || any(vec2<f32>(id.xy) >= vec2<f32>(MULTI_SCATTERING_SIZE)) { return; }
+    let p = lut_air.medium;
     let uv = (vec2<f32>(id.xy) + 0.5) / MULTI_SCATTERING_SIZE;
     let mu_s = uv.x * 2.0 - 1.0;
     let r = p.bottom_radius + clamp(uv.y, 0.002, 0.998) * (p.top_radius - p.bottom_radius);
@@ -300,7 +437,7 @@ fn multi_scattering_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
             let m = medium_at(p, rx - p.bottom_radius);
             let step_t = exp(-m.extinction * dt);
             let integral = (vec3<f32>(1.0) - step_t) / max(m.extinction, vec3<f32>(1e-7));
-            let lit = sun_transmittance(rx, dot(x / rx, sun));
+            let lit = sky_sun_transmittance_lut(p, transmittance_lut, lut_sampler, rx, dot(x / rx, sun));
             light += throughput * m.scattering * lit / (4.0 * SKY_PI) * integral;
             bounce += throughput * m.scattering * integral;
             throughput *= step_t;
@@ -308,7 +445,7 @@ fn multi_scattering_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
         if hit {
             let x = o + d * t_max;
             let n_ground = normalize(x);
-            let lit = sun_transmittance(p.bottom_radius, dot(n_ground, sun));
+            let lit = sky_sun_transmittance_lut(p, transmittance_lut, lut_sampler, p.bottom_radius, dot(n_ground, sun));
             light += throughput * lit * max(dot(n_ground, sun), 0.0) * p.ground_albedo / SKY_PI;
         }
         // Uniform phase over the sphere: each direction weighs 1 / count.

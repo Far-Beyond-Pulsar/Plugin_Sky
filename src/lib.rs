@@ -12,7 +12,7 @@
 //! of what the plugin brings:
 //!
 //! - [`runtime`]: what a game links. The component class, its scene rows,
-//!   the Helio feature and the level rule (a level has one sky).
+//!   the Helio feature and the level rule (a level has one sky over its ground).
 //! - `editor` (with the `editor` feature): what the editor adds. The Create
 //!   menu's sky, the World Settings section and the Deep-Space panoramas as
 //!   starter content.

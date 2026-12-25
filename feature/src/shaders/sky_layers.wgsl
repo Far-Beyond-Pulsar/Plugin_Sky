@@ -131,7 +131,9 @@ struct SkyLayersFrame {
     cloud_detail_offset: vec4<f32>,
     // x: how dark the lights leave the sky, 0 in daylight to 1 in the dark
     // (`resolve` folds every directional light into it, once a frame): the
-    // stars, the panorama and the clouds' night light fade by it. yzw unused.
+    // stars, the panorama and the clouds' night light fade by it. y: how much
+    // of the clouds shows: 1, but falling to 0 as another planet's air comes
+    // to look as large from space, where the two change places. zw unused.
     night: vec4<f32>,
     // A world direction in the turned night sky (the stars and meteors), and
     // in the panorama, which has its own orientation within that sky.
@@ -196,18 +198,73 @@ fn sky_is_celestial(emitter: vec4<f32>) -> bool {
 struct SkyPlan {
     // Hash of the atmosphere row `resolve` last found, but for how its night
     // sky is turned (never 0; 0: none yet,
-    // so the next row found counts as changed).
+    // so the next row found counts as changed). Where its planet is does not
+    // count: nothing here is built from it.
     row_hash: u32,
     // 1 on the frame the row's hash differs from `row_hash`'s.
     rebuilt: u32,
     // Hash of what the sky view (and the irradiance from it) is built from:
     // the row, the directional lights and the eye (never 0; 0: none yet).
     view_hash: u32,
-    _pad: u32,
+    // One-based row of the atmosphere the frame's sky is (0: none yet).
+    row: u32,
+    // Hashes of the other atmospheres' media, by slot (`SkyAir`s 1 on).
+    air_hashes: array<u32, 4>,
     // Indirect dispatch arguments (x, y, z, unused), by `SKY_PLAN_*` slot
     // (atmosphere.rs): the tables built from the row's parameters alone, the
-    // planet weather's bake, then the sky view and its irradiance.
-    args: array<vec4<u32>, 7>,
+    // planet weather's bake, the sky view and its irradiance, then each other
+    // atmosphere's transmittance and multiple scattering.
+    args: array<vec4<u32>, 15>,
+}
+
+// The frame's atmospheres: the one the frame's sky is (`SkyFrame`: tables,
+// clouds, aerial volume), then the others in sight, farthest first, which the
+// composite marches as shells over the pixels they cover.
+const SKY_AIRS: u32 = 5u;
+
+// One of them, 256 bytes so each is a binding of its own; the medium's
+// `enabled` is 0 where there is none.
+struct SkyAir {
+    medium: SkyMedium,
+    // The camera relative to the planet's centre (km); w: the row's
+    // `aerial_extra_density`.
+    eye: vec4<f32>,
+    pad: array<vec4<f32>, 8>,
+}
+
+// `own` with the night sky of `night`: the stars, shooting stars,
+// constellations and panorama belong to the level, not to a planet's air.
+fn sky_layers_with_night(own: SkyLayers, night: SkyLayers) -> SkyLayers {
+    var out = own;
+    out.night_sky_enabled = night.night_sky_enabled;
+    out.star_count = night.star_count;
+    out.star_brightness = night.star_brightness;
+    out.star_twinkle_fraction = night.star_twinkle_fraction;
+    out.star_twinkle_speed = night.star_twinkle_speed;
+    out.star_seed = night.star_seed;
+    out.shooting_stars_enabled = night.shooting_stars_enabled;
+    out.shooting_star_rate = night.shooting_star_rate;
+    out.shooting_star_speed = night.shooting_star_speed;
+    out.shooting_star_length = night.shooting_star_length;
+    out.sky_texture_source = night.sky_texture_source;
+    out.sky_texture_intensity = night.sky_texture_intensity;
+    out.sky_texture_opacity = night.sky_texture_opacity;
+    out.sky_texture_yaw = night.sky_texture_yaw;
+    out.sky_texture_pitch = night.sky_texture_pitch;
+    out.sky_texture_roll = night.sky_texture_roll;
+    out.sky_yaw = night.sky_yaw;
+    out.sky_pitch = night.sky_pitch;
+    out.sky_roll = night.sky_roll;
+    out.shooting_star_style = night.shooting_star_style;
+    out.shooting_star_flare = night.shooting_star_flare;
+    out.shooting_star_trail = night.shooting_star_trail;
+    out.shooting_star_afterglow = night.shooting_star_afterglow;
+    out.shooting_star_heat = night.shooting_star_heat;
+    out.constellation_lines_enabled = night.constellation_lines_enabled;
+    out.constellation_brightness = night.constellation_brightness;
+    out.constellation_reach = night.constellation_reach;
+    out.constellation_selectivity = night.constellation_selectivity;
+    return out;
 }
 
 // Whether the frame draws clouds; `planet` is `SkyFrame.planet` (a function

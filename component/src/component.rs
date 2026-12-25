@@ -23,6 +23,10 @@ pub enum AtmospherePlacement {
     GroundAtOrigin,
     /// A planet centred on the owner's position.
     PlanetAtOwner,
+    /// No planet and no air, for a level in space (an asteroid field): the
+    /// stars, the sun's disk and the panorama all around, wherever the camera
+    /// goes. The planet, air and cloud properties do nothing.
+    OpenSpace,
 }
 
 impl Default for AtmospherePlacement {
@@ -548,6 +552,7 @@ impl AtmosphereComponent {
         let placement = match self.placement {
             AtmospherePlacement::GroundAtOrigin => placement::GROUND_AT_ORIGIN,
             AtmospherePlacement::PlanetAtOwner => placement::CENTER,
+            AtmospherePlacement::OpenSpace => placement::OPEN_SPACE,
         };
         let row = AtmosphereRow {
             center: [0.0; 3],
@@ -609,9 +614,13 @@ impl AtmosphereComponent {
             ..AtmosphereRow::earth()
         }
         .with_clouds(self.cloud_layer());
-        AtmosphereRow {
+        let row = AtmosphereRow {
             clouds_enabled: u32::from(self.clouds_enabled),
             ..row
+        };
+        match self.placement {
+            AtmospherePlacement::OpenSpace => row.in_open_space(),
+            _ => row,
         }
     }
 }
@@ -696,6 +705,28 @@ mod tests {
             ..component
         };
         assert_eq!(disabled.to_row().enabled, 0);
+    }
+
+    /// A level in space has the night sky and nothing else: no ball where a
+    /// planet would be, no air and no clouds, whatever the other properties
+    /// say.
+    #[test]
+    fn open_space_has_stars_and_no_planet() {
+        let row = AtmosphereComponent {
+            placement: AtmospherePlacement::OpenSpace,
+            clouds_enabled: true,
+            ..Default::default()
+        }
+        .to_row();
+        assert_eq!(row.placement, placement::OPEN_SPACE);
+        assert_eq!(row.rayleigh_scattering, [0.0; 3]);
+        assert_eq!(row.mie_scattering, [0.0; 3]);
+        assert_eq!(row.mie_absorption, [0.0; 3]);
+        assert_eq!(row.ozone_absorption, [0.0; 3]);
+        assert_eq!(row.ground_albedo, [0.0; 3]);
+        assert_eq!(row.clouds_enabled, 0);
+        assert!(row.bottom_radius <= 0.001 && row.top_radius > row.bottom_radius);
+        assert_eq!((row.enabled, row.night_sky_enabled), (1, 1));
     }
 
     /// Today's sky keeps the meteor look and draws no lines; the other
