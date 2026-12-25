@@ -276,7 +276,7 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     frame.planet = vec4<f32>(planet, 1.0);
     frame.sun = vec4<f32>(sun, cos(params.sun_angular_radius));
     frame.sun_illuminance = vec4<f32>(illuminance, range);
-    frame.eye = vec4<f32>(eye, 0.0);
+    frame.eye = vec4<f32>(eye, max(own.aerial_start_km, 0.0));
     frame.params = params;
     airs[0].medium = params;
     airs[0].eye = vec4<f32>(eye, own.aerial_extra_density);

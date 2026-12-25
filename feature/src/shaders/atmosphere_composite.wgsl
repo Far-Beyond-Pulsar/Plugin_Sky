@@ -129,9 +129,9 @@ fn own_air(uv: vec2<f32>, d: vec3<f32>, limit: f32) -> Scattering {
     }
     var out: Scattering;
     if limit < NO_GEOMETRY {
-        // Slices hold values at their centres; the first fades in from the
-        // eye (`aerial_near_fade`).
-        let aerial = aerial_perspective_at(aerial_lut, lut_sampler, uv, limit, frame.sun_illuminance.w);
+        // Slices hold values at their centres; the first fades in from where
+        // the air begins to count (`aerial_near_fade`).
+        let aerial = aerial_perspective_at(aerial_lut, lut_sampler, uv, limit, sky_aerial_reach(frame));
         out.radiance = aerial.rgb;
         out.transmittance = vec3<f32>(aerial.a);
         return out;
@@ -716,7 +716,7 @@ fn fs_attenuate(in: VertexOut) -> @location(0) vec4<f32> {
     if in_space() {
         return vec4<f32>(own_air(in.uv, pixel.direction, pixel.distance).transmittance * clear, 1.0);
     }
-    let through = aerial_transmittance_at(aerial_transmittance_lut, lut_sampler, in.uv, pixel.distance, frame.sun_illuminance.w);
+    let through = aerial_transmittance_at(aerial_transmittance_lut, lut_sampler, in.uv, pixel.distance, sky_aerial_reach(frame));
     return vec4<f32>(through * clear, 1.0);
 }
 

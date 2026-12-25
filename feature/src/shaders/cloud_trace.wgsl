@@ -395,7 +395,7 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
             }
         }
     } else {
-        let aerial = aerial_perspective_at(aerial_lut, lut_sampler, uv, out.front, sky_frame.sun_illuminance.w);
+        let aerial = aerial_perspective_at(aerial_lut, lut_sampler, uv, out.front, sky_aerial_reach(sky_frame));
         air_radiance = aerial.rgb;
         air_transmittance = aerial.a;
     }

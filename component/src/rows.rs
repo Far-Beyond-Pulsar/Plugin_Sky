@@ -151,22 +151,25 @@ mod tests {
         );
     }
 
-    /// The default keeps the haze from the camera on; an authored start
-    /// distance reaches the row in kilometres.
+    /// The default leaves a room's air clear (`AERIAL_START_KM`); an authored
+    /// start distance reaches the row in kilometres.
     #[test]
     fn the_aerial_perspective_start_reaches_the_row() {
         let mut atmosphere = AtmosphereComponent::default();
-        assert_eq!(atmosphere.aerial_perspective_start_m, 0.0);
-        assert_eq!(atmosphere.to_row().aerial_start_km, 0.0);
-        atmosphere.aerial_perspective_start_m = 100.0;
+        assert_eq!(atmosphere.aerial_haze_start_m, 100.0);
+        assert_eq!(
+            atmosphere.to_row().aerial_start_km,
+            helio_pass_sky::AERIAL_START_KM
+        );
+        atmosphere.aerial_haze_start_m = 250.0;
         let row = atmosphere.to_row();
-        assert!((row.aerial_start_km - 0.1).abs() < 1e-6);
+        assert!((row.aerial_start_km - 0.25).abs() < 1e-6);
         assert_eq!(
             AtmosphereSourceRow::of(&atmosphere).air[1],
             row.aerial_start_km
         );
         assert!(
-            (AtmosphereComponent::from_row(&row).aerial_perspective_start_m - 100.0).abs() < 1e-3
+            (AtmosphereComponent::from_row(&row).aerial_haze_start_m - 250.0).abs() < 1e-3
         );
     }
 
