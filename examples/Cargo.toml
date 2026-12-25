@@ -13,6 +13,10 @@ gpu = []
 name = "render_v2_sky"
 path = "render_v2_sky.rs"
 
+[[bin]]
+name = "haze_scene"
+path = "haze_scene.rs"
+
 [dependencies]
 helio-light-host = { workspace = true }
 helio-light-api = { workspace = true }
@@ -21,6 +25,7 @@ helio-mats = { workspace = true, features = ["host-rows"] }
 env_logger = "0.11"
 glam = { workspace = true }
 helio = { workspace = true }
+helio-capture = { workspace = true }
 helio-core = { workspace = true }
 helio-feature-api = { workspace = true }
 helio-mesh-api = { workspace = true }
