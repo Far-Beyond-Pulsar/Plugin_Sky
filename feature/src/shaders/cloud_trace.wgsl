@@ -407,11 +407,12 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
 //
 // The sky's tables hold air and ground. What the clouds round the eye change
 // is measured here: a fixed set of directions over the upper hemisphere,
-// SKY_CAPTURE_A_FRAME of them marched a frame with the clouds' own march,
-// each keeping the drawn clouds less the clear sky they cover (averaged over
-// its visits), and all of them projected on L2 harmonics every frame. The
-// atmosphere's pass, the frame's only writer, copies those into
-// `SkyFrame.cover_sky`.
+// all of them marched in the first frame and SKY_CAPTURE_A_FRAME in each one
+// after, with the clouds' own march (between broken clouds the directions
+// differ too much for a share of them to stand for the sky). Each keeps the
+// drawn clouds less the clear sky they cover (averaged over its visits), and
+// all of them are projected on L2 harmonics every frame. The atmosphere's
+// pass, the frame's only writer, copies those into `SkyFrame.cover_sky`.
 
 const SKY_CAPTURE_DIRECTIONS: u32 = 256u;
 const SKY_CAPTURE_A_FRAME: u32 = 32u;
@@ -448,28 +449,38 @@ fn sky_capture_clear(d: vec3<f32>) -> vec3<f32> {
     return radiance;
 }
 
+// Marches direction `i` and keeps what its clouds change. A direction not yet
+// marched takes its first whole (w: marched).
+fn sky_capture_march(i: u32) {
+    let d = sky_capture_direction(i, normalize(sky_frame.eye.xyz));
+    let jitter = fract(f32(params.frame / 8u) * 0.618034 + f32(i) * 0.754878);
+    let cloud = trace_clouds(d, CLOUD_UNLIMITED, vec2<f32>(0.5), jitter, SKY_CAPTURE_ANGLE, false);
+    let delta = cloud.color.rgb - cloud.color.a * sky_capture_clear(d);
+    let held = sky_capture[i];
+    sky_capture[i] = vec4<f32>(mix(held.rgb, delta, select(1.0, SKY_CAPTURE_BLEND, held.w > 0.5)), 1.0);
+}
+
 @compute @workgroup_size(32)
 fn sky_capture_trace(@builtin(local_invocation_index) lane: u32) {
     let turns = SKY_CAPTURE_DIRECTIONS / SKY_CAPTURE_A_FRAME;
     let turn = params.frame % turns;
     // Each frame's directions lie all over the sky: one at every height, the
     // next one's side of the sky far from it.
-    let i = lane * turns + (turn + 3u * lane) % turns;
+    let first = lane * turns;
+    let i = first + (turn + 3u * lane) % turns;
     let c = cloud_layer_params(sky_frame.params, layers);
     // Above the layer the clouds lie under the eye: nothing to add to the
     // sky over it.
-    var value = vec4<f32>(0.0);
     if sky_has_clouds(sky_frame.planet, layers)
         && length(sky_frame.eye.xyz) < c.inner + 1.0 / c.inv_thickness {
-        let d = sky_capture_direction(i, normalize(sky_frame.eye.xyz));
-        let jitter = fract(f32(params.frame / 8u) * 0.618034 + f32(i) * 0.754878);
-        let cloud = trace_clouds(d, CLOUD_UNLIMITED, vec2<f32>(0.5), jitter, SKY_CAPTURE_ANGLE, false);
-        let delta = cloud.color.rgb - cloud.color.a * sky_capture_clear(d);
-        let held = sky_capture[i];
-        // A direction not yet marched takes its first whole (w: marched).
-        value = vec4<f32>(mix(held.rgb, delta, select(1.0, SKY_CAPTURE_BLEND, held.w > 0.5)), 1.0);
+        if sky_capture[i].w == 0.0 {
+            for (var k = first; k < first + turns; k++) { sky_capture_march(k); }
+        } else {
+            sky_capture_march(i);
+        }
+    } else {
+        sky_capture[i] = vec4<f32>(0.0);
     }
-    sky_capture[i] = value;
     storageBarrier();
     workgroupBarrier();
     if lane != 0u { return; }
@@ -483,8 +494,7 @@ fn sky_capture_trace(@builtin(local_invocation_index) lane: u32) {
         let basis = sky_cover_basis(sky_capture_direction(k, up));
         for (var n = 0u; n < 9u; n++) { sh[n] += held.rgb * basis[n]; }
     }
-    // Each direction marched so far stands for an equal share of the
-    // hemisphere: the first frame's are a rough measure of all of it.
+    // Each direction marched stands for an equal share of the hemisphere.
     let solid = 2.0 * SKY_PI / max(marched, 1.0);
     for (var n = 0u; n < 9u; n++) {
         sky_capture[SKY_CAPTURE_DIRECTIONS + n] = vec4<f32>(sh[n] * solid, 0.0);
