@@ -7,6 +7,7 @@ name = "Sky"
 description = "The level's sky: the atmosphere component (air, sun disc, clouds and weather), its row and the renderer feature that draws it and publishes the sky's lighting inputs"
 enabled_by_default = true
 provides = [
+  { id = "pulsar.sky.classes", kind = "class", members = ["AtmosphereComponent"], version = 1 },
   { id = "pulsar.sky.rows", kind = "buffer", members = ["atmospheres"] },
 ]
 # Optional: the atmosphere runs without lights on the frame's stand-in.
