@@ -63,6 +63,8 @@ pub fn tracer() -> Tracer {
         }),
         // The trace writes a meeting's row as it takes the ray.
         surface: Arc::new(|_, _, _| Ok(())),
+        // A medium is met, not passed.
+        way: stream::no_way(),
     }
 }
 

@@ -10,7 +10,7 @@ use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Texture};
 use helio_core::{PassContext, PassIo, PortReads, RenderPass, Result as HelioResult};
 use helio_frame_api::lighting::sky::SKY_FRAME;
 use helio_frame_api::rays::stream::{
-    self, RayClass, SceneHit, SceneRay, Stream, StreamBuffers, StreamPorts, TracerId,
+    self, RayClass, SceneHit, SceneRay, SceneSurface, Stream, StreamBuffers, StreamPorts, TracerId,
 };
 use helio_pass_sky::atmosphere::{SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_SNIPPET};
 use helio_pass_sky::clouds::{
@@ -179,8 +179,8 @@ struct Met {
     /// The layer's and the cirrus' optical depth along it.
     depth: [f64; 2],
     hits: Vec<SceneHit>,
-    /// The surface rows' words (none of an occlusion stream).
-    rows: Vec<[u32; 8]>,
+    /// The surface rows (none of an occlusion stream).
+    rows: Vec<SceneSurface>,
 }
 
 /// The tracer's answers for `EACH` rays along each of `ways`, each a hair
@@ -273,7 +273,7 @@ fn trace(clouds: CloudLayer, class: RayClass, ways: &[Way]) -> Vec<Met> {
 
     let depth = read(gpu, &depth);
     let hits: Vec<SceneHit> = bytemuck::pod_collect_to_vec(&read(gpu, &hits));
-    let rows: Vec<[u32; 8]> = surfaces.map_or(Vec::new(), |surfaces| {
+    let rows: Vec<SceneSurface> = surfaces.map_or(Vec::new(), |surfaces| {
         bytemuck::pod_collect_to_vec(&read(gpu, &surfaces))
     });
     let each = EACH as usize;
@@ -381,11 +381,11 @@ fn a_ray_meets_the_clouds_own_scattering() {
         }
         // The layer's bottom to the cirrus.
         assert!((990.0..9_100.0).contains(&hit.t), "{}", hit.t);
-        let albedo = [row[0] & 0xffff, row[0] >> 16, row[1] & 0xffff];
+        let albedo = [row.normal & 0xffff, row.normal >> 16, row.face & 0xffff];
         for (albedo, want) in albedo.iter().zip([1.0, 0.5, 0.25]) {
             assert!((*albedo as f32 / 65535.0 - want).abs() < 1e-4, "{albedo}");
         }
-        let g = (row[1] as i32 >> 16) as f32 / 32767.0;
+        let g = (row.face as i32 >> 16) as f32 / 32767.0;
         all += 1;
         if g < 0.0 {
             back += 1;
