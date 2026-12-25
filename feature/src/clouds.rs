@@ -32,7 +32,8 @@
 //!
 //! With the sky's `clouds_in_sky_light` it also measures what the clouds add
 //! to the sky's light round the eye (`sky_capture_trace`) and writes it to
-//! `SkyFrame.cover_sky`, which the sky table and radiance lookups add.
+//! `SkyFrame.cover_sky`, which the sky table and radiance lookups add. Once a
+//! frame, whatever views it has: they share that sky.
 //!
 //! [`CloudTracePass`] runs once the depth is complete. It writes the sun's
 //! visibility at each pixel ([`SUN_VISIBILITY`]: the terrain's
@@ -158,7 +159,6 @@ impl Ports for CloudVolumePorts {
 /// The cloud trace's ports.
 pub struct CloudTracePorts {
     depth: Port<Texture>,
-    /// The sky light under the clouds goes into the frame's `cover_sky`.
     frame: Port<Buffer>,
     layers: Port<Buffer>,
     table: Port<Buffer>,
@@ -185,7 +185,7 @@ impl Ports for CloudTracePorts {
     fn declare(io: &mut Io) -> Self {
         Self {
             depth: io.read("depth", helio_frame_api::gbuffer::DEPTH),
-            frame: io.modify("sky_frame", SKY_FRAME, Access::StorageReadWrite),
+            frame: io.read("sky_frame", SKY_FRAME),
             layers: io.read("sky_layers", SKY_LAYERS),
             table: io.read("sky_table", SKY_TABLE),
             transmittance: io.read("atmosphere_transmittance", ATMOSPHERE_TRANSMITTANCE),
@@ -408,18 +408,75 @@ pub(crate) struct CloudVolumes {
     plan: wgpu::Buffer,
     frames: u32,
     shadow: [Dispatch; 2],
+    sky_light: SkyLight,
+}
+
+/// The measure of what the clouds round the eye add to the sky's light
+/// (`sky_capture_trace`).
+struct SkyLight {
+    trace: Dispatch,
+    params: wgpu::Buffer,
+    /// The directions' values, then their harmonics.
+    measured: wgpu::Buffer,
+    on: bool,
+}
+
+/// The atmosphere's tables that light the clouds.
+pub(crate) struct LightTables<'a> {
+    pub sky: &'a wgpu::Buffer,
+    pub transmittance: &'a wgpu::TextureView,
+    pub multi_scattering: &'a wgpu::TextureView,
+    pub aerial: &'a wgpu::TextureView,
+}
+
+/// The clouds' march, with its passes (`shaders/cloud_trace.wgsl`).
+fn trace_module(device: &wgpu::Device) -> wgpu::ShaderModule {
+    helio_core::shader::module_with(
+        device,
+        "Cloud trace",
+        helio_core::include_wgsl!("shaders/cloud_trace.wgsl"),
+        &[
+            SKY_SNIPPET,
+            SKY_LAYERS_SNIPPET,
+            CLOUDS_SNIPPET,
+            SKY_TABLE_SNIPPET,
+            sun_transmittance::SNIPPET,
+            sampling::HASH_SNIPPET,
+            sampling::SNIPPET,
+        ],
+    )
+}
+
+/// The sampler of the atmosphere's tables.
+fn lut_sampler(device: &wgpu::Device) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("Cloud trace LUT"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    })
+}
+
+fn trace_params(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Cloud trace params"),
+        size: std::mem::size_of::<TraceParams>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 impl CloudVolumes {
-    /// The clouds' volumes and their weather and shadow kernels over the
-    /// frame's sky (`frame`) and the sky's own layers (`layers`), the shadow
-    /// into the high part of `sun`.
+    /// The clouds' volumes and their weather, shadow and light kernels over
+    /// the frame's sky (`frame`) and the sky's own layers (`layers`), the
+    /// shadow into the high part of `sun`, the light by `tables`.
     pub(crate) fn new(
         device: &wgpu::Device,
         frame: &wgpu::Buffer,
         layers: &wgpu::Buffer,
         plan: &wgpu::Buffer,
         sun: &sun_transmittance::Maps,
+        tables: LightTables<'_>,
         quality: CloudQuality,
     ) -> Self {
         let noise = helio_core::shader::module_with(
@@ -668,6 +725,70 @@ impl CloudVolumes {
                 groups: [(2 * HIGH_SIDE).div_ceil(8), HIGH_SIDE.div_ceil(8), 1],
             },
         ];
+        let read_only = wgpu::BufferBindingType::Storage { read_only: true };
+        let light_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Clouds in the sky's light"),
+            entries: &[
+                buffer(1, read_only),
+                buffer(2, read_only),
+                sampled(3, wgpu::TextureViewDimension::D2),
+                sampled(4, wgpu::TextureViewDimension::D2),
+                sampled(5, d3),
+                sampled(7, d3),
+                sampled(8, d3),
+                sampled(9, d3),
+                sampler_entry(10),
+                sampler_entry(11),
+                buffer(12, wgpu::BufferBindingType::Uniform),
+                sampled(25, wgpu::TextureViewDimension::Cube),
+                buffer(26, read_only),
+                buffer(30, wgpu::BufferBindingType::Storage { read_only: false }),
+            ],
+        });
+        let params = trace_params(device);
+        let measured = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Clouds in the sky's light"),
+            size: SKY_CAPTURE_BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let sky_light = SkyLight {
+            trace: Dispatch {
+                scope: "Clouds: sky light",
+                pipeline: compute_pipeline_with(
+                    device,
+                    &trace_module(device),
+                    &light_layout,
+                    "sky_capture_trace",
+                    &quality.trace_constants(),
+                ),
+                group: bind_group(
+                    device,
+                    "Clouds in the sky's light",
+                    &light_layout,
+                    &[
+                        (1, frame.as_entire_binding()),
+                        (2, tables.sky.as_entire_binding()),
+                        (3, view(tables.transmittance)),
+                        (4, view(tables.multi_scattering)),
+                        (5, view(tables.aerial)),
+                        (7, view(&weather)),
+                        (8, view(&shape)),
+                        (9, view(&detail)),
+                        (10, wgpu::BindingResource::Sampler(&sampler)),
+                        (11, wgpu::BindingResource::Sampler(&lut_sampler(device))),
+                        (12, params.as_entire_binding()),
+                        (25, view(&planet_weather)),
+                        (26, layers.as_entire_binding()),
+                        (30, measured.as_entire_binding()),
+                    ],
+                ),
+                groups: [1; 3],
+            },
+            params,
+            measured,
+            on: true,
+        };
         Self {
             weather,
             shape,
@@ -680,7 +801,13 @@ impl CloudVolumes {
             plan: plan.clone(),
             frames: 0,
             shadow,
+            sky_light,
         }
+    }
+
+    /// Whether the clouds are measured into the sky's light.
+    pub(crate) fn light_the_sky(&mut self, on: bool) {
+        self.sky_light.on = on;
     }
 
     /// This frame's slice of the planet weather: a sixteenth of its rows
@@ -695,6 +822,13 @@ impl CloudVolumes {
             _pad: [0; 2],
         };
         ctx.write_buffer(&self.bake_params, 0, bytemuck::bytes_of(&params));
+        if self.sky_light.on {
+            let params = TraceParams {
+                frame: self.frames,
+                ..Zeroable::zeroed()
+            };
+            ctx.write_buffer(&self.sky_light.params, 0, bytemuck::bytes_of(&params));
+        }
     }
 
     /// The bake's groups when it builds the map whole and when it builds the
@@ -706,8 +840,8 @@ impl CloudVolumes {
         (whole, [whole[0], rows.div_ceil(8), whole[2]])
     }
 
-    /// Builds the noise (the first time) and this frame's shadow map, after
-    /// the atmosphere's frame is resolved.
+    /// Builds the noise (the first time), this frame's shadow map and what the
+    /// clouds add to the sky's light, after the atmosphere's frame and tables.
     pub(crate) fn record(&mut self, steps: &mut Steps<'_, '_>) {
         let run = |steps: &mut Steps<'_, '_>, dispatch: &Dispatch| {
             steps.step(dispatch.scope, |pass| {
@@ -735,6 +869,27 @@ impl CloudVolumes {
         });
         for dispatch in &self.shadow {
             run(steps, dispatch);
+        }
+        if self.sky_light.on {
+            run(steps, &self.sky_light.trace);
+        }
+    }
+
+    /// Puts what [`Self::record`] measured in the frame's sky, for the next
+    /// frame's tables.
+    pub(crate) fn resolve_sky_light(
+        &self,
+        cmds: &mut helio_core::CommandRecorder<'_>,
+        frame: &wgpu::Buffer,
+    ) {
+        if self.sky_light.on {
+            cmds.copy_buffer_to_buffer(
+                &self.sky_light.measured,
+                SKY_CAPTURE_DIRECTIONS * 16,
+                frame,
+                SKY_FRAME_COVER_OFFSET,
+                9 * 16,
+            );
         }
     }
 
@@ -846,11 +1001,6 @@ pub struct CloudTracePass {
     history: bool,
     xr_mode: bool,
     active: bool,
-    /// The capture of the clouds into the sky's light (`sky_capture_trace`):
-    /// its pipeline, its buffer, and whether it runs.
-    sky_capture: helio_core::shader::DeferredCompute,
-    sky_capture_buffer: wgpu::Buffer,
-    sky_light: bool,
 }
 
 impl CloudTracePass {
@@ -860,20 +1010,7 @@ impl CloudTracePass {
 
     /// The pass marching the clouds as finely as `quality`.
     pub fn with_quality(device: &wgpu::Device, quality: CloudQuality) -> Self {
-        let module = helio_core::shader::module_with(
-            device,
-            "Cloud trace",
-            helio_core::include_wgsl!("shaders/cloud_trace.wgsl"),
-            &[
-                SKY_SNIPPET,
-                SKY_LAYERS_SNIPPET,
-                CLOUDS_SNIPPET,
-                SKY_TABLE_SNIPPET,
-                sun_transmittance::SNIPPET,
-                sampling::HASH_SNIPPET,
-                sampling::SNIPPET,
-            ],
-        );
+        let module = trace_module(device);
         let d2 = wgpu::TextureViewDimension::D2;
         let d3 = wgpu::TextureViewDimension::D3;
         let read_only = wgpu::BufferBindingType::Storage { read_only: true };
@@ -913,7 +1050,6 @@ impl CloudTracePass {
                         multisampled: false,
                     },
                 ),
-                buffer(30, wgpu::BufferBindingType::Storage { read_only: false }),
             ],
         });
         let reconstruct_layout =
@@ -985,26 +1121,6 @@ impl CloudTracePass {
         let trace = compute_pipeline_with(device, &module, &trace_layout, "trace", &steps);
         let reconstruct =
             compute_pipeline_with(device, &module, &reconstruct_layout, "reconstruct", &steps);
-        let sky_capture =
-            compute_pipeline_with(device, &module, &trace_layout, "sky_capture_trace", &steps);
-        let sky_capture_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Cloud sky capture"),
-            size: SKY_CAPTURE_BYTES,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let params = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Cloud trace params"),
-            size: std::mem::size_of::<TraceParams>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let lut_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Cloud trace LUT"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
         let (decls, io) = CloudTracePorts::declared(Vec::new());
         Self {
             decls,
@@ -1018,9 +1134,9 @@ impl CloudTracePass {
             visibility_group: None,
             no_terrain,
             no_terrain_lights,
-            params,
+            params: trace_params(device),
             noise_sampler: noise_sampler(device),
-            lut_sampler,
+            lut_sampler: lut_sampler(device),
             targets: None,
             trace_group: None,
             reconstruct_groups: None,
@@ -1028,17 +1144,7 @@ impl CloudTracePass {
             history: false,
             xr_mode: false,
             active: false,
-            sky_capture,
-            sky_capture_buffer,
-            sky_light: true,
         }
-    }
-
-    /// Whether the clouds round the eye are measured into the sky's light
-    /// (the sky's `clouds_in_sky_light`).
-    pub fn with_sky_light(mut self, on: bool) -> Self {
-        self.sky_light = on;
-        self
     }
 
     /// Forget the clouds' history: the next frame reconstructs from its
@@ -1184,7 +1290,6 @@ impl RenderPass for CloudTracePass {
                     (25, view(planet_weather)),
                     (26, layers.as_entire_binding()),
                     (28, view(blue_noise)),
-                    (30, self.sky_capture_buffer.as_entire_binding()),
                 ],
             );
             self.trace_group = Some((views, buffers, group));
@@ -1286,21 +1391,6 @@ impl RenderPass for CloudTracePass {
         pass.set_pipeline(&self.reconstruct);
         pass.set_bind_group(0, Some(&reconstruct_groups[current]), &[]);
         pass.dispatch_workgroups(targets.half[0].div_ceil(8), targets.half[1].div_ceil(8), 1);
-        if self.sky_light {
-            pass.set_pipeline(&self.sky_capture);
-            pass.set_bind_group(0, Some(trace_group), &[]);
-            pass.dispatch_workgroups(1, 1, 1);
-        }
-        drop(pass);
-        if self.sky_light {
-            cmds.copy_buffer_to_buffer(
-                &self.sky_capture_buffer,
-                SKY_CAPTURE_DIRECTIONS * 16,
-                frame,
-                SKY_FRAME_COVER_OFFSET,
-                9 * 16,
-            );
-        }
         self.history = true;
         Ok(())
     }

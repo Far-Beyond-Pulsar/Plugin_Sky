@@ -66,9 +66,7 @@ use helio_core::{
 };
 
 use crate::clouds::{
-    CloudVolumePorts, CloudVolumes, ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH,
-    ATMOSPHERE_CLOUD_DETAIL, ATMOSPHERE_CLOUD_PLANET_WEATHER, ATMOSPHERE_CLOUD_SHAPE,
-    ATMOSPHERE_CLOUD_WEATHER,
+    CloudVolumePorts, CloudVolumes, LightTables, ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH,
 };
 use crate::steps::Steps;
 
@@ -678,7 +676,13 @@ impl AtmospherePass {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let clouds = CloudVolumes::new(device, &frame, &layers, &plan, &sun, quality);
+        let tables = LightTables {
+            sky: &sky_table,
+            transmittance: &transmittance,
+            multi_scattering: &multi,
+            aerial: &aerial,
+        };
+        let clouds = CloudVolumes::new(device, &frame, &layers, &plan, &sun, tables, quality);
         // An atmosphere's own tables: the frame's sky's, then the shells'.
         let mut kernels = Vec::new();
         let own: [_; AIRS as usize] = std::array::from_fn(|air| {
@@ -882,6 +886,13 @@ impl AtmospherePass {
         }
     }
 
+    /// Whether the clouds round the eye are measured into the sky's light
+    /// (the sky's `clouds_in_sky_light`).
+    pub fn with_sky_light(mut self, on: bool) -> Self {
+        self.clouds.light_the_sky(on);
+        self
+    }
+
     /// The groups of the gated dispatches, by plan slot, then the planet
     /// weather's slice: what `resolve` writes as indirect arguments when the
     /// atmosphere's row changed.
@@ -1056,6 +1067,9 @@ impl RenderPass for AtmospherePass {
                 timestamp_writes: None,
             });
             record(&mut Steps::fused(&mut pass));
+        }
+        if !xr_mode {
+            self.clouds.resolve_sky_light(&mut cmds, &self.frame);
         }
         Ok(())
     }
