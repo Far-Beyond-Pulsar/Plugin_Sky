@@ -175,10 +175,10 @@ fn picture_of(gpu: &Gpu, rows: &[AtmosphereRow], eye: Eye, sun: Vec3) -> Vec<Vec
 
     let atmospheres = storage(gpu, "atmospheres", bytemuck::cast_slice(rows));
     let directional = storage(gpu, "directional", bytemuck::bytes_of(&lights));
-    let handle = |buffer: &wgpu::Buffer| BufferHandle {
+    let handle = |buffer: &wgpu::Buffer, rows: usize| BufferHandle {
         buffer: buffer.clone(),
         epoch: 0,
-        row_bytes: buffer.size(),
+        row_bytes: buffer.size() / rows as u64,
         // Another picture's rows are other content.
         content_generation: gpu.frames.get() + 1,
     };
@@ -187,8 +187,8 @@ fn picture_of(gpu: &Gpu, rows: &[AtmosphereRow], eye: Eye, sun: Vec3) -> Vec<Vec
         camera: storage(gpu, "cameras", bytemuck::cast_slice(&[camera, camera])),
         camera_data: camera,
         buffers: SceneBufferProjection::from_handles([
-            (BufferKey::of("atmospheres"), handle(&atmospheres)),
-            (BufferKey::of(DIRECTIONAL_LIGHTS), handle(&directional)),
+            (BufferKey::of("atmospheres"), handle(&atmospheres, rows.len())),
+            (BufferKey::of(DIRECTIONAL_LIGHTS), handle(&directional, 1)),
         ]),
         frame: gpu.frames.get(),
     };
@@ -247,10 +247,7 @@ fn picture_of(gpu: &Gpu, rows: &[AtmosphereRow], eye: Eye, sun: Vec3) -> Vec<Vec
     while still < 8 {
         assert!(
             start.elapsed() < std::time::Duration::from_secs(60),
-            "the picture never settled: {} unset, {} differ, mean {}",
-            last.iter().filter(|c| **c == UNSET).count(),
-            draw().iter().zip(&last).filter(|(a, b)| a != b).count(),
-            mean(&last)
+            "the picture never settled"
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
         let next = draw();
