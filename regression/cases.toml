@@ -1,0 +1,74 @@
+# The sky plugin's render regression cases: Pulsar-Native's
+# `tools/render_regress` (`just render-regress`; Pulsar
+# `.agents/RENDER_REGRESSION.md`) runs each as its own GPU run of the sky
+# examples' `haze_scene` and measures its frames. `refs/<case>/` holds the
+# stored values; `render_regress bless <case>` makes them.
+
+[[case]]
+name = "haze_aerial_on"
+guards = """
+Blocks at 1, 3, 8 and 20 km, equal on screen, hazed by the aerial-perspective
+volume (`SKY_AERIAL`). Catches the volume not reaching the composite, its
+slices or range read wrongly and near surfaces tinted. Not part of the gate until it has stored values."""
+exe = "haze_scene"
+package = "sky-examples"
+gate = false
+timeout_s = 300
+env = { HELIO_HAZE = "1", HELIO_CAPTURE = "{out}/f.png", HELIO_CAPTURE_FRAME = "64", HELIO_CAPTURE_FRAMES = "4", HELIO_CAPTURE_TIMINGS = "1" }
+
+[[case.metric]]
+type = "image"
+id = "lit"
+frames = "f_*.png"
+
+[[case.metric]]
+type = "log"
+id = "gpu_graphics_ms"
+prefix = "[timings] __graph_graphics "
+report_only = true
+
+[[case]]
+name = "haze_aerial_off"
+guards = """
+`haze_aerial_on` with no air in front of surfaces (aerial perspective density
+0): the four blocks read the same dark, under the same sky. The control: what
+`haze_aerial_on` shows beyond it is the volume's. Not part of the gate until it has stored values."""
+exe = "haze_scene"
+package = "sky-examples"
+gate = false
+timeout_s = 300
+env = { HELIO_HAZE = "0", HELIO_CAPTURE = "{out}/f.png", HELIO_CAPTURE_FRAME = "64", HELIO_CAPTURE_FRAMES = "4", HELIO_CAPTURE_TIMINGS = "1" }
+
+[[case.metric]]
+type = "image"
+id = "lit"
+frames = "f_*.png"
+
+[[case.metric]]
+type = "log"
+id = "gpu_graphics_ms"
+prefix = "[timings] __graph_graphics "
+report_only = true
+
+[[case]]
+name = "haze_no_sky"
+guards = """
+The same scene with no atmosphere: nothing publishes a sky, and the frame is
+the lit scene over black. Catches a consumer reading a volume or a sky frame
+that is not there, and (reported) what the frame costs without a sky. Not part of the gate until it has stored values."""
+exe = "haze_scene"
+package = "sky-examples"
+gate = false
+timeout_s = 300
+env = { HELIO_SKY = "0", HELIO_CAPTURE = "{out}/f.png", HELIO_CAPTURE_FRAME = "64", HELIO_CAPTURE_FRAMES = "4", HELIO_CAPTURE_TIMINGS = "1" }
+
+[[case.metric]]
+type = "image"
+id = "lit"
+frames = "f_*.png"
+
+[[case.metric]]
+type = "log"
+id = "gpu_graphics_ms"
+prefix = "[timings] __graph_graphics "
+report_only = true
