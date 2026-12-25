@@ -7,6 +7,8 @@
 //! integral of the sky radiance table over the upper hemisphere checks the
 //! irradiance table. Run with `--nocapture` to read the numbers.
 
+use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Ports, Texture};
+use helio_core::PortReads;
 use std::sync::Arc;
 
 use bytemuck::Zeroable;
@@ -112,33 +114,47 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
 "#;
 
 struct Probe {
+    decls: Vec<PortDecl>,
+    io: ProbePorts,
     pipeline: wgpu::ComputePipeline,
     sampler: wgpu::Sampler,
     out: wgpu::Buffer,
     ran: Arc<std::sync::atomic::AtomicBool>,
 }
 
+#[derive(Clone, Copy)]
+struct ProbePorts {
+    frame: Port<Buffer>,
+    table: Port<Buffer>,
+    radiance: Port<Texture>,
+}
+
+impl Ports for ProbePorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            frame: io.read("frame", SKY_FRAME),
+            table: io.read("table", SKY_TABLE),
+            radiance: io.read("radiance", SKY_RADIANCE),
+        }
+    }
+}
+
 impl RenderPass for Probe {
     fn name(&self) -> &'static str {
         "SkyAmbientProbe"
     }
-    fn reads(&self) -> &'static [&'static str] {
-        &[SKY_FRAME, SKY_TABLE, SKY_RADIANCE]
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        use helio_core::ResourceKey;
-        let frame = ctx
-            .registry
-            .get(ResourceKey::<&wgpu::Buffer>::new(SKY_FRAME));
-        let table = ctx
-            .registry
-            .get(ResourceKey::<&wgpu::Buffer>::new(SKY_TABLE));
-        let radiance = ctx
-            .registry
-            .get(ResourceKey::<&wgpu::TextureView>::new(SKY_RADIANCE));
-        let (Some(frame), Some(table), Some(radiance)) = (frame, table, radiance) else {
+        if !ctx.written(self.io.frame) {
             return Ok(());
-        };
+        }
+        let (frame, table, radiance) = &(
+            ctx.buffer(self.io.frame),
+            ctx.buffer(self.io.table),
+            ctx.view(self.io.radiance),
+        );
         let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("SkyAmbientProbe"),
             layout: &self.pipeline.get_bind_group_layout(0),
@@ -320,7 +336,10 @@ fn measure(row: AtmosphereRow, eye_m: f32, elevation: f32, energy: [f32; 3]) -> 
     let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut graph = RenderGraph::new(&gpu.device, &gpu.queue);
     graph.add_pass(Box::new(AtmospherePass::new(&gpu.device)));
+    let (decls, io) = ProbePorts::declared(Vec::new());
     graph.add_pass(Box::new(Probe {
+        decls,
+        io,
         pipeline,
         sampler: helio_frame_api::lighting::sky::sky_radiance_sampler(&gpu.device),
         out: out.clone(),
@@ -367,9 +386,8 @@ fn measure(row: AtmosphereRow, eye_m: f32, elevation: f32, energy: [f32; 3]) -> 
             start.elapsed() < std::time::Duration::from_secs(300),
             "the atmosphere never published its tables"
         );
-        let mut resources = helio_core::ResourceRegistry::empty();
         graph
-            .execute_with_registry(&input, &target, &depth, &mut resources)
+            .execute(&input, &target, &depth)
             .expect("the frame renders");
         gpu.device
             .poll(wgpu::PollType::wait_indefinitely())

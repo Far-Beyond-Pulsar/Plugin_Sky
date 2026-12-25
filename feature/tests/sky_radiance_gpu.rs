@@ -19,6 +19,8 @@ use helio_frame_api::lighting::sky::{
 };
 use helio_frame_api::lighting::sun_transmittance;
 use helio_light_api::{DirectionalLight, DirectionalLights, DIRECTIONAL_LIGHTS};
+use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Ports, Texture};
+use helio_core::PortReads;
 use helio_pass_sky::{AtmospherePass, AtmosphereRow, CloudLayer, PlanetWeather};
 
 /// Directions of the sphere each pose is judged at.
@@ -105,6 +107,8 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
 /// Reads the sky the pass draws and the sky a miss takes, for every
 /// direction, once the atmosphere has published both.
 struct Probe {
+    decls: Vec<PortDecl>,
+    io: ProbePorts,
     pipeline: wgpu::ComputePipeline,
     sampler: wgpu::Sampler,
     table_sampler: wgpu::Sampler,
@@ -112,42 +116,48 @@ struct Probe {
     ran: Arc<std::sync::atomic::AtomicBool>,
 }
 
+#[derive(Clone, Copy)]
+struct ProbePorts {
+    frame: Port<Buffer>,
+    view: Port<Texture>,
+    table: Port<Texture>,
+    ambient: Port<Buffer>,
+    clouds: Port<Texture>,
+    clouds_frame: Port<Buffer>,
+}
+
+impl Ports for ProbePorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            frame: io.read("frame", SKY_FRAME),
+            view: io.read("view", SKY_VIEW),
+            table: io.read("table", SKY_RADIANCE),
+            ambient: io.read("ambient", SKY_TABLE),
+            clouds: io.read("clouds", sun_transmittance::MAP),
+            clouds_frame: io.read("clouds_frame", sun_transmittance::FRAME),
+        }
+    }
+}
+
 impl RenderPass for Probe {
     fn name(&self) -> &'static str {
         "SkyProbe"
     }
-    fn reads(&self) -> &'static [&'static str] {
-        &[
-            SKY_FRAME,
-            SKY_VIEW,
-            SKY_RADIANCE,
-            SKY_TABLE,
-            sun_transmittance::MAP,
-            sun_transmittance::FRAME,
-        ]
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        let frame = ctx
-            .registry
-            .get(helio_core::ResourceKey::<&wgpu::Buffer>::new(SKY_FRAME));
-        let view = ctx
-            .registry
-            .get(helio_core::ResourceKey::<&wgpu::TextureView>::new(SKY_VIEW));
-        let table = ctx
-            .registry
-            .get(helio_core::ResourceKey::<&wgpu::TextureView>::new(
-                SKY_RADIANCE,
-            ));
-        let ambient = ctx
-            .registry
-            .get(helio_core::ResourceKey::<&wgpu::Buffer>::new(SKY_TABLE));
-        let clouds = ctx.registry.texture_binding(sun_transmittance::MAP);
-        let clouds_frame = ctx.registry.buffer_binding(sun_transmittance::FRAME);
-        let (Some(frame), Some(view), Some(table), Some(ambient), Some(clouds), Some(clouds_frame)) =
-            (frame, view, table, ambient, clouds, clouds_frame)
-        else {
+        if !ctx.written(self.io.frame) || !ctx.written(self.io.view) {
             return Ok(());
-        };
+        }
+        let (frame, view, table, ambient, clouds, clouds_frame) = &(
+            ctx.buffer(self.io.frame),
+            ctx.view(self.io.view),
+            ctx.view(self.io.table),
+            ctx.buffer(self.io.ambient),
+            ctx.view(self.io.clouds),
+            ctx.buffer(self.io.clouds_frame),
+        );
         let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("SkyProbe"),
             layout: &self.pipeline.get_bind_group_layout(0),
@@ -390,8 +400,17 @@ fn observed(
     });
     let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut graph = RenderGraph::new(&gpu.device, &gpu.queue);
-    graph.add_pass(Box::new(AtmospherePass::new(&gpu.device)));
+    let maps = sun_transmittance::Maps::new(&gpu.device, Vec::new());
+    graph.add_pass(Box::new(sun_transmittance::MapsPass::new(maps.clone())));
+    graph.add_pass(Box::new(AtmospherePass::shadowing(
+        &gpu.device,
+        Default::default(),
+        maps,
+    )));
+    let (decls, io) = ProbePorts::declared(Vec::new());
     graph.add_pass(Box::new(Probe {
+        decls,
+        io,
         pipeline,
         sampler: linear("SkyProbe view"),
         table_sampler: helio_frame_api::lighting::sky::sky_radiance_sampler(&gpu.device),
@@ -431,9 +450,8 @@ fn observed(
         texture(wgpu::TextureFormat::Depth32Float),
     );
     let mut frame = |input: &mut Input| {
-        let mut resources = helio_core::ResourceRegistry::empty();
         graph
-            .execute_with_registry(input, &target, &depth, &mut resources)
+            .execute(input, &target, &depth)
             .expect("the frame renders");
         gpu.device
             .poll(wgpu::PollType::wait_indefinitely())
@@ -841,7 +859,13 @@ fn atmosphere_selects_sun_by_light_id_and_falls_back_to_brightest() {
             ),
         ]);
         let mut graph = RenderGraph::new(&gpu.device, &gpu.queue);
-        graph.add_pass(Box::new(AtmospherePass::new(&gpu.device)));
+        let maps = sun_transmittance::Maps::new(&gpu.device, Vec::new());
+        graph.add_pass(Box::new(sun_transmittance::MapsPass::new(maps.clone())));
+        graph.add_pass(Box::new(AtmospherePass::shadowing(
+            &gpu.device,
+            Default::default(),
+            maps,
+        )));
         graph.lock(16, 16);
         let tex = |format| {
             gpu.device
@@ -874,12 +898,12 @@ fn atmosphere_selects_sun_by_light_id_and_falls_back_to_brightest() {
             buffers: scene_buffers,
             frame: 0,
         };
-        let mut resources = helio_core::ResourceRegistry::empty();
         graph
-            .execute_with_registry(&input, &target, &depth, &mut resources)
+            .execute(&input, &target, &depth)
             .expect("atmosphere pass renders");
-        let sky_buf = resources
-            .buffer(helio_core::ResourceKey::<&wgpu::Buffer>::new(SKY_FRAME))
+        let sky_buf = graph
+            .host(SKY_FRAME)
+            .and_then(|column| graph.buffer_of(column))
             .expect("sky_frame published")
             .clone();
         let words = read(gpu, &sky_buf);
