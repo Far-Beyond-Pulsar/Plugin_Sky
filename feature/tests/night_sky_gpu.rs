@@ -9,13 +9,20 @@ use std::sync::Arc;
 
 use bytemuck::Zeroable;
 use glam::{Mat3, Mat4, Vec3};
+use helio_core::graph::ports::{Io, Port, PortDecl, Ports, Texture};
 use helio_core::{
-    BufferHandle, BufferKey, GpuCameraUniforms, RenderGraph, SceneBufferProjection, SceneInput,
+    BufferHandle, BufferKey, GpuCameraUniforms, PassContext, PassIo, RenderGraph, RenderPass,
+    SceneBufferProjection, SceneInput,
 };
 use helio_frame_api::color::SCENE_COLOR;
+use helio_frame_api::lighting::sun_transmittance;
+use helio_frame_api::sampling;
 use helio_light_api::{DirectionalLight, DirectionalLights, DIRECTIONAL_LIGHTS};
 use helio_pass_sky::atmosphere::shooting_star_style;
-use helio_pass_sky::{sky_texture, AtmosphereCompositePass, AtmospherePass, AtmosphereRow};
+use helio_pass_sky::{
+    sky_texture, AtmosphereCompositePass, AtmospherePass, AtmosphereRow, CloudLayer,
+    CloudTracePass, PlanetWeather,
+};
 
 /// Side of the picture, and its field of view: a pixel is about the size of
 /// a star.
@@ -31,6 +38,8 @@ struct Gpu {
     queue: Arc<wgpu::Queue>,
     /// The sky's passes, kept from picture to picture, and the frames drawn.
     graph: RefCell<RenderGraph>,
+    /// The same with the clouds' pass.
+    cloudy: RefCell<RenderGraph>,
     frames: Cell<u64>,
 }
 
@@ -58,10 +67,25 @@ fn gpu() -> Option<std::sync::MutexGuard<'static, Option<Gpu>>> {
                     &device, FORMAT, false,
                 )));
                 graph.lock(SIDE, SIDE);
+                let mut cloudy = RenderGraph::new(&device, &queue);
+                let maps = sun_transmittance::Maps::new(&device, Vec::new());
+                cloudy.add_pass(Box::new(sun_transmittance::MapsPass::new(maps.clone())));
+                cloudy.add_pass(Box::new(Noise::new(&device, &queue)));
+                cloudy.add_pass(Box::new(AtmospherePass::shadowing(
+                    &device,
+                    Default::default(),
+                    maps,
+                )));
+                cloudy.add_pass(Box::new(CloudTracePass::new(&device)));
+                cloudy.add_pass(Box::new(AtmosphereCompositePass::new(
+                    &device, FORMAT, false,
+                )));
+                cloudy.lock(SIDE, SIDE);
                 Some(Gpu {
                     device,
                     queue,
                     graph: RefCell::new(graph),
+                    cloudy: RefCell::new(cloudy),
                     frames: Cell::new(0),
                 })
             })())
@@ -72,6 +96,77 @@ fn gpu() -> Option<std::sync::MutexGuard<'static, Option<Gpu>>> {
         return None;
     }
     Some(guard)
+}
+
+/// What the clouds' march is jittered by: any noise does here (the frame's
+/// blue noise is the spine's).
+struct Noise {
+    decls: Vec<PortDecl>,
+    io: NoisePorts,
+    mask: wgpu::TextureView,
+}
+
+struct NoisePorts {
+    scalar: Port<Texture>,
+}
+
+impl Ports for NoisePorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            scalar: io.publish("frame_sampling_scalar", sampling::SCALAR),
+        }
+    }
+}
+
+impl Noise {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        use wgpu::util::DeviceExt;
+        let bytes: Vec<u8> = (0..sampling::SCALAR_BYTES as u32)
+            .map(|n| (sampling::hash(n) >> 24) as u8)
+            .collect();
+        let mask = device
+            .create_texture_with_data(
+                queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("noise"),
+                    size: wgpu::Extent3d {
+                        width: sampling::SIZE,
+                        height: sampling::SIZE,
+                        depth_or_array_layers: sampling::FRAMES,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: sampling::SCALAR_FORMAT,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                &bytes,
+            )
+            .create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+        let (decls, io) = NoisePorts::declared(Vec::new());
+        Self { decls, io, mask }
+    }
+}
+
+impl RenderPass for Noise {
+    fn name(&self) -> &'static str {
+        "Noise"
+    }
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
+    }
+    fn execute(&mut self, _: &mut PassContext) -> helio_core::Result<()> {
+        Ok(())
+    }
+    fn publish(&self, ports: &mut PassIo<'_>) {
+        ports.publish_view(self.io.scalar, &self.mask);
+    }
 }
 
 struct Input<'a> {
@@ -154,6 +249,19 @@ fn picture(gpu: &Gpu, row: AtmosphereRow, eye: Eye, sun: Vec3) -> Vec<Vec3> {
 /// [`picture`] of a level of several atmospheres; the first brings its night
 /// sky.
 fn picture_of(gpu: &Gpu, rows: &[AtmosphereRow], eye: Eye, sun: Vec3) -> Vec<Vec3> {
+    frame_of(gpu, rows, eye, sun, None)
+}
+
+/// [`picture_of`] over the ground of a planet of `ground_km` around the
+/// world's origin, if any; its clouds settle over a fixed number of frames
+/// (they never hold still to the bit).
+fn frame_of(
+    gpu: &Gpu,
+    rows: &[AtmosphereRow],
+    eye: Eye,
+    sun: Vec3,
+    ground_km: Option<f64>,
+) -> Vec<Vec3> {
     let row = rows[0];
     let mut lights = DirectionalLights::zeroed();
     lights.lights[0] = DirectionalLight {
@@ -221,9 +329,15 @@ fn picture_of(gpu: &Gpu, rows: &[AtmosphereRow], eye: Eye, sun: Vec3) -> Vec<Vec
         wgpu::TextureUsages::empty(),
     )
     .create_view(&Default::default());
+    if let Some(radius) = ground_km {
+        draw_ground(gpu, &depth, eye, radius);
+    }
 
     sky_texture::set_requested(0, Some(row.sky_texture_source));
-    let mut graph = gpu.graph.borrow_mut();
+    let mut graph = match ground_km {
+        Some(_) => gpu.cloudy.borrow_mut(),
+        None => gpu.graph.borrow_mut(),
+    };
     let mut draw = || {
         if let Some(column) = graph.host(SCENE_COLOR) {
             graph.set_view(column, &color_view);
@@ -242,18 +356,24 @@ fn picture_of(gpu: &Gpu, rows: &[AtmosphereRow], eye: Eye, sun: Vec3) -> Vec<Vec
     let ready = |picture: &[Vec3]| {
         picture.iter().all(|c| *c != UNSET)
             && (row.sky_texture_source == sky_texture::source::NONE || mean(picture) > 0.0)
+            // Clouds over the ground at the left: whiter than the air's blue.
+            && (ground_km.is_none() || {
+                let ground = picture[(SIDE * (SIDE * 3 / 4) + SIDE / 20) as usize];
+                ground.x > 0.45 * ground.z
+            })
     };
     let start = std::time::Instant::now();
     let mut last = draw();
     let mut still = 0;
-    while still < 8 {
+    let hold = if ground_km.is_some() { 24 } else { 8 };
+    while still < hold {
         assert!(
             start.elapsed() < std::time::Duration::from_secs(60),
             "the picture never settled"
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
         let next = draw();
-        still = if next == last && ready(&next) {
+        still = if (ground_km.is_some() || next == last) && ready(&next) {
             still + 1
         } else {
             0
@@ -262,6 +382,90 @@ fn picture_of(gpu: &Gpu, rows: &[AtmosphereRow], eye: Eye, sun: Vec3) -> Vec<Vec
     }
     sky_texture::set_requested(0, None);
     last
+}
+
+/// The depth of a ball of `radius` km around the world's origin, as `eye`
+/// sees it.
+fn draw_ground(gpu: &Gpu, depth: &wgpu::TextureView, eye: Eye, radius: f64) {
+    // From the eye's height in doubles: a planet's radius squared leaves
+    // floats no metres.
+    let at = eye.at_km.as_dvec3();
+    let outside = at.length_squared() - radius * radius;
+    let axes = eye.axes;
+    let vector = |v: Vec3| format!("vec3<f32>({:?}, {:?}, {:?})", v.x, v.y, v.z);
+    let source = format!(
+        "@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4<f32> {{
+            return vec4<f32>(f32(v & 1u) * 4.0 - 1.0, f32(v >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+        }}
+        @fragment fn fs(@builtin(position) p: vec4<f32>) -> @builtin(frag_depth) f32 {{
+            let ndc = vec2<f32>(p.x, -p.y) * (2.0 / {side:?}) + vec2<f32>(-1.0, 1.0);
+            let ray = {right} * (ndc.x * {tan:?}) + {up} * (ndc.y * {tan:?}) - {back};
+            let along = dot({at}, ray) / dot(ray, ray);
+            let inside = along * along - {outside:?} / dot(ray, ray);
+            if inside < 0.0 || along > 0.0 {{ return 0.0; }}
+            // 0.1 m over the view depth in metres.
+            return 0.0001 * (sqrt(inside) - along) / ({outside:?} / dot(ray, ray));
+        }}",
+        side = SIDE as f32,
+        tan = (FOV * 0.5).tan(),
+        right = vector(axes.x_axis),
+        up = vector(axes.y_axis),
+        back = vector(axes.z_axis),
+        at = vector(eye.at_km),
+        outside = outside as f32,
+    );
+    let module = gpu
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ground"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+    let pipeline = gpu
+        .device
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ground"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipeline);
+        pass.draw(0..3, 0..1);
+    }
+    gpu.queue.submit([encoder.finish()]);
 }
 
 /// What the target holds until the sky is drawn: brighter than any of it.
@@ -827,4 +1031,48 @@ fn the_stars_are_the_levels_whichever_air_is_nearest() {
     let (worst, mean) = apart(&of_home, &by_other);
     assert!(mean > 0.0, "stars are in view");
     assert!(worst < 1e-3, "{worst} apart, mean {mean}");
+}
+
+/// An overcast planet from high up shows no pattern of pixels: the clouds
+/// lie over the ground of every pixel, however fast it recedes from one to
+/// the next (each pixel compared the half-resolution clouds' distance with
+/// its own ground's, and every second one was nearer than the clouds).
+#[test]
+fn clouds_from_high_up_cover_every_pixel() {
+    let Some(gpu) = gpu() else { return };
+    let gpu = gpu.as_ref().unwrap();
+    const EARTH_KM: f64 = 6360.0;
+    let row = AtmosphereRow::earth()
+        .around_planet([0.0; 3], EARTH_KM * 1e3)
+        .with_clouds(CloudLayer {
+            weather: PlanetWeather::calm(),
+            ..CloudLayer::overcast()
+        });
+    for (up_km, down) in [(20.0, 0.2f32), (300.0, 0.5), (2000.0, 0.9)] {
+        let at = Vec3::Y * (EARTH_KM + up_km) as f32;
+        let look = Vec3::new(down.cos(), -down.sin(), 0.0);
+        let shown = frame_of(
+            gpu,
+            &[row],
+            Eye::looking(at, look),
+            HIGH_SUN,
+            Some(EARTH_KM),
+        );
+        // How much a pixel differs from the mean of those over and under it,
+        // in the picture's lower half (ground), as a share of its light.
+        let side = SIDE as usize;
+        let light = |x: usize, y: usize| shown[y * side + x].element_sum();
+        let (mut comb, mut all) = (0.0, 0.0);
+        for y in side / 2..side - 1 {
+            for x in 0..side {
+                comb += (light(x, y) - 0.5 * (light(x, y - 1) + light(x, y + 1))).abs();
+                all += light(x, y);
+            }
+        }
+        let comb = comb / all;
+        assert!(
+            comb < 0.004,
+            "{up_km} km up: {comb} from one row to the next"
+        );
+    }
 }

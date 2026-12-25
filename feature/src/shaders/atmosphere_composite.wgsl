@@ -147,13 +147,13 @@ fn own_air(uv: vec2<f32>, d: vec3<f32>, limit: f32) -> Scattering {
     return out;
 }
 
-// The clouds in front of a pixel at `uv` whose geometry is `distance` km
-// away (CLOUD_UNLIMITED: sky): rgb their light, a their opacity. Of the four
+// The clouds in front of a pixel at `uv`, towards `d`, whose geometry is
+// `distance` km away (CLOUD_UNLIMITED: sky): rgb their light, a their opacity. Of the four
 // half-resolution texels around it, those whose footprint reached at least
 // as far count (the others stopped at nearer geometry and saw less sky);
 // a texel's clouds count only where their front is nearer than the
 // geometry.
-fn clouds_in_front(uv: vec2<f32>, distance: f32) -> vec4<f32> {
+fn clouds_in_front(uv: vec2<f32>, d: vec3<f32>, distance: f32) -> vec4<f32> {
     if !sky_has_clouds(frame.planet, layers) || layers.night.y <= 0.0 { return vec4<f32>(0.0); }
     let size = vec2<i32>(textureDimensions(cloud_color));
     let at = uv * vec2<f32>(size) - 0.5;
@@ -163,6 +163,12 @@ fn clouds_in_front(uv: vec2<f32>, distance: f32) -> vec4<f32> {
     // a sliver of the layer's thickness, so terrain under a cloud seen from
     // orbit (2 km below it, 400 km away) stays behind it.
     let thickness = max(layers.params.cloud_top - layers.params.cloud_bottom, 0.001);
+    // How much farther the planet's ground gets from the pixel to the far
+    // side of a texel around it. Seen from high up it is more than clouds
+    // are above the ground: a texel's clouds are that much in front of its
+    // own ground, not of a nearer pixel's.
+    let sink = max(abs(dot(d, normalize(frame.eye.xyz + d * min(distance, CLOUD_UNLIMITED)))), 0.02);
+    let recedes = 1.5 * distance * 2.0 / (cameras[0].proj[1][1] * f32(size.y)) / sink;
     let target_dist = min(distance, CLOUD_UNLIMITED);
     let target_sky = target_dist >= CLOUD_UNLIMITED * 0.98;
     var matched = vec4<f32>(0.0);
@@ -176,7 +182,8 @@ fn clouds_in_front(uv: vec2<f32>, distance: f32) -> vec4<f32> {
         var clouds = textureLoad(cloud_color, q, 0);
         if distance < CLOUD_UNLIMITED * 0.98 {
             let band = clamp(depth.x * 0.015, 0.02, 0.30 * thickness);
-            clouds *= smoothstep(0.0, 1.0, (distance - depth.x) / band);
+            let ground = distance + clamp(depth.y - distance, 0.0, recedes);
+            clouds *= smoothstep(0.0, 1.0, (ground - depth.x) / band);
         }
         unmatched += clouds * weight;
         let tap_sky = depth.y >= CLOUD_UNLIMITED * 0.98;
@@ -642,7 +649,7 @@ fn composite(in: VertexOut) -> vec4<f32> {
     let pixel = pixel_at(in.position.xy);
     let d = pixel.direction;
     let air = own_air(in.uv, d, pixel.distance);
-    let clouds = clouds_in_front(in.uv, pixel.distance);
+    let clouds = clouds_in_front(in.uv, pixel.direction, pixel.distance);
     let clear = 1.0 - clouds.a;
     if pixel.distance < NO_GEOMETRY {
         return vec4<f32>(air.radiance * clear + clouds.rgb, dot(air.transmittance, vec3<f32>(1.0 / 3.0)) * clear);
@@ -705,7 +712,7 @@ fn fs_attenuate(in: VertexOut) -> @location(0) vec4<f32> {
     if frame.planet.w < 0.5 { return vec4<f32>(1.0); }
     let pixel = pixel_at(in.position.xy);
     if pixel.distance >= NO_GEOMETRY { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
-    let clear = 1.0 - clouds_in_front(in.uv, pixel.distance).a;
+    let clear = 1.0 - clouds_in_front(in.uv, pixel.direction, pixel.distance).a;
     if in_space() {
         return vec4<f32>(own_air(in.uv, pixel.direction, pixel.distance).transmittance * clear, 1.0);
     }
@@ -775,7 +782,7 @@ fn shell(in: ShellOut, grey: bool) -> Scattering {
     if near.y <= near.x || near.x > far.x { return own; }
     let uv = in.position.xy / vec2<f32>(textureDimensions(depth_texture));
     let front = own_air(uv, d, pixel.distance);
-    let clouds = clouds_in_front(uv, pixel.distance);
+    let clouds = clouds_in_front(uv, pixel.direction, pixel.distance);
     let clear = 1.0 - clouds.a;
     var out: Scattering;
     out.radiance = front.transmittance * clear * own.radiance

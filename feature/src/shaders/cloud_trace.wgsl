@@ -406,7 +406,8 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
 // SKY_CAPTURE_A_FRAME of them marched a frame with the clouds' own march,
 // each keeping the drawn clouds less the clear sky they cover (averaged over
 // its visits), and all of them projected on L2 harmonics every frame. The
-// pass copies those into `SkyFrame.cover_sky`.
+// atmosphere's pass, the frame's only writer, copies those into
+// `SkyFrame.cover_sky`.
 
 const SKY_CAPTURE_DIRECTIONS: u32 = 256u;
 const SKY_CAPTURE_A_FRAME: u32 = 32u;
@@ -445,8 +446,11 @@ fn sky_capture_clear(d: vec3<f32>) -> vec3<f32> {
 
 @compute @workgroup_size(32)
 fn sky_capture_trace(@builtin(local_invocation_index) lane: u32) {
-    let turn = params.frame % (SKY_CAPTURE_DIRECTIONS / SKY_CAPTURE_A_FRAME);
-    let i = turn * SKY_CAPTURE_A_FRAME + lane;
+    let turns = SKY_CAPTURE_DIRECTIONS / SKY_CAPTURE_A_FRAME;
+    let turn = params.frame % turns;
+    // Each frame's directions lie all over the sky: one at every height, the
+    // next one's side of the sky far from it.
+    let i = lane * turns + (turn + 3u * lane) % turns;
     let c = cloud_layer_params(sky_frame.params, layers);
     // Above the layer the clouds lie under the eye: nothing to add to the
     // sky over it.
@@ -467,13 +471,17 @@ fn sky_capture_trace(@builtin(local_invocation_index) lane: u32) {
     if lane != 0u { return; }
     let up = normalize(sky_frame.eye.xyz);
     var sh: array<vec3<f32>, 9>;
+    var marched = 0.0;
     for (var k = 0u; k < SKY_CAPTURE_DIRECTIONS; k++) {
+        let held = sky_capture[k];
+        if held.w == 0.0 { continue; }
+        marched += 1.0;
         let basis = sky_cover_basis(sky_capture_direction(k, up));
-        let v = sky_capture[k].rgb;
-        for (var n = 0u; n < 9u; n++) { sh[n] += v * basis[n]; }
+        for (var n = 0u; n < 9u; n++) { sh[n] += held.rgb * basis[n]; }
     }
-    // Each direction stands for an equal share of the hemisphere.
-    let solid = 2.0 * SKY_PI / f32(SKY_CAPTURE_DIRECTIONS);
+    // Each direction marched so far stands for an equal share of the
+    // hemisphere: the first frame's are a rough measure of all of it.
+    let solid = 2.0 * SKY_PI / max(marched, 1.0);
     for (var n = 0u; n < 9u; n++) {
         sky_capture[SKY_CAPTURE_DIRECTIONS + n] = vec4<f32>(sh[n] * solid, 0.0);
     }

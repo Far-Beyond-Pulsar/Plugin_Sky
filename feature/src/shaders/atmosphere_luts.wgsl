@@ -63,6 +63,7 @@ struct Resolve {
 
 const NO_ROW: u32 = 0xffffffffu;
 const RESOLVE_THREADS: u32 = 256u;
+const_assert SKY_AIRS == 5u; // `resolve` has a call of `choose` for each.
 // A round of the search: the largest key, and the first row that has it.
 var<workgroup> best_key: atomic<u32>;
 var<workgroup> best_row: atomic<u32>;
@@ -142,6 +143,32 @@ fn row_hash(row: u32, start: u32, count: u32) -> u32 {
 const MEDIUM_WORDS: u32 = 28u;
 const PLACE_WORDS: u32 = 4u;
 
+// Round `k` of the search for the frame's atmospheres: the largest key among
+// the rows no earlier round chose, and the first row that has it.
+fn choose(k: u32, lane: u32) {
+    let count = arrayLength(&atmospheres);
+    if lane == 0u {
+        atomicStore(&best_key, 0u);
+        atomicStore(&best_row, NO_ROW);
+    }
+    workgroupBarrier();
+    for (var i = lane; i < count; i += RESOLVE_THREADS) {
+        if row_is_enabled(i) && !row_is_chosen(i, k) {
+            atomicMax(&best_key, row_key(i));
+            if row_has_night(i) { atomicMin(&first_night, i); }
+        }
+    }
+    workgroupBarrier();
+    for (var i = lane; i < count; i += RESOLVE_THREADS) {
+        if row_is_enabled(i) && !row_is_chosen(i, k) && row_key(i) == atomicLoad(&best_key) {
+            atomicMin(&best_row, i);
+        }
+    }
+    workgroupBarrier();
+    if lane == 0u { chosen[k] = atomicLoad(&best_row); }
+    workgroupBarrier();
+}
+
 // Finds the frame's atmospheres: the one the camera is in, or the largest in
 // view, is the frame's sky; the next largest are drawn as shells. (The
 // workgroup scans the rows together: the table holds a row for every slot the
@@ -152,29 +179,13 @@ const PLACE_WORDS: u32 = 4u;
 @compute @workgroup_size(256)
 fn resolve(@builtin(local_invocation_index) lane: u32) {
     if lane == 0u { atomicStore(&first_night, NO_ROW); }
-    let count = arrayLength(&atmospheres);
-    for (var k = 0u; k < SKY_AIRS; k++) {
-        if lane == 0u {
-            atomicStore(&best_key, 0u);
-            atomicStore(&best_row, NO_ROW);
-        }
-        workgroupBarrier();
-        for (var i = lane; i < count; i += RESOLVE_THREADS) {
-            if row_is_enabled(i) && !row_is_chosen(i, k) {
-                atomicMax(&best_key, row_key(i));
-                if row_has_night(i) { atomicMin(&first_night, i); }
-            }
-        }
-        workgroupBarrier();
-        for (var i = lane; i < count; i += RESOLVE_THREADS) {
-            if row_is_enabled(i) && !row_is_chosen(i, k) && row_key(i) == atomicLoad(&best_key) {
-                atomicMin(&best_row, i);
-            }
-        }
-        workgroupBarrier();
-        if lane == 0u { chosen[k] = atomicLoad(&best_row); }
-        workgroupBarrier();
-    }
+    // A call a round: FXC (DirectX 12 without DXC: tests on Windows on ARM)
+    // compiles no loop with a barrier in it.
+    choose(0u, lane);
+    choose(1u, lane);
+    choose(2u, lane);
+    choose(3u, lane);
+    choose(4u, lane);
     if lane != 0u { return; }
     let first = chosen[0];
     frame.planet = vec4<f32>(0.0);
