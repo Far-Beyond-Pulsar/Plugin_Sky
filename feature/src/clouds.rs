@@ -48,15 +48,17 @@ use bytemuck::{Pod, Zeroable};
 use helio_core::graph::ports::{
     Access, Buffer, Contract, Extent, Io, Opt, Port, PortDecl, Ports, Texture, TextureType, Value,
 };
-use helio_core::{PassContext, PassIo, PortReads, PrepareContext, RenderPass, Result as HelioResult};
+use helio_core::{
+    PassContext, PassIo, PortReads, PrepareContext, RenderPass, Result as HelioResult,
+};
 use helio_frame_api::lighting::sun_transmittance;
 use helio_frame_api::media;
 use helio_frame_api::sampling;
 
 use crate::atmosphere::{
-    plan_args_offset, ATMOSPHERE_ACTIVE, ATMOSPHERE_MULTI_SCATTERING, ATMOSPHERE_TRANSMITTANCE, SKY_AERIAL, SKY_FRAME,
-    SKY_FRAME_COVER_OFFSET, SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_PLAN_WEATHER, SKY_SNIPPET,
-    SKY_TABLE, SKY_TABLE_SNIPPET,
+    plan_args_offset, ATMOSPHERE_ACTIVE, ATMOSPHERE_MULTI_SCATTERING, ATMOSPHERE_TRANSMITTANCE,
+    SKY_AERIAL, SKY_FRAME, SKY_FRAME_COVER_OFFSET, SKY_LAYERS, SKY_LAYERS_SNIPPET,
+    SKY_PLAN_WEATHER, SKY_SNIPPET, SKY_TABLE, SKY_TABLE_SNIPPET,
 };
 use crate::steps::Steps;
 

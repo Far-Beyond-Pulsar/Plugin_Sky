@@ -61,12 +61,14 @@ use bytemuck::{Pod, Zeroable};
 use helio_core::graph::ports::{
     Buffer, Contract, Io, Layout, Opt, Port, PortDecl, Ports, Texture, TextureType, Value,
 };
-use helio_core::{PassContext, PassIo, PortReads, PrepareContext, RenderPass, Result as HelioResult};
+use helio_core::{
+    PassContext, PassIo, PortReads, PrepareContext, RenderPass, Result as HelioResult,
+};
 
 use crate::clouds::{
-    CloudVolumes, ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH, ATMOSPHERE_CLOUD_DETAIL,
-    ATMOSPHERE_CLOUD_PLANET_WEATHER, ATMOSPHERE_CLOUD_SHAPE, ATMOSPHERE_CLOUD_WEATHER,
-    CloudVolumePorts,
+    CloudVolumePorts, CloudVolumes, ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH,
+    ATMOSPHERE_CLOUD_DETAIL, ATMOSPHERE_CLOUD_PLANET_WEATHER, ATMOSPHERE_CLOUD_SHAPE,
+    ATMOSPHERE_CLOUD_WEATHER,
 };
 use crate::steps::Steps;
 
@@ -170,15 +172,12 @@ impl Ports for AtmospherePorts {
             airs_multi_scattering: io
                 .publish("sky_airs_multi_scattering", SKY_AIRS_MULTI_SCATTERING),
             transmittance: io.publish("atmosphere_transmittance", ATMOSPHERE_TRANSMITTANCE),
-            multi_scattering: io.publish(
-                "atmosphere_multi_scattering",
-                ATMOSPHERE_MULTI_SCATTERING,
-            ),
+            multi_scattering: io
+                .publish("atmosphere_multi_scattering", ATMOSPHERE_MULTI_SCATTERING),
             sky_view: io.publish("sky_view", SKY_VIEW),
             radiance: io.publish("sky_radiance", SKY_RADIANCE),
             aerial: io.publish("sky_aerial", SKY_AERIAL),
-            aerial_transmittance: io
-                .publish("sky_aerial_transmittance", SKY_AERIAL_TRANSMITTANCE),
+            aerial_transmittance: io.publish("sky_aerial_transmittance", SKY_AERIAL_TRANSMITTANCE),
             volumes: CloudVolumePorts::declare(io),
             active: io.publish("atmosphere_active", ATMOSPHERE_ACTIVE),
         }
@@ -218,8 +217,7 @@ impl Ports for AtmosphereCompositePorts {
             multi_scattering: io.read("atmosphere_multi_scattering", ATMOSPHERE_MULTI_SCATTERING),
             sky_view: io.read("sky_view", SKY_VIEW),
             aerial: io.read("sky_aerial", SKY_AERIAL),
-            aerial_transmittance: io
-                .maybe("sky_aerial_transmittance", SKY_AERIAL_TRANSMITTANCE),
+            aerial_transmittance: io.maybe("sky_aerial_transmittance", SKY_AERIAL_TRANSMITTANCE),
             clouds: io.maybe("atmosphere_clouds", ATMOSPHERE_CLOUDS),
             cloud_depth: io.maybe("atmosphere_cloud_depth", ATMOSPHERE_CLOUD_DEPTH),
             active: io.maybe("atmosphere_active", ATMOSPHERE_ACTIVE),

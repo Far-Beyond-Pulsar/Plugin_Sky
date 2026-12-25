@@ -10,8 +10,7 @@ use std::sync::Arc;
 use bytemuck::Zeroable;
 use glam::{Mat3, Mat4, Vec3};
 use helio_core::{
-    BufferHandle, BufferKey, GpuCameraUniforms, RenderGraph, SceneBufferProjection,
-    SceneInput,
+    BufferHandle, BufferKey, GpuCameraUniforms, RenderGraph, SceneBufferProjection, SceneInput,
 };
 use helio_frame_api::color::SCENE_COLOR;
 use helio_light_api::{DirectionalLight, DirectionalLights, DIRECTIONAL_LIGHTS};
@@ -187,7 +186,10 @@ fn picture_of(gpu: &Gpu, rows: &[AtmosphereRow], eye: Eye, sun: Vec3) -> Vec<Vec
         camera: storage(gpu, "cameras", bytemuck::cast_slice(&[camera, camera])),
         camera_data: camera,
         buffers: SceneBufferProjection::from_handles([
-            (BufferKey::of("atmospheres"), handle(&atmospheres, rows.len())),
+            (
+                BufferKey::of("atmospheres"),
+                handle(&atmospheres, rows.len()),
+            ),
             (BufferKey::of(DIRECTIONAL_LIGHTS), handle(&directional, 1)),
         ]),
         frame: gpu.frames.get(),
