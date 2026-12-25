@@ -48,6 +48,7 @@ half = { version = "2", optional = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+half = "2"
 # The tests author atmospheres as host rows.
 helio-pass-sky = { path = ".", features = ["host-rows"] }
 helio-components = { workspace = true }
