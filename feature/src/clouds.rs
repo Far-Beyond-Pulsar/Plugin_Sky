@@ -23,8 +23,9 @@
 //! frame while it evolves) and, each frame, the clouds' shadow:
 //! orthographic maps along the sun around the camera, a near cascade
 //! marching the billows and a far one out to the horizon taking the
-//! weather's cover: a Beer shadow map, the high part of the frame's sun
-//! transmittance ([`sun_transmittance`]). Passes lighting anything under the clouds opt
+//! weather's cover: a Beer shadow map whose depths count from the clouds'
+//! outer sphere, so a view from space keeps them, the high part of the frame's
+//! sun transmittance ([`sun_transmittance`]). Passes lighting anything under the clouds opt
 //! into the frame's snippet (`//!use sun_transmittance`) and multiply the
 //! sun by `sun_transmittance_at(p)`, as the volumetric fog's shafts and the
 //! GI probes' hits do, knowing nothing of the sky.
@@ -47,15 +48,17 @@ use bytemuck::{Pod, Zeroable};
 use helio_core::graph::ports::{
     Access, Buffer, Contract, Extent, Io, Opt, Port, PortDecl, Ports, Texture, TextureType, Value,
 };
-use helio_core::{PassContext, PassIo, PortReads, PrepareContext, RenderPass, Result as HelioResult};
+use helio_core::{
+    PassContext, PassIo, PortReads, PrepareContext, RenderPass, Result as HelioResult,
+};
 use helio_frame_api::lighting::sun_transmittance;
 use helio_frame_api::media;
 use helio_frame_api::sampling;
 
 use crate::atmosphere::{
-    plan_args_offset, ATMOSPHERE_ACTIVE, ATMOSPHERE_MULTI_SCATTERING, ATMOSPHERE_TRANSMITTANCE, SKY_AERIAL, SKY_FRAME,
-    SKY_FRAME_COVER_OFFSET, SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_PLAN_WEATHER, SKY_SNIPPET,
-    SKY_TABLE, SKY_TABLE_SNIPPET,
+    plan_args_offset, ATMOSPHERE_ACTIVE, ATMOSPHERE_MULTI_SCATTERING, ATMOSPHERE_TRANSMITTANCE,
+    SKY_AERIAL, SKY_FRAME, SKY_FRAME_COVER_OFFSET, SKY_LAYERS, SKY_LAYERS_SNIPPET,
+    SKY_PLAN_WEATHER, SKY_SNIPPET, SKY_TABLE, SKY_TABLE_SNIPPET,
 };
 use crate::steps::Steps;
 

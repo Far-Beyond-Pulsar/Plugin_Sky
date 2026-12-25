@@ -10,8 +10,7 @@ use std::sync::Arc;
 use bytemuck::Zeroable;
 use glam::{Mat3, Mat4, Vec3};
 use helio_core::{
-    BufferHandle, BufferKey, GpuCameraUniforms, RenderGraph, SceneBufferProjection,
-    SceneInput,
+    BufferHandle, BufferKey, GpuCameraUniforms, RenderGraph, SceneBufferProjection, SceneInput,
 };
 use helio_frame_api::color::SCENE_COLOR;
 use helio_light_api::{DirectionalLight, DirectionalLights, DIRECTIONAL_LIGHTS};
@@ -149,6 +148,13 @@ impl Eye {
 /// by row. The frames before the last let the panorama arrive when `row`
 /// has one.
 fn picture(gpu: &Gpu, row: AtmosphereRow, eye: Eye, sun: Vec3) -> Vec<Vec3> {
+    picture_of(gpu, &[row], eye, sun)
+}
+
+/// [`picture`] of a level of several atmospheres; the first brings its night
+/// sky.
+fn picture_of(gpu: &Gpu, rows: &[AtmosphereRow], eye: Eye, sun: Vec3) -> Vec<Vec3> {
+    let row = rows[0];
     let mut lights = DirectionalLights::zeroed();
     lights.lights[0] = DirectionalLight {
         toward: sun.normalize().extend(1.0).to_array(),
@@ -166,12 +172,12 @@ fn picture(gpu: &Gpu, row: AtmosphereRow, eye: Eye, sun: Vec3) -> Vec<Vec3> {
     camera.inv_view_proj = view_proj.inverse().to_cols_array();
     camera.position_near = (eye.at_km * 1000.0).extend(0.1).to_array();
 
-    let atmospheres = storage(gpu, "atmospheres", bytemuck::bytes_of(&row));
+    let atmospheres = storage(gpu, "atmospheres", bytemuck::cast_slice(rows));
     let directional = storage(gpu, "directional", bytemuck::bytes_of(&lights));
-    let handle = |buffer: &wgpu::Buffer| BufferHandle {
+    let handle = |buffer: &wgpu::Buffer, rows: usize| BufferHandle {
         buffer: buffer.clone(),
         epoch: 0,
-        row_bytes: buffer.size(),
+        row_bytes: buffer.size() / rows as u64,
         // Another picture's rows are other content.
         content_generation: gpu.frames.get() + 1,
     };
@@ -180,8 +186,11 @@ fn picture(gpu: &Gpu, row: AtmosphereRow, eye: Eye, sun: Vec3) -> Vec<Vec3> {
         camera: storage(gpu, "cameras", bytemuck::cast_slice(&[camera, camera])),
         camera_data: camera,
         buffers: SceneBufferProjection::from_handles([
-            (BufferKey::of("atmospheres"), handle(&atmospheres)),
-            (BufferKey::of(DIRECTIONAL_LIGHTS), handle(&directional)),
+            (
+                BufferKey::of("atmospheres"),
+                handle(&atmospheres, rows.len()),
+            ),
+            (BufferKey::of(DIRECTIONAL_LIGHTS), handle(&directional, 1)),
         ]),
         frame: gpu.frames.get(),
     };
@@ -213,7 +222,7 @@ fn picture(gpu: &Gpu, row: AtmosphereRow, eye: Eye, sun: Vec3) -> Vec<Vec3> {
     )
     .create_view(&Default::default());
 
-    sky_texture::set_requested(row.sky_texture_source);
+    sky_texture::set_requested(0, Some(row.sky_texture_source));
     let mut graph = gpu.graph.borrow_mut();
     let mut draw = || {
         if let Some(column) = graph.host(SCENE_COLOR) {
@@ -251,7 +260,7 @@ fn picture(gpu: &Gpu, row: AtmosphereRow, eye: Eye, sun: Vec3) -> Vec<Vec3> {
         };
         last = next;
     }
-    sky_texture::set_requested(sky_texture::source::NONE);
+    sky_texture::set_requested(0, None);
     last
 }
 
@@ -380,6 +389,25 @@ fn a_flat_level_far_from_the_origin_has_the_worlds_night() {
         seen > STARRY,
         "{seen} star pixels with the sun under the world"
     );
+}
+
+/// A level in space has no planet: at the origin, metres from it and far
+/// away the stars are all around, and without them nothing is drawn (a planet
+/// of a metre used to hang there as a white ball).
+#[test]
+fn open_space_is_stars_wherever_the_camera_is() {
+    let Some(gpu) = gpu() else { return };
+    let gpu = gpu.as_ref().unwrap();
+    let row = stars(AtmosphereRow::earth()).in_open_space();
+    for (at, look) in [
+        (Vec3::ZERO, Vec3::NEG_Y),
+        (Vec3::new(0.0, 0.0, 0.004), Vec3::NEG_Z),
+        (Vec3::new(3.0, -2.0, 5.0), Vec3::X),
+    ] {
+        let (sky, seen) = sky_and_stars(gpu, row, Eye::looking(at, look), HIGH_SUN);
+        assert!(seen > STARRY, "{seen} star pixels at {at} towards {look}");
+        assert_eq!(sky, 0.0, "something but stars at {at} towards {look}");
+    }
 }
 
 /// 60 degrees up over the world's horizon.
@@ -680,4 +708,123 @@ fn write_panorama() -> std::path::PathBuf {
         .encode(&pixels, w as usize, h as usize)
         .unwrap();
     path
+}
+
+/// A planet with its own air at `at_km`, without a night sky of its own:
+/// `rock` km of it under `air` km.
+fn neighbour(at_km: Vec3, rock: f32, air: f32) -> AtmosphereRow {
+    let mut row = AtmosphereRow::mars().around_planet((at_km * 1000.0).to_array(), 0.0);
+    row.bottom_radius = rock;
+    row.top_radius = rock + air;
+    row.night_sky_enabled = 0;
+    row
+}
+
+/// The largest difference between two pictures, and the mean of the first.
+fn apart(a: &[Vec3], b: &[Vec3]) -> (f32, f32) {
+    let worst = a
+        .iter()
+        .zip(b)
+        .map(|(a, b)| (*a - *b).abs().max_element())
+        .fold(0.0, f32::max);
+    (worst, mean(a))
+}
+
+/// A planet's air looks the same whether it is the frame's sky or one more in
+/// sight: seen from space both are marched. (The camera turns its back on the
+/// larger one, which is the frame's sky then.)
+#[test]
+fn another_planets_air_is_drawn_as_its_own_sky_is() {
+    let Some(guard) = gpu() else { return };
+    let gpu = guard.as_ref().unwrap();
+    let eye = Eye::looking(Vec3::new(0.0, 0.0, 200.0), Vec3::Z);
+    let sun = Vec3::new(1.0, 0.4, -0.3);
+    let mut home = planet();
+    home.night_sky_enabled = 0;
+    let other = neighbour(Vec3::new(5.0, -3.0, 330.0), 12.0, 9.0);
+    let alone = picture(gpu, other, eye, sun);
+    assert!(mean(&alone) > 0.01, "the other planet is in view");
+    for rows in [[home, other], [other, home]] {
+        let both = picture_of(gpu, &rows, eye, sun);
+        let (worst, mean) = apart(&alone, &both);
+        assert!(worst < 0.002, "{worst} apart where the mean is {mean}");
+    }
+}
+
+/// From inside a planet's air another planet shows through it: dimmed by the
+/// air, never where the ground hides it, and the sky around it unchanged.
+#[test]
+fn another_planet_shows_through_the_air_and_not_through_the_ground() {
+    let Some(guard) = gpu() else { return };
+    let gpu = guard.as_ref().unwrap();
+    let mut home = planet();
+    home.night_sky_enabled = 0;
+    let sun = Vec3::new(1.0, 0.6, -0.3);
+    let at = Vec3::new(0.0, PLANET_KM + 0.01, 0.0);
+    for (way, seen) in [(Vec3::Y, true), (Vec3::NEG_Y, false)] {
+        let other = neighbour(way * 200.0, 30.0, 10.0);
+        let eye = Eye::looking(at, way);
+        let sky = picture(gpu, home, eye, sun);
+        let alone = picture(gpu, other, eye, sun);
+        let both = picture_of(gpu, &[home, other], eye, sun);
+        let mut lit = 0;
+        for ((sky, alone), both) in sky.iter().zip(&alone).zip(&both) {
+            let added = *both - *sky;
+            if !seen || *alone == Vec3::ZERO {
+                // A step or two of the target's half floats.
+                let step = 2e-3 * sky.max_element().max(1.0);
+                assert!(added.abs().max_element() < step, "{added} over {sky}");
+            } else if alone.min_element() > 0.05 {
+                lit += 1;
+                // The sky in front of it is dimmed by nothing; the other
+                // planet by the air, blue the most.
+                let through = added / *alone;
+                assert!(
+                    through.x > 0.2 && through.x < 1.0 && through.z < through.x,
+                    "{through} of it comes through"
+                );
+            }
+        }
+        assert_eq!(lit > 100, seen, "{lit} pixels of it lit");
+    }
+}
+
+/// Two planets look alike whichever of them is the frame's sky: between them
+/// it stays with the one the camera comes from, and the picture is the same
+/// from either side. One stands partly before the other.
+#[test]
+fn the_sky_changes_hands_unseen() {
+    let Some(guard) = gpu() else { return };
+    let gpu = guard.as_ref().unwrap();
+    let sun = Vec3::new(1.0, 0.4, 0.8);
+    let near = neighbour(Vec3::new(-14.0, 0.0, -200.0), 20.0, 10.0);
+    let mut far = planet().around_planet([40_000.0, 0.0, -350_000.0], 0.0);
+    far.night_sky_enabled = 0;
+    let rows = [near, far];
+    let eye = Eye::looking(Vec3::ZERO, Vec3::NEG_Z);
+    let beside = |at: Vec3| Eye::looking(at, Vec3::NEG_Z);
+    picture_of(gpu, &rows, beside(Vec3::new(-14.0, 0.0, -150.0)), sun);
+    let from_near = picture_of(gpu, &rows, eye, sun);
+    picture_of(gpu, &rows, beside(Vec3::new(40.0, 0.0, -280.0)), sun);
+    let from_far = picture_of(gpu, &rows, eye, sun);
+    let (worst, mean) = apart(&from_near, &from_far);
+    assert!(mean > 0.01, "both are in view: {mean}");
+    assert!(worst < 0.005, "{worst} apart, mean {mean}");
+}
+
+/// The night sky is the level's: the stars are the same from near a planet
+/// that has none of its own.
+#[test]
+fn the_stars_are_the_levels_whichever_air_is_nearest() {
+    let Some(guard) = gpu() else { return };
+    let gpu = guard.as_ref().unwrap();
+    let home = planet();
+    let other = neighbour(Vec3::new(0.0, 0.0, 600.0), 20.0, 10.0);
+    let eye = Eye::looking(Vec3::new(0.0, 0.0, 550.0), Vec3::NEG_Y);
+    let sun = Vec3::X;
+    let of_home = picture(gpu, home, eye, sun);
+    let by_other = picture_of(gpu, &[home, other], eye, sun);
+    let (worst, mean) = apart(&of_home, &by_other);
+    assert!(mean > 0.0, "stars are in view");
+    assert!(worst < 1e-3, "{worst} apart, mean {mean}");
 }

@@ -377,20 +377,28 @@ fn upload(
     }
 }
 
-static REQUESTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(source::NONE);
+/// What each atmosphere row that brings a night sky wants drawn.
+static REQUESTED: Mutex<std::collections::BTreeMap<u32, u32>> =
+    Mutex::new(std::collections::BTreeMap::new());
 
-/// Publishes the source the level's sky wants drawn. The atmosphere row
-/// carries only the code to the shader, so the component announces it here
-/// when it derives its row (a level has one sky) and the composite pass reads
-/// it with [`requested`] to keep the right panorama resident.
-pub fn set_requested(code: u32) {
-    let previous = REQUESTED.swap(code, std::sync::atomic::Ordering::Relaxed);
-    if previous != code {
-        tracing::info!("sky texture requested: {previous:#x} -> {code:#x}");
+/// Publishes the source atmosphere row `row` wants drawn (`None`: it brings no
+/// night sky, or is gone). The row carries only the code to the shader, so
+/// the component announces it here when it derives its row, and the composite
+/// pass reads [`requested`] to keep the right panorama resident.
+pub fn set_requested(row: u32, source: Option<u32>) {
+    let mut wanted = REQUESTED.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = match source {
+        Some(code) => wanted.insert(row, code),
+        None => wanted.remove(&row),
+    };
+    if previous != source {
+        tracing::info!("sky texture requested by row {row}: {previous:x?} -> {source:x?}");
     }
 }
 
-/// The source last published with [`set_requested`].
+/// The source the level's night sky wants: the first row's that brings one,
+/// the row the shader takes the night sky from (`resolve`).
 pub fn requested() -> u32 {
-    REQUESTED.load(std::sync::atomic::Ordering::Relaxed)
+    let wanted = REQUESTED.lock().unwrap_or_else(|e| e.into_inner());
+    wanted.values().next().copied().unwrap_or(source::NONE)
 }
