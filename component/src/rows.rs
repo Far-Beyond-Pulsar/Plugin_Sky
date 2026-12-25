@@ -176,12 +176,12 @@ mod tests {
     #[test]
     fn the_aerial_perspective_start_reaches_the_row() {
         let mut atmosphere = AtmosphereComponent::default();
-        assert_eq!(atmosphere.aerial_perspective_start_m, 100.0);
+        assert_eq!(atmosphere.aerial_haze_start_m, 100.0);
         assert_eq!(
             atmosphere.to_row().aerial_start_km,
             helio_pass_sky::AERIAL_START_KM
         );
-        atmosphere.aerial_perspective_start_m = 250.0;
+        atmosphere.aerial_haze_start_m = 250.0;
         let row = atmosphere.to_row();
         assert!((row.aerial_start_km - 0.25).abs() < 1e-6);
         assert_eq!(
@@ -189,7 +189,7 @@ mod tests {
             row.aerial_start_km
         );
         assert!(
-            (AtmosphereComponent::from_row(&row).aerial_perspective_start_m - 250.0).abs() < 1e-3
+            (AtmosphereComponent::from_row(&row).aerial_haze_start_m - 250.0).abs() < 1e-3
         );
     }
 

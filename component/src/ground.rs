@@ -86,7 +86,7 @@ pub fn sky_for_air(
         ground_albedo: sky.ground_albedo,
         below_horizon: sky.below_horizon,
         aerial_perspective_density: sky.aerial_perspective_density,
-        aerial_perspective_start_m: sky.aerial_perspective_start_m,
+        aerial_haze_start_m: sky.aerial_haze_start_m,
         rayleigh_scattering: times(
             preset.rayleigh_scattering,
             tint.map(|t| t.max(0.0) * density),

@@ -110,8 +110,10 @@ pub struct AtmosphereComponent {
     /// of surfaces begins; nearer surfaces are seen clear (0: from the camera
     /// on). The haze is sunlit air and does not know a roof's shadow, so a
     /// start of 0 glows inside dark rooms.
+    // (Its first name, `aerial_perspective_start_m`, was saved in levels as
+    // the 0 nobody chose; under this one they take the default.)
     #[property(min = 0.0, max = 100000.0, step = 1.0, category = "Atmosphere")]
-    pub aerial_perspective_start_m: f32,
+    pub aerial_haze_start_m: f32,
     /// Molecular (Rayleigh) scattering at the surface: what makes the sky blue.
     #[property(category = "Scattering")]
     pub rayleigh_scattering: [f32; 3],
@@ -370,7 +372,7 @@ impl AtmosphereComponent {
             },
             sun_angular_radius_deg: row.sun_angular_radius.to_degrees(),
             aerial_perspective_density: row.aerial_extra_density + 1.0,
-            aerial_perspective_start_m: row.aerial_start_km * 1000.0,
+            aerial_haze_start_m: row.aerial_start_km * 1000.0,
             rayleigh_scattering: row.rayleigh_scattering,
             rayleigh_scale_height_km: row.rayleigh_scale_height,
             mie_scattering: row.mie_scattering,
@@ -603,7 +605,7 @@ impl AtmosphereComponent {
             sky_texture_pitch: self.sky_texture_pitch_deg.to_radians(),
             sky_texture_roll: self.sky_texture_roll_deg.to_radians(),
             aerial_extra_density: self.aerial_perspective_density.max(0.0) - 1.0,
-            aerial_start_km: self.aerial_perspective_start_m.max(0.0) * 0.001,
+            aerial_start_km: self.aerial_haze_start_m.max(0.0) * 0.001,
             sun_light: self.sun_light,
             clouds_unshaded_sun: u32::from(!self.clouds_shade_the_sun),
             miss_ground_black: u32::from(self.below_horizon == BelowHorizon::Black),
