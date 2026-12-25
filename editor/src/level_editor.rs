@@ -2,11 +2,12 @@
 //! Settings section, which the plugin's root registers through the level
 //! editor's extension points (`ui_level_editor::extend`).
 //!
-//! A level has one sky: its `AtmosphereComponent` ([`sky_component::level_atmosphere`]).
-//! Without one the sky renders black. The section shows the sky's
-//! properties when the level has one and a button that creates it (with a
-//! sun, the clear-day starter setup when the lights offer it) when it does
-//! not.
+//! A level has one sky over its ground: an `AtmosphereComponent`
+//! ([`sky_component::level_atmosphere`]). Without one the sky renders black.
+//! The section shows that sky's properties when the level has one and a
+//! button that creates it (with a sun, the clear-day starter setup when the
+//! lights offer it) when it does not. The airs around a level's planets are
+//! their planets' components, edited where the planet is.
 
 use sky_component::AtmosphereComponent;
 use ui_level_editor::LevelEditorState;

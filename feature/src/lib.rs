@@ -10,7 +10,8 @@
 //! and the clouds in front of both. Without an atmosphere row none draws
 //! anything, and the sky stays the graph's black background.
 //!
-//! A scene has one sky, its atmosphere; its clouds are the row's cloud layer
+//! The frame's sky is the atmosphere the camera is in, or the largest in view
+//! ([`atmosphere`]); its clouds are the row's cloud layer
 //! ([`CloudLayer`], the [`clouds`] module).
 
 mod row;
