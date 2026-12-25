@@ -620,6 +620,7 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
     var m2 = vec4<f32>(0.0);
     var w_sum = 0.0;
     var has_compat = false;
+    var nearest = CLOUD_UNLIMITED;
     var all_low = vec4<f32>(1e9);
     var all_high = vec4<f32>(-1e9);
     var all_mean = vec4<f32>(0.0);
@@ -627,7 +628,8 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var k = 0; k < 9; k++) {
         let q = centre + vec2<i32>(k % 3 - 1, k / 3 - 1);
         let s = load_trace(q);
-        let d_lim = load_trace_depth(q).y;
+        let d = load_trace_depth(q);
+        let d_lim = d.y;
         all_low = min(all_low, s);
         all_high = max(all_high, s);
         all_mean += s;
@@ -635,6 +637,7 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
         let w = cloud_limit_match(limit, d_lim);
         if w > 0.25 {
             has_compat = true;
+            if s.a > 1e-4 { nearest = min(nearest, d.x); }
             low = min(low, s);
             high = max(high, s);
             mean += s * w;
@@ -657,8 +660,11 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
         box_max = min(all_high, mu + sigma * CLOUD_CLAMP_SIGMA) + vec4<f32>(1e-3);
     }
     // Where the clouds were last frame: their front along this pixel's ray.
+    // Beside a cloud it is that cloud's. What is behind it moves differently
+    // when the eye does, and the last frame's edge would be found again there,
+    // from every second pixel.
     let camera = cameras[0];
-    let seen_at = min(front, 1.0e4);
+    let seen_at = min(select(nearest, front, placed), min(limit, 1.0e4));
     let world = camera.position_near.xyz + ray.xyz * (seen_at * 1000.0);
     let clip = camera.prev_view_proj * vec4<f32>(world, 1.0);
     let prev_uv = helio_ndc_to_uv(clip.xy / clip.w);

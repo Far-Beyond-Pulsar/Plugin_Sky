@@ -98,3 +98,36 @@ fn a_cloud_is_as_bright_on_either_side_of_where_its_light_is_coarser() {
     // with the near clouds' steps everywhere 1.04.
     assert!((0.85..1.15).contains(&step), "{step}");
 }
+
+/// A cloud's edge is found in the last frame where the cloud was, not where
+/// the ground behind it was: no row of steps trails it as the eye moves.
+#[test]
+fn a_clouds_edge_is_smooth_while_the_eye_flies() {
+    if gpu().is_none() {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    }
+    let view = View {
+        side: 512,
+        fov_y: 0.8,
+        pitch: -0.35,
+    };
+    let eye = Vec3::Y * 9000.0;
+    // One cloud and the ground around it.
+    let cloud = |flown| {
+        let picture = seen(view, eye, flown);
+        let rows = (290..418).flat_map(|y| picture[y * 512..][..192].to_vec());
+        rows.map(|pixel| pixel[1]).collect::<Vec<_>>()
+    };
+    let still = cloud(Vec3::ZERO);
+    let mean = still.iter().sum::<f32>() / still.len() as f32;
+    for flown in [Vec3::Y * 100.0, Vec3::NEG_Z * 100.0] {
+        let picture = cloud(flown);
+        let trail = picture.iter().zip(&still);
+        let trail = trail.filter(|(a, b)| *a - *b > 0.2 * mean).count();
+        println!("{flown} m a frame: {trail} pixels trail the cloud");
+        // None as it is; 303 and 120 with the last frame looked up behind the
+        // cloud's edge.
+        assert!(trail < 30, "{flown} m a frame: {trail} pixels");
+    }
+}
