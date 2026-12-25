@@ -23,9 +23,8 @@
 //! frame while it evolves) and, each frame, the clouds' shadow:
 //! orthographic maps along the sun around the camera, a near cascade
 //! marching the billows and a far one out to the horizon taking the
-//! weather's cover ([`CLOUD_SHADOW_MAP`], a Beer shadow map, and
-//! [`CLOUD_SHADOW_FRAME`]), published as the frame's sun transmittance
-//! ([`SUN_TRANSMITTANCE`]). Passes lighting anything under the clouds opt
+//! weather's cover: a Beer shadow map, the high part of the frame's sun
+//! transmittance ([`sun_transmittance`]). Passes lighting anything under the clouds opt
 //! into the frame's snippet (`//!use sun_transmittance`) and multiply the
 //! sun by `sun_transmittance_at(p)`, as the volumetric fog's shafts and the
 //! GI probes' hits do, knowing nothing of the sky.
@@ -60,17 +59,11 @@ use crate::atmosphere::{
 };
 use crate::steps::Steps;
 
-use helio_frame_api::lighting::sun_transmittance::{
-    FORMAT as CLOUD_SHADOW_FORMAT, FRAME_BYTES as CLOUD_SHADOW_FRAME_BYTES,
-    SNIPPET as CLOUD_SHADOW_SNIPPET,
-};
+use helio_frame_api::lighting::sun_transmittance::HIGH_SIDE;
 pub use helio_frame_api::lighting::{
     DIRECTIONAL_VISIBILITY, DIRECTIONAL_VISIBILITY_LIGHTS, SUN_VISIBILITY,
 };
 
-/// Texels along each side of each of the shadow map's cascades (the map is
-/// two of them wide).
-pub const CLOUD_SHADOW_SIDE: u32 = 256;
 /// Marker opting a shader into [`CLOUDS_SNIPPET`].
 pub const CLOUDS_MARKER: &str = "//!use atmosphere_clouds";
 /// The clouds' density and phase (`shaders/clouds_common.wgsl`).
@@ -138,8 +131,16 @@ pub struct CloudVolumePorts {
 impl Ports for CloudVolumePorts {
     fn declare(io: &mut Io) -> Self {
         Self {
-            shadow_map: io.publish("sun_transmittance_map", sun_transmittance::MAP),
-            shadow_frame: io.publish("sun_transmittance_frame", sun_transmittance::FRAME),
+            shadow_map: io.modify(
+                "sun_transmittance_map",
+                sun_transmittance::MAP,
+                Access::StorageWrite,
+            ),
+            shadow_frame: io.modify(
+                "sun_transmittance_frame",
+                sun_transmittance::FRAME,
+                Access::StorageReadWrite,
+            ),
             planet_weather: io.publish(
                 "atmosphere_cloud_planet_weather",
                 ATMOSPHERE_CLOUD_PLANET_WEATHER,
@@ -403,19 +404,19 @@ pub(crate) struct CloudVolumes {
     /// and whether this frame rebuilds the map whole.
     plan: wgpu::Buffer,
     frames: u32,
-    shadow_map: wgpu::TextureView,
-    shadow_frame: wgpu::Buffer,
     shadow: [Dispatch; 2],
 }
 
 impl CloudVolumes {
     /// The clouds' volumes and their weather and shadow kernels over the
-    /// frame's sky (`frame`) and the sky's own layers (`layers`).
+    /// frame's sky (`frame`) and the sky's own layers (`layers`), the shadow
+    /// into the high part of `sun`.
     pub(crate) fn new(
         device: &wgpu::Device,
         frame: &wgpu::Buffer,
         layers: &wgpu::Buffer,
         plan: &wgpu::Buffer,
+        sun: &sun_transmittance::Maps,
         quality: CloudQuality,
     ) -> Self {
         let noise = helio_core::shader::module_with(
@@ -602,7 +603,8 @@ impl CloudVolumes {
                 SKY_SNIPPET,
                 SKY_LAYERS_SNIPPET,
                 CLOUDS_SNIPPET,
-                CLOUD_SHADOW_SNIPPET,
+                sun_transmittance::SNIPPET,
+                sun_transmittance::WRITER_SNIPPET,
             ],
         );
         let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -613,36 +615,11 @@ impl CloudVolumes {
                 sampled(2, d3),
                 sampled(3, d3),
                 sampler_entry(4),
-                storage_texture(5, CLOUD_SHADOW_FORMAT, wgpu::TextureViewDimension::D2),
+                storage_texture(5, sun_transmittance::FORMAT, wgpu::TextureViewDimension::D2),
                 buffer(6, wgpu::BufferBindingType::Storage { read_only: false }),
                 sampled(8, wgpu::TextureViewDimension::Cube),
                 buffer(9, wgpu::BufferBindingType::Storage { read_only: true }),
             ],
-        });
-        let shadow_map = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("Cloud shadow map"),
-                size: wgpu::Extent3d {
-                    width: 2 * CLOUD_SHADOW_SIDE,
-                    height: CLOUD_SHADOW_SIDE,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: CLOUD_SHADOW_FORMAT,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            })
-            .create_view(&Default::default());
-        let shadow_frame = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Cloud shadow frame"),
-            size: CLOUD_SHADOW_FRAME_BYTES,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::UNIFORM
-                | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
         });
         let sampler = noise_sampler(device);
         let view = wgpu::BindingResource::TextureView;
@@ -656,8 +633,8 @@ impl CloudVolumes {
                 (2, view(&shape)),
                 (3, view(&detail)),
                 (4, wgpu::BindingResource::Sampler(&sampler)),
-                (5, view(&shadow_map)),
-                (6, shadow_frame.as_entire_binding()),
+                (5, view(&sun.map)),
+                (6, sun.frame.as_entire_binding()),
                 (8, view(&planet_weather)),
                 (9, layers.as_entire_binding()),
             ],
@@ -685,11 +662,7 @@ impl CloudVolumes {
                     &quality.shadow_constants(),
                 ),
                 group: shadow_group,
-                groups: [
-                    (2 * CLOUD_SHADOW_SIDE).div_ceil(8),
-                    CLOUD_SHADOW_SIDE.div_ceil(8),
-                    1,
-                ],
+                groups: [(2 * HIGH_SIDE).div_ceil(8), HIGH_SIDE.div_ceil(8), 1],
             },
         ];
         Self {
@@ -703,8 +676,6 @@ impl CloudVolumes {
             bake_params,
             plan: plan.clone(),
             frames: 0,
-            shadow_map,
-            shadow_frame,
             shadow,
         }
     }
@@ -732,15 +703,6 @@ impl CloudVolumes {
         (whole, [whole[0], rows.div_ceil(8), whole[2]])
     }
 
-    /// The map's frame, zeroed while no atmosphere is active.
-    pub(crate) fn shadow_frame(&self) -> &wgpu::Buffer {
-        &self.shadow_frame
-    }
-
-    /// The shadow map itself (`sun_transmittance::FORMAT`).
-    pub(crate) fn shadow_map(&self) -> &wgpu::TextureView {
-        &self.shadow_map
-    }
     /// Builds the noise (the first time) and this frame's shadow map, after
     /// the atmosphere's frame is resolved.
     pub(crate) fn record(&mut self, steps: &mut Steps<'_, '_>) {
@@ -774,8 +736,6 @@ impl CloudVolumes {
     }
 
     pub(crate) fn publish(&self, io: &CloudVolumePorts, ports: &mut PassIo<'_>) {
-        ports.publish_view(io.shadow_map, &self.shadow_map);
-        ports.publish_buffer(io.shadow_frame, &self.shadow_frame);
         ports.publish_view(io.planet_weather, &self.planet_weather);
         ports.publish_view(io.weather, &self.weather);
         ports.publish_view(io.shape, &self.shape);
@@ -906,7 +866,7 @@ impl CloudTracePass {
                 SKY_LAYERS_SNIPPET,
                 CLOUDS_SNIPPET,
                 SKY_TABLE_SNIPPET,
-                CLOUD_SHADOW_SNIPPET,
+                sun_transmittance::SNIPPET,
                 sampling::HASH_SNIPPET,
                 sampling::SNIPPET,
             ],

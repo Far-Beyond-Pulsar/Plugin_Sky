@@ -376,7 +376,13 @@ fn observed(
     });
     let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut graph = RenderGraph::new(&gpu.device, &gpu.queue);
-    graph.add_pass(Box::new(AtmospherePass::new(&gpu.device)));
+    let maps = sun_transmittance::Maps::new(&gpu.device, Vec::new());
+    graph.add_pass(Box::new(sun_transmittance::MapsPass::new(maps.clone())));
+    graph.add_pass(Box::new(AtmospherePass::shadowing(
+        &gpu.device,
+        Default::default(),
+        maps,
+    )));
     let (decls, io) = ProbePorts::declared(Vec::new());
     graph.add_pass(Box::new(Probe {
         decls,
@@ -757,7 +763,13 @@ fn atmosphere_selects_sun_by_light_id_and_falls_back_to_brightest() {
             ),
         ]);
         let mut graph = RenderGraph::new(&gpu.device, &gpu.queue);
-        graph.add_pass(Box::new(AtmospherePass::new(&gpu.device)));
+        let maps = sun_transmittance::Maps::new(&gpu.device, Vec::new());
+        graph.add_pass(Box::new(sun_transmittance::MapsPass::new(maps.clone())));
+        graph.add_pass(Box::new(AtmospherePass::shadowing(
+            &gpu.device,
+            Default::default(),
+            maps,
+        )));
         graph.lock(16, 16);
         let tex = |format| {
             gpu.device
