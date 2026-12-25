@@ -17,7 +17,6 @@ use helio_frame_api::lighting::sky::{
 };
 use helio_frame_api::lighting::sun_transmittance;
 use helio_light_api::{DirectionalLight, DirectionalLights, DIRECTIONAL_LIGHTS};
-use helio_pass_sky::clouds::{CLOUD_SHADOW_FRAME, CLOUD_SHADOW_MAP};
 use helio_pass_sky::{AtmospherePass, AtmosphereRow, CloudLayer, PlanetWeather};
 
 /// Directions of the sphere each pose is judged at.
@@ -109,8 +108,8 @@ impl RenderPass for Probe {
             SKY_FRAME,
             SKY_VIEW,
             SKY_RADIANCE,
-            CLOUD_SHADOW_MAP,
-            CLOUD_SHADOW_FRAME,
+            sun_transmittance::MAP,
+            sun_transmittance::FRAME,
         ]
     }
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
@@ -125,8 +124,8 @@ impl RenderPass for Probe {
             .get(helio_core::ResourceKey::<&wgpu::TextureView>::new(
                 SKY_RADIANCE,
             ));
-        let clouds = ctx.registry.texture_binding(CLOUD_SHADOW_MAP);
-        let clouds_frame = ctx.registry.buffer_binding(CLOUD_SHADOW_FRAME);
+        let clouds = ctx.registry.texture_binding(sun_transmittance::MAP);
+        let clouds_frame = ctx.registry.buffer_binding(sun_transmittance::FRAME);
         let (Some(frame), Some(view), Some(table), Some(clouds), Some(clouds_frame)) =
             (frame, view, table, clouds, clouds_frame)
         else {

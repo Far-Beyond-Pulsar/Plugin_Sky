@@ -46,7 +46,7 @@
 //!
 //! The row's cloud fields describe its clouds ([`CloudLayer`], the
 //! [`crate::clouds`] module): the pass builds their noise and, each frame,
-//! their shadow along the sun (`cloud_shadow_map`, `cloud_shadow_frame`).
+//! their shadow along the sun (the high part of the frame's sun transmittance).
 //!
 //! [`AtmosphereCompositePass`] runs after opaque lighting: the sky and the
 //! sun's disk where no geometry is, aerial perspective where it is, and the
@@ -65,7 +65,6 @@ use pulsar_scenedb::gpu::BufferKey;
 use crate::clouds::{
     CloudVolumes, ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH, ATMOSPHERE_CLOUD_DETAIL,
     ATMOSPHERE_CLOUD_PLANET_WEATHER, ATMOSPHERE_CLOUD_SHAPE, ATMOSPHERE_CLOUD_WEATHER,
-    CLOUD_SHADOW_FRAME, CLOUD_SHADOW_MAP,
 };
 use crate::steps::Steps;
 
@@ -78,6 +77,7 @@ pub use helio_frame_api::lighting::sky::{
     SKY_RADIANCE_SNIPPET, SKY_SNIPPET, SKY_TABLE, SKY_TABLE_BYTES, SKY_TABLE_ENTRIES,
     SKY_TABLE_MARKER, SKY_TABLE_SNIPPET, SKY_VIEW, SKY_VIEW_SIZE,
 };
+use helio_frame_api::lighting::sun_transmittance;
 /// Graph key of the sky's own layers (`SkyLayersFrame` in
 /// `shaders/sky_layers.wgsl`): its clouds, the planet's weather, its night
 /// sky and panorama, and where the wind has carried the clouds. Resolved
@@ -107,7 +107,7 @@ pub const LUT_SNIPPETS: [helio_core::shader::ShaderSnippet; 4] = [
     SKY_LAYERS_SNIPPET,
     helio_light_api::LIGHT_LIST_SNIPPET,
     // The clouds' shadow along the sun, for the aerial kernel.
-    helio_frame_api::lighting::sun_transmittance::SNIPPET,
+    sun_transmittance::SNIPPET,
 ];
 const _: () = assert!(
     std::mem::size_of::<AtmosphereRow>() as u64 == SKY_MEDIUM_BYTES + SKY_LAYERS_PARAMS_BYTES
@@ -339,6 +339,10 @@ pub struct AtmospherePass {
     plan: wgpu::Buffer,
     plan_group: wgpu::BindGroup,
     clouds: CloudVolumes,
+    /// The frame's sun transmittance, whose high part is the clouds' shadow,
+    /// and whether this pass publishes it.
+    sun: sun_transmittance::Maps,
+    publishes_sun: bool,
 }
 
 impl AtmospherePass {
@@ -346,8 +350,20 @@ impl AtmospherePass {
         Self::with_cloud_quality(device, crate::CloudQuality::default())
     }
 
-    /// The pass marching the clouds' shadow map as finely as `quality`.
+    /// The pass marching the clouds' shadow map as finely as `quality`, the
+    /// only writer of the frame's sun transmittance.
     pub fn with_cloud_quality(device: &wgpu::Device, quality: crate::CloudQuality) -> Self {
+        let sun = sun_transmittance::Maps::new(device, Vec::new());
+        Self::shadowing(device, quality, (sun, true))
+    }
+
+    /// The pass writing the clouds' shadow into the graph's sun transmittance
+    /// (`sun_transmittance::request`), and publishing it if it is the one to.
+    pub fn shadowing(
+        device: &wgpu::Device,
+        quality: crate::CloudQuality,
+        (sun, publishes_sun): (sun_transmittance::Maps, bool),
+    ) -> Self {
         let module = helio_core::shader::module_with(
             device,
             "Atmosphere LUTs",
@@ -535,7 +551,7 @@ impl AtmospherePass {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let clouds = CloudVolumes::new(device, &frame, &layers, &plan, quality);
+        let clouds = CloudVolumes::new(device, &frame, &layers, &plan, &sun, quality);
         // An atmosphere's own tables: the frame's sky's, then the shells'.
         let mut kernels = Vec::new();
         let own: [_; AIRS as usize] = std::array::from_fn(|air| {
@@ -623,9 +639,9 @@ impl AtmospherePass {
                     // frame's map; its frame says when there is none).
                     (
                         buffer_entry(12, compute, storage(true)),
-                        clouds.shadow_frame().as_entire_binding(),
+                        sun.frame.as_entire_binding(),
                     ),
-                    (sampled_texture(13, compute, d2), view(clouds.shadow_map())),
+                    (sampled_texture(13, compute, d2), view(&sun.map)),
                 ],
                 // A workgroup a column.
                 [AERIAL, AERIAL, 1],
@@ -732,6 +748,8 @@ impl AtmospherePass {
             plan,
             plan_group,
             clouds,
+            sun,
+            publishes_sun,
         }
     }
 
@@ -780,8 +798,8 @@ impl RenderPass for AtmospherePass {
             SKY_VIEW,
             SKY_AERIAL,
             SKY_AERIAL_TRANSMITTANCE,
-            CLOUD_SHADOW_MAP,
-            CLOUD_SHADOW_FRAME,
+            sun_transmittance::MAP,
+            sun_transmittance::FRAME,
             ATMOSPHERE_CLOUD_PLANET_WEATHER,
             ATMOSPHERE_CLOUD_WEATHER,
             ATMOSPHERE_CLOUD_SHAPE,
@@ -808,7 +826,7 @@ impl RenderPass for AtmospherePass {
             // Consumers read "no atmosphere" from the frame, and no clouds'
             // shadow.
             ctx.write_buffer(&self.frame, 0, &[0u8; 16]);
-            ctx.write_buffer(self.clouds.shadow_frame(), 0, &[0u8; 16]);
+            ctx.write_buffer(&self.sun.frame, 0, &[0u8; 16]);
         }
         if active {
             self.clouds.prepare(ctx);
@@ -973,6 +991,9 @@ impl RenderPass for AtmospherePass {
         let active: bool = self.active;
         frame.write(ResourceKey::new("atmosphere_active"), active, "Atmosphere");
         self.clouds.publish(frame);
+        if self.publishes_sun {
+            sun_transmittance::publish(&self.sun, frame, "Atmosphere");
+        }
     }
 }
 

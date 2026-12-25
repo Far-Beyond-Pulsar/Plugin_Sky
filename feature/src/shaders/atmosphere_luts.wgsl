@@ -57,7 +57,7 @@ struct Resolve {
 @group(1) @binding(14) var<storage, read> lut_air: SkyAir;
 // The aerial volume's transmittance per channel (`SKY_AERIAL_TRANSMITTANCE`).
 @group(1) @binding(11) var aerial_transmittance_out: texture_storage_3d<rgba16float, write>;
-// The clouds' shadow along the sun (`sun_transmittance_at`; last frame's map).
+// The clouds' shadow along the sun (`sun_transmittance_high`; last frame's map).
 @group(1) @binding(12) var<storage, read> sun_transmittance_frame: SunTransmittanceFrame;
 @group(1) @binding(13) var sun_transmittance_map: texture_2d<f32>;
 
@@ -554,7 +554,7 @@ fn aerial_kernel(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation
                 // step's middle (camera-relative metres); without a shadow map, 1.
                 var lit = 1.0;
                 if i == 0u {
-                    lit = sun_transmittance_at(d * ((a + b) * 500.0));
+                    lit = sun_transmittance_high(d * ((a + b) * 500.0));
                 }
                 own.radiance += s.radiance * frame.directional_lights[base + 1u].rgb * lit;
                 if i == 0u { own.transmittance = s.transmittance; }
