@@ -313,7 +313,10 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
         let h_x = (r_x - c.inner) * c.inv_thickness;
         if h_x <= 0.0 || h_x >= 1.0 { continue; }
         if weather_age >= reuse {
-            weather = cloud_weather_at(c, x * (c.inner / r_x), footprint);
+            // Of the middle of the steps that share it: their first step's
+            // would lay the clouds' edges behind where they are.
+            let middle = cloud_point(c, eye + d * (t + 0.5 * (reuse - 1.0) * dt));
+            weather = cloud_weather_at(c, middle * (c.inner / length(middle)), footprint);
             weather_age = 0.0;
         }
         weather_age += 1.0;
@@ -563,17 +566,19 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
     // fronts average by opacity among depth-compatible taps.
     let fw = select(bil, cw, cw_sum > 1e-4) * vec4<f32>(c00.a, c10.a, c01.a, c11.a);
     let opacity_sum = fw.x + fw.y + fw.z + fw.w;
+    var placed = opacity_sum > 1e-4;
     let interp_front = select(
         limit,
         dot(fw, vec4<f32>(td00.x, td10.x, td01.x, td11.x)) / max(opacity_sum, 1e-6),
-        opacity_sum > 1e-4,
+        placed,
     );
     let traced = all(p % 2u == params.sub);
     var current = interp_color;
     var front = interp_front;
     if traced {
         current = c00;
-        front = select(limit, td00.x, c00.a > 1e-4);
+        placed = c00.a > 1e-4;
+        front = select(limit, td00.x, placed);
     }
     // Depth-aware variance-clipped neighbourhood bounds around the pixel:
     // prevents empty foreground-terrain traces from pulling cloud bounds to
@@ -657,8 +662,10 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
             let history_front = select(front, h_front_sum / max(h_front_w, 1e-6), h_front_w > 1e-4);
             let keep = select(CLOUD_HISTORY_NONTRACED_WEIGHT, CLOUD_HISTORY_WEIGHT, traced) * compat_sum;
             color = mix(current, history, keep);
-            // Fronts blend with the same temporal weights as colour.
-            let mine = (1.0 - keep) * current.a;
+            // Fronts blend with the same temporal weights as colour. The limit
+            // that stands for no front is none: a trace too thin to place would
+            // carry the clouds' edge towards it, behind what they hide.
+            let mine = select(0.0, (1.0 - keep) * current.a, placed);
             let theirs = keep * history.a;
             if mine + theirs > 1e-4 {
                 out_front = (mine * front + theirs * history_front) / (mine + theirs);

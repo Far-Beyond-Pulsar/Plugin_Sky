@@ -6,18 +6,22 @@ use std::sync::Arc;
 
 use helio_core::graph::ports::{Io, Opt, Port, PortDecl, Texture};
 use helio_core::{PassContext, PassIo, PortReads, RenderPass, Result as HelioResult};
+use helio_frame_api::rays::stream::SceneRay;
 use helio_frame_api::sampling;
 use helio_light_api::DirectionalLight;
 use helio_pass_sky::clouds::{ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH};
 use helio_pass_sky::{AtmosphereRow, CloudLayer, CloudTracePass, PlanetWeather};
 
-mod common;
-use common::{gpu, read, sun, Frames};
+use wgpu::util::DeviceExt;
 
-/// The clouds' pixels along a side: half the frame's (`Frames`).
-const SIDE: u32 = 8;
+mod common;
+use common::quadrature::Quadrature;
+use common::{gpu, read, sun, Frames, View};
+
 /// Frames drawn: the reconstruction keeps none of what came before them.
 const SETTLED: u32 = 64;
+/// Metres the eye is up.
+const EYE: f32 = 2.0;
 
 const COPY: &str = r#"
 @group(0) @binding(0) var colour: texture_2d<f32>;
@@ -25,20 +29,20 @@ const COPY: &str = r#"
 @group(0) @binding(2) var<storage, read_write> copied: array<vec4<f32>>;
 @compute @workgroup_size(8, 8)
 fn copy(@builtin(global_invocation_id) id: vec3<u32>) {
-    let i = 2u * (id.y * 8u + id.x);
+    let i = 2u * (id.y * textureDimensions(colour).x + id.x);
     copied[i] = textureLoad(colour, id.xy, 0);
     copied[i + 1u] = textureLoad(depth, id.xy, 0);
 }
 "#;
 
-/// The frame's noise, all of one value: every ray starts alike.
-struct Still {
+/// The frame's noise.
+struct Noise {
     decls: Vec<PortDecl>,
     port: Port<Texture>,
     noise: wgpu::TextureView,
 }
 
-impl Still {
+impl Noise {
     fn new(noise: wgpu::TextureView) -> Self {
         let mut io = Io::default();
         Self {
@@ -49,7 +53,7 @@ impl Still {
     }
 }
 
-impl RenderPass for Still {
+impl RenderPass for Noise {
     fn name(&self) -> &'static str {
         "CloudTestNoise"
     }
@@ -70,6 +74,8 @@ struct Copy {
     /// The colour and the depths.
     clouds: [Opt<Texture>; 2],
     pipeline: wgpu::ComputePipeline,
+    /// The clouds' pixels along a side: half the frame's.
+    side: u32,
     copied: wgpu::Buffer,
     frames: Arc<AtomicU32>,
 }
@@ -99,24 +105,30 @@ impl RenderPass for Copy {
         let mut pass = cmds.begin_compute_pass(&Default::default());
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, Some(&group), &[]);
-        pass.dispatch_workgroups(1, 1, 1);
+        pass.dispatch_workgroups(self.side.div_ceil(8), self.side.div_ceil(8), 1);
         self.frames.fetch_add(1, Ordering::Release);
         Ok(())
     }
 }
 
 /// The clouds of `row` under `suns`: each pixel's colour and opacity, and its
-/// distances (km).
-fn seen(row: AtmosphereRow, suns: &[DirectionalLight]) -> Vec<[[f32; 4]; 2]> {
+/// distances (km). `noise`: what a texel of the frame's noise holds.
+fn seen(
+    row: AtmosphereRow,
+    view: View,
+    suns: &[DirectionalLight],
+    noise: impl Fn(u32) -> u8,
+) -> Vec<[[f32; 4]; 2]> {
     let gpu = gpu().expect("checked by the caller");
     let device = &gpu.device;
+    let side = view.side / 2;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("CloudTestCopy"),
         source: wgpu::ShaderSource::Wgsl(COPY.into()),
     });
     let copied = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("CloudTestCopy"),
-        size: u64::from(SIDE * SIDE) * 32,
+        size: u64::from(side * side) * 32,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
@@ -134,36 +146,58 @@ fn seen(row: AtmosphereRow, suns: &[DirectionalLight]) -> Vec<[[f32; 4]; 2]> {
             compilation_options: Default::default(),
             cache: None,
         }),
+        side,
         copied: copied.clone(),
         frames: frames.clone(),
     };
-    let noise = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("CloudTestNoise"),
-        size: wgpu::Extent3d {
-            width: sampling::SIZE,
-            height: sampling::SIZE,
-            depth_or_array_layers: sampling::FRAMES,
+    let texels: Vec<u8> = (0..sampling::SCALAR_BYTES as u32).map(noise).collect();
+    let noise = device.create_texture_with_data(
+        &gpu.queue,
+        &wgpu::TextureDescriptor {
+            label: Some("CloudTestNoise"),
+            size: wgpu::Extent3d {
+                width: sampling::SIZE,
+                height: sampling::SIZE,
+                depth_or_array_layers: sampling::FRAMES,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: sampling::SCALAR_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
         },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: sampling::SCALAR_FORMAT,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
+        wgpu::util::TextureDataOrder::LayerMajor,
+        &texels,
+    );
     let noise = noise.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     });
-    let mut drawn = Frames::new(gpu, row, 2.0, suns, |graph| {
-        graph.add_pass(Box::new(Still::new(noise)));
+    let mut drawn = Frames::seeing(gpu, row, EYE, view, suns, |graph| {
+        graph.add_pass(Box::new(Noise::new(noise)));
         graph.add_pass(Box::new(CloudTracePass::new(device)));
         graph.add_pass(Box::new(copy));
     });
     drawn.until(|| frames.load(Ordering::Acquire) >= SETTLED);
     let pixels = read(gpu, &copied);
     pixels.chunks(2).map(|p| [p[0], p[1]]).collect()
+}
+
+/// A bank of clouds just over the eye.
+fn bank() -> CloudLayer {
+    CloudLayer {
+        bottom_km: 0.03,
+        top_km: 0.07,
+        coverage: 1.0,
+        extinction: 600.0,
+        weather_km: 0.4,
+        shape_km: 0.1,
+        detail_km: 0.02,
+        weather: PlanetWeather::calm(),
+        ..CloudLayer::overcast()
+    }
 }
 
 /// What clouds hide is their own: as much with the sun up, with it under the
@@ -174,23 +208,14 @@ fn clouds_hide_as_much_whatever_lights_them() {
         eprintln!("no GPU adapter; skipping");
         return;
     }
-    let calm = |clouds| CloudLayer {
+    let sky = CloudLayer {
         weather: PlanetWeather::calm(),
-        ..clouds
-    };
-    // A sky of clouds, and a bank just over the eye.
-    let bank = CloudLayer {
-        bottom_km: 0.03,
-        top_km: 0.07,
-        coverage: 1.0,
-        extinction: 600.0,
-        weather_km: 0.4,
-        shape_km: 0.1,
-        detail_km: 0.02,
         ..CloudLayer::overcast()
     };
-    for (name, clouds) in [("sky", CloudLayer::overcast()), ("bank", bank)] {
-        let row = AtmosphereRow::earth().with_clouds(calm(clouds));
+    // Every ray starts alike.
+    let seen = |row, suns: &[DirectionalLight]| seen(row, View::default(), suns, |_| 0);
+    for (name, clouds) in [("sky", sky), ("bank", bank())] {
+        let row = AtmosphereRow::earth().with_clouds(clouds);
         let sunlit = seen(row, &[sun(50.0, 0.0, [1.0; 3])]);
         let hidden = sunlit.iter().filter(|pixel| pixel[0][3] > 0.9).count();
         assert!(hidden > 8, "{name}: clouds over {hidden} pixels");
@@ -212,4 +237,73 @@ fn clouds_hide_as_much_whatever_lights_them() {
             }
         }
     }
+}
+
+/// The clouds a view shows let through what their density says, their thin
+/// edges too, and stand where they are: what lies behind them is laid by that
+/// distance.
+#[test]
+fn clouds_are_as_thick_and_as_far_as_their_density_says() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let view = View {
+        side: 128,
+        fov_y: 0.8,
+        pitch: 1.0,
+    };
+    let clouds = CloudLayer {
+        kind: 0.85,
+        coverage: 0.6,
+        ..bank()
+    };
+    let row = AtmosphereRow::earth().with_clouds(clouds);
+    let drawn = seen(row, view, &[], |texel| {
+        sampling::hash(texel).to_le_bytes()[3]
+    });
+
+    let side = view.side / 2;
+    let rays: Vec<SceneRay> = (0..side * side)
+        .map(|i| {
+            let on =
+                |k: u32| ((k as f32 + 0.5) / side as f32 * 2.0 - 1.0) * (0.5 * view.fov_y).tan();
+            let ahead = glam::Vec3::new(on(i % side), -on(i / side), -1.0).normalize();
+            let ahead = glam::Quat::from_rotation_x(view.pitch) * ahead;
+            SceneRay::new([0.0, EYE, 0.0], 400.0, ahead.to_array(), 0)
+        })
+        .collect();
+    let rays = common::storage(gpu, "Cloud ways", bytemuck::cast_slice(&rays));
+    // A point every 20 cm.
+    let rows = 128;
+    let sum = Quadrature::new(&gpu.device, &rays, 1, side * side, rows);
+    let (depth, ran) = (sum.depth.clone(), sum.ran.clone());
+    Frames::seeing(gpu, row, EYE, view, &[], |graph| {
+        graph.add_pass(Box::new(sum))
+    })
+    .until(|| ran.load(Ordering::Acquire));
+    let exact = read(gpu, &depth);
+
+    let mut off = Vec::new();
+    for (i, (drawn, exact)) in drawn.iter().zip(exact.chunks(rows as usize)).enumerate() {
+        let [depth, far] = [0, 2].map(|k| exact.iter().map(|part| part[k]).sum::<f32>());
+        let through = (-depth).exp();
+        if !(0.02..0.98).contains(&through) {
+            continue;
+        }
+        // What is nearer weighs more in where they are drawn.
+        let (stands, far) = (drawn[1][0], far / depth);
+        assert!(
+            (0.8..1.1).contains(&(stands / far)),
+            "pixel {i}, {through} through: at {stands} km, not {far}"
+        );
+        if (0.1..0.9).contains(&through) {
+            off.push((1.0 - drawn[0][3] - through).abs());
+        }
+    }
+    let mean = off.iter().sum::<f32>() / off.len() as f32;
+    println!("{} pixels, off by {mean}", off.len());
+    assert!(off.len() > 500);
+    // The march's own steps are 0.013 off; the weather a step late, 0.031.
+    assert!(mean < 0.02, "{mean}");
 }

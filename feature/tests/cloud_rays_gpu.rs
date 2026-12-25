@@ -3,60 +3,24 @@
 //! device, the tracer answers a stream of rays, and as many get through as
 //! the density summed along their way says light does. Skipped without a GPU.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
-use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Texture};
-use helio_core::{PassContext, PassIo, PortReads, RenderPass, Result as HelioResult};
-use helio_frame_api::lighting::sky::SKY_FRAME;
+use helio_core::graph::ports::{Io, PortDecl};
+use helio_core::{PassContext, PassIo, RenderPass, Result as HelioResult};
 use helio_frame_api::rays::stream::{
-    self, RayClass, SceneHit, SceneRay, SceneSurface, Stream, StreamBuffers, StreamPorts, TracerId,
-};
-use helio_pass_sky::atmosphere::{SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_SNIPPET};
-use helio_pass_sky::clouds::{
-    ATMOSPHERE_CLOUD_DETAIL, ATMOSPHERE_CLOUD_PLANET_WEATHER, ATMOSPHERE_CLOUD_SHAPE,
-    ATMOSPHERE_CLOUD_WEATHER, CLOUDS_SNIPPET,
+    RayClass, SceneHit, SceneRay, SceneSurface, Stream, StreamBuffers, StreamPorts, TracerId,
 };
 use helio_pass_sky::rays::CloudRaysPass;
 use helio_pass_sky::{AtmosphereRow, CloudLayer, PlanetWeather};
 
 mod common;
+use common::quadrature::Quadrature;
 use common::{gpu, read, sun, Frames};
 
 /// Rays of each way: a share's deviation is at most 0.003.
 const EACH: u32 = 1 << 15;
-/// Points of each way's sum, a workgroup's of 64 rows each.
+/// Rows of each way's sum.
 const ROWS: u32 = 1 << 14;
-const POINTS: u32 = 16;
-
-/// The optical depth of each way (the first ray of its run): the layer's
-/// density by quadrature, the cirrus' depth where the way crosses its sheet.
-const QUADRATURE: &str = r#"
-@group(0) @binding(13) var<storage, read_write> depth: array<vec4<f32>>;
-@compute @workgroup_size(64)
-fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
-    clouds = cloud_layer_params(sky_frame.params, layers);
-    let ray = rays[id.y * EACH];
-    let o = from_planet(ray.origin);
-    let reach = ray.t_max * 0.001;
-    let part = reach / f32(ROWS * POINTS);
-    var sum = 0.0;
-    for (var i = 0u; i < POINTS; i++) {
-        let t = (f32(id.x * POINTS + i) + 0.5) * part;
-        sum += cloud_density(clouds, o + ray.dir * t, 0.0, true).x;
-    }
-    var sheet = 0.0;
-    if id.x == 0u && clouds.cirrus > 0.0 {
-        let met = ray_sphere(o, ray.dir, clouds.cirrus_radius);
-        for (var k = 0u; k < 2u; k++) {
-            if met[k] <= 0.0 || met[k] >= reach { continue; }
-            let x = o + ray.dir * met[k];
-            sheet += cirrus_depth(clouds, x, 0.0) / abs(dot(normalize(x), ray.dir));
-        }
-    }
-    depth[id.y * ROWS + id.x] = vec4<f32>(sum * part * clouds.extinction, sheet, 0.0, 0.0);
-}
-"#;
 
 /// The consumer: the same rays each frame, their hits emptied.
 struct Rays {
@@ -88,83 +52,6 @@ impl RenderPass for Rays {
     }
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
         self.buffers.clear(&mut ctx.graphics_cmds());
-        Ok(())
-    }
-}
-
-/// What of the sky the sum reads: its frame, its layers, and the clouds'
-/// weather and noise.
-struct SkyPorts {
-    buffers: [Port<Buffer>; 2],
-    volumes: [Port<Texture>; 4],
-}
-
-impl SkyPorts {
-    fn declare(io: &mut Io) -> Self {
-        Self {
-            buffers: [SKY_FRAME, SKY_LAYERS].map(|buffer| io.read(buffer.name, buffer)),
-            volumes: [
-                ATMOSPHERE_CLOUD_PLANET_WEATHER,
-                ATMOSPHERE_CLOUD_WEATHER,
-                ATMOSPHERE_CLOUD_SHAPE,
-                ATMOSPHERE_CLOUD_DETAIL,
-            ]
-            .map(|volume| io.read(volume.name, volume)),
-        }
-    }
-}
-
-/// Sums the density along each way, once the atmosphere has published it.
-struct Quadrature {
-    decls: Vec<PortDecl>,
-    sky: SkyPorts,
-    pipeline: wgpu::ComputePipeline,
-    sampler: wgpu::Sampler,
-    rays: wgpu::Buffer,
-    ways: u32,
-    depth: wgpu::Buffer,
-    ran: Arc<AtomicBool>,
-}
-
-impl RenderPass for Quadrature {
-    fn name(&self) -> &'static str {
-        "CloudTestQuadrature"
-    }
-    fn ports(&self) -> &[PortDecl] {
-        &self.decls
-    }
-    fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        if !ctx.written(self.sky.buffers[0]) {
-            return Ok(());
-        }
-        let [frame, layers] = self.sky.buffers.map(|port| ctx.buffer(port));
-        let textures = self.sky.volumes.map(|port| ctx.view(port));
-        let mut entries = vec![
-            (1, self.rays.as_entire_binding()),
-            (4, ctx.camera.as_entire_binding()),
-            (5, frame.as_entire_binding()),
-            (6, layers.as_entire_binding()),
-            (11, wgpu::BindingResource::Sampler(&self.sampler)),
-            (13, self.depth.as_entire_binding()),
-        ];
-        for (binding, view) in (7..).zip(&textures) {
-            entries.push((binding, wgpu::BindingResource::TextureView(view)));
-        }
-        let entries: Vec<_> = entries
-            .into_iter()
-            .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
-            .collect();
-        let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("CloudTestQuadrature"),
-            layout: &self.pipeline.get_bind_group_layout(0),
-            entries: &entries,
-        });
-        let mut cmds = ctx.graphics_cmds();
-        let mut pass = cmds.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, Some(&group), &[]);
-        pass.dispatch_workgroups(ROWS / 64, self.ways, 1);
-        self.ran.store(true, Ordering::Release);
         Ok(())
     }
 }
@@ -207,65 +94,14 @@ fn trace(clouds: CloudLayer, class: RayClass, ways: &[Way]) -> Vec<Met> {
     queue.write_buffer(&buffers.rays, 0, bytemuck::cast_slice(&rays));
     let (hits, surfaces) = (buffers.hits.clone(), buffers.surfaces.clone());
 
-    let source = format!(
-        "{}\nconst EACH: u32 = {EACH}u;\nconst ROWS: u32 = {ROWS}u;\nconst POINTS: u32 = {POINTS}u;\n{QUADRATURE}",
-        include_str!("../src/shaders/cloud_rays.wgsl")
-    );
-    let module = helio_core::shader::module_with(
-        device,
-        "Cloud quadrature",
-        &source,
-        &[
-            helio_frame_api::sampling::HASH_SNIPPET,
-            stream::SNIPPET,
-            helio_frame_api::gbuffer::SURFACE_SNIPPET,
-            stream::SURFACE_SNIPPET,
-            stream::MEDIUM_SNIPPET,
-            stream::MEDIUM_TRACK_SNIPPET,
-            SKY_SNIPPET,
-            SKY_LAYERS_SNIPPET,
-            CLOUDS_SNIPPET,
-        ],
-    );
-    let depth = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Cloud quadrature"),
-        size: u64::from(ROWS) * ways.len() as u64 * 16,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    let ran = Arc::new(AtomicBool::new(false));
-    let mut io = Io::default();
-    let quadrature = Quadrature {
-        sky: SkyPorts::declare(&mut io),
-        decls: io.into_ports(),
-        pipeline: device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Cloud quadrature"),
-            layout: None,
-            module: &module,
-            entry_point: Some("quadrature"),
-            compilation_options: Default::default(),
-            cache: None,
-        }),
-        sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            address_mode_w: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        }),
-        rays: buffers.rays.clone(),
-        ways: ways.len() as u32,
-        depth: depth.clone(),
-        ran: ran.clone(),
-    };
+    let sum = Quadrature::new(device, &buffers.rays, EACH, ways.len() as u32, ROWS);
+    let (depth, ran) = (sum.depth.clone(), sum.ran.clone());
     let tracer = CloudRaysPass::new(device, &stream, TracerId(3));
     let row = AtmosphereRow::earth().with_clouds(clouds);
     let mut frames = Frames::new(gpu, row, 2.0, &[sun(50.0, 0.0, [1.0; 3])], |graph| {
         graph.add_pass(Box::new(Rays::new(&stream, buffers)));
         graph.add_pass(Box::new(tracer));
-        graph.add_pass(Box::new(quadrature));
+        graph.add_pass(Box::new(sum));
     });
     frames.until(|| ran.load(Ordering::Acquire));
     // The tracer's pipeline may come later than the sum's.

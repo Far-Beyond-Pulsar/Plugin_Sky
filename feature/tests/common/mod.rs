@@ -2,6 +2,8 @@
 //! device, a sun, and [`Frames`] of a graph over one atmosphere's rows.
 #![allow(dead_code)] // Each test binary uses its own part.
 
+pub mod quadrature;
+
 use std::sync::Arc;
 
 use bytemuck::Zeroable;
@@ -123,6 +125,25 @@ pub fn sun_with_row(
     light
 }
 
+/// What a view shows: a square of `side` pixels, `fov_y` radians high, towards
+/// -z and up by `pitch` radians.
+#[derive(Clone, Copy)]
+pub struct View {
+    pub side: u32,
+    pub fov_y: f32,
+    pub pitch: f32,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            side: 16,
+            fov_y: 1.0,
+            pitch: 0.0,
+        }
+    }
+}
+
 /// A graph of the atmosphere's pass and a test's own after it, over one
 /// atmosphere row, seen from `eye_m` metres over the origin.
 pub struct Frames {
@@ -143,17 +164,31 @@ impl Frames {
         suns: &[DirectionalLight],
         add: impl FnOnce(&mut RenderGraph),
     ) -> Self {
+        Self::seeing(gpu, row, eye_m, View::default(), suns, add)
+    }
+
+    pub fn seeing(
+        gpu: &'static Gpu,
+        row: AtmosphereRow,
+        eye_m: f32,
+        view: View,
+        suns: &[DirectionalLight],
+        add: impl FnOnce(&mut RenderGraph),
+    ) -> Self {
         let mut lights = DirectionalLights::zeroed();
         lights.lights[..suns.len()].copy_from_slice(suns);
         lights.count = [suns.len() as u32, 0, 0, 0];
         let mut camera = GpuCameraUniforms::zeroed();
-        camera.view = glam::Mat4::IDENTITY.to_cols_array();
-        camera.proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.0, 0.1)
-            .to_cols_array();
-        camera.view_proj = camera.proj;
-        camera.inv_view_proj = glam::Mat4::from_cols_array(&camera.proj)
-            .inverse()
-            .to_cols_array();
+        let from_world = glam::Mat4::from_rotation_x(-view.pitch)
+            * glam::Mat4::from_translation(glam::Vec3::NEG_Y * eye_m);
+        let proj =
+            glam::camera::rh::proj::directx::perspective_infinite_reverse(view.fov_y, 1.0, 0.1);
+        let view_proj = proj * from_world;
+        camera.view = from_world.to_cols_array();
+        camera.proj = proj.to_cols_array();
+        camera.view_proj = view_proj.to_cols_array();
+        camera.prev_view_proj = camera.view_proj;
+        camera.inv_view_proj = view_proj.inverse().to_cols_array();
         camera.position_near = [0.0, eye_m, 0.0, 0.1];
         let mut graph = RenderGraph::new(&gpu.device, &gpu.queue);
         let maps = sun_transmittance::Maps::new(&gpu.device, Vec::new());
@@ -164,14 +199,14 @@ impl Frames {
             maps,
         )));
         add(&mut graph);
-        graph.lock(16, 16);
+        graph.lock(view.side, view.side);
         let texture = |format| {
             gpu.device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: None,
                     size: wgpu::Extent3d {
-                        width: 16,
-                        height: 16,
+                        width: view.side,
+                        height: view.side,
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
