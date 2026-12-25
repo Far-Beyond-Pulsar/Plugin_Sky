@@ -103,7 +103,7 @@ const CLOUD_FEWEST_STEPS: f32 = 6.0;
 // half of that where the cover there is as thin.
 const CLOUD_LEAP_COVER: f32 = 1e-3;
 const CLOUD_LEAP_STEPS: f32 = 16.0;
-// Primary steps sharing one lookup of the weather.
+// Primary steps from one lookup of the weather to the next.
 const CLOUD_WEATHER_REUSE: f32 = 3.0;
 // How much of the history a traced pixel keeps: each pixel is traced every
 // fourth frame, so it averages about 4 / (1 - weight) frames.
@@ -300,11 +300,16 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
     var weight_sum = 0.0;
     // The weather, looked up every CLOUD_WEATHER_REUSE steps while those
     // steps lie within a texel of its finest noise (it changes over
-    // kilometres, short steps over tens of metres); every step otherwise,
-    // or long grazing steps band it.
+    // kilometres, short steps over tens of metres), and in a line between two
+    // lookups: held for the steps after one, it would lay the clouds' edges
+    // behind where they are and show as stripes, as the jitter moves the march
+    // by one step only. Every step otherwise, or long grazing steps band it.
     let reuse = select(1.0, CLOUD_WEATHER_REUSE, dt * CLOUD_WEATHER_REUSE < 1.0 / c.groups_texels);
-    var weather = vec2<f32>(0.0);
-    var weather_age = reuse;
+    let weather_span = reuse * dt;
+    var weather_behind = vec2<f32>(0.0);
+    var weather_ahead = vec2<f32>(0.0);
+    // Where along the ray `weather_ahead` is.
+    var weather_t = -1.0;
     for (var i = 0.0; i < steps; i += 1.0) {
         let t = t0 + (i + jitter) * dt;
         let x = cloud_point(c, eye + d * t);
@@ -312,14 +317,18 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
         let r_x = length(x);
         let h_x = (r_x - c.inner) * c.inv_thickness;
         if h_x <= 0.0 || h_x >= 1.0 { continue; }
-        if weather_age >= reuse {
-            // Of the middle of the steps that share it: their first step's
-            // would lay the clouds' edges behind where they are.
-            let middle = cloud_point(c, eye + d * (t + 0.5 * (reuse - 1.0) * dt));
-            weather = cloud_weather_at(c, middle * (c.inner / length(middle)), footprint);
-            weather_age = 0.0;
+        if t > weather_t - 0.5 * dt {
+            // The last lookup is this step's, unless the march came from
+            // before the layer or leapt.
+            weather_behind = weather_ahead;
+            if abs(t - weather_t) > 0.5 * dt {
+                weather_behind = cloud_weather_at(c, x * (c.inner / r_x), footprint);
+            }
+            weather_t = t + weather_span;
+            let ahead = cloud_point(c, eye + d * weather_t);
+            weather_ahead = cloud_weather_at(c, ahead * (c.inner / length(ahead)), footprint);
         }
-        weather_age += 1.0;
+        let weather = mix(weather_ahead, weather_behind, (weather_t - t) / weather_span);
         let sample = vec4<f32>(cloud_density_under(c, x, h_x, weather, footprint, true), h_x, weather);
         if sample.x <= 0.0 {
             // Clear weather: leap ahead while it stays clear wider round.
@@ -327,7 +336,6 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
                 let wide = max(CLOUD_LEAP_STEPS * dt, footprint);
                 if cloud_weather_at(c, x * (c.inner / length(x)), wide).x < CLOUD_LEAP_COVER {
                     i += max(floor(0.5 * wide / dt) - 1.0, 0.0);
-                    weather_age = reuse;
                 }
             }
             continue;

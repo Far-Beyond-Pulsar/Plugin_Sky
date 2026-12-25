@@ -304,6 +304,6 @@ fn clouds_are_as_thick_and_as_far_as_their_density_says() {
     let mean = off.iter().sum::<f32>() / off.len() as f32;
     println!("{} pixels, off by {mean}", off.len());
     assert!(off.len() > 500);
-    // The march's own steps are 0.013 off; the weather a step late, 0.031.
+    // 0.014 of it is the march's own steps; with the weather a step late, 0.031.
     assert!(mean < 0.02, "{mean}");
 }
