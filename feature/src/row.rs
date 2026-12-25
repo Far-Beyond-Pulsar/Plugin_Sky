@@ -150,6 +150,8 @@ pub struct AtmosphereRow {
     /// Aerial perspective's density over the air's own, less one (0: the
     /// air as it is; zeroed rows are unchanged).
     pub aerial_extra_density: f32,
+    /// How far from the eye (km) aerial perspective begins; nearer surfaces
+    /// are seen clear.
     pub aerial_start_km: f32,
     pub aerial_pad1: f32,
     pub aerial_pad2: f32,
@@ -205,6 +207,14 @@ impl Default for AtmosphereRow {
     }
 }
 
+/// Where Earth's aerial perspective begins (km). The volume holds sunlit air:
+/// it knows the clouds' shadow and no other, so the few metres of air in a
+/// room, a cave or a street's shade would glow with a sun that never reaches
+/// them, and an exposure set for the room shows it. On a hundred metres clear
+/// air scatters a few thousandths of what crosses it, so nothing outdoors is
+/// lost with them (Unreal's Sky Atmosphere starts at the same distance).
+pub const AERIAL_START_KM: f32 = 0.1;
+
 impl AtmosphereRow {
     /// Earth's atmosphere (Hillaire 2020's reference values), the ground at
     /// the world origin.
@@ -253,6 +263,7 @@ impl AtmosphereRow {
             constellation_brightness: 0.06,
             constellation_reach: 1.0,
             constellation_selectivity: 1.5,
+            aerial_start_km: AERIAL_START_KM,
             ..Self::clear()
         }
     }

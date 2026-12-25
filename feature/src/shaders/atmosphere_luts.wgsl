@@ -179,7 +179,7 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     frame.planet = vec4<f32>(planet, 1.0);
     frame.sun = vec4<f32>(sun, cos(params.sun_angular_radius));
     frame.sun_illuminance = vec4<f32>(illuminance, range);
-    frame.eye = vec4<f32>(eye, 0.0);
+    frame.eye = vec4<f32>(eye, max(own.aerial_start_km, 0.0));
     frame.params = params;
     // The sky view reads the row's parameters, the eye and the directional
     // lights (and the irradiance reads the sky view): with all of them the

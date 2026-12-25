@@ -108,7 +108,8 @@ pub struct AtmosphereComponent {
     pub aerial_perspective_density: f32,
     /// Distance from the camera, in metres, at which the air's haze in front
     /// of surfaces begins; nearer surfaces are seen clear (0: from the camera
-    /// on). The volume has 32 slices out to its range, so the edge is soft.
+    /// on). The haze is sunlit air and does not know a roof's shadow, so a
+    /// start of 0 glows inside dark rooms.
     #[property(min = 0.0, max = 100000.0, step = 1.0, category = "Atmosphere")]
     pub aerial_perspective_start_m: f32,
     /// Molecular (Rayleigh) scattering at the surface: what makes the sky blue.

@@ -645,9 +645,9 @@ fn composite(in: VertexOut) -> vec4<f32> {
         let air = march_from_space(eye, d, distance);
         return vec4<f32>(air.radiance * clear + clouds.rgb, dot(air.transmittance, vec3<f32>(1.0 / 3.0)) * clear);
     }
-    // Slices hold values at their centres; the first fades in from the eye
-    // (`aerial_near_fade`).
-    let aerial = aerial_perspective_at(aerial_lut, lut_sampler, in.uv, distance, frame.sun_illuminance.w);
+    // Slices hold values at their centres; the first fades in from where the
+    // air begins to count (`aerial_near_fade`).
+    let aerial = aerial_perspective_at(aerial_lut, lut_sampler, in.uv, distance, sky_aerial_reach(frame));
     return vec4<f32>(aerial.rgb * clear + clouds.rgb, aerial.a * clear);
 }
 
@@ -671,7 +671,7 @@ fn fs_attenuate(in: VertexOut) -> @location(0) vec4<f32> {
     if length(eye) > frame.params.top_radius {
         return vec4<f32>(march_from_space(eye, normalize(ray), distance).transmittance * clear, 1.0);
     }
-    let through = aerial_transmittance_at(aerial_transmittance_lut, lut_sampler, in.uv, distance, frame.sun_illuminance.w);
+    let through = aerial_transmittance_at(aerial_transmittance_lut, lut_sampler, in.uv, distance, sky_aerial_reach(frame));
     return vec4<f32>(through * clear, 1.0);
 }
 
