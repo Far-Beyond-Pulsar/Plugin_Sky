@@ -64,6 +64,11 @@ fn sky_shaders_validate() {
         helio_light_api::LIGHT_LIST_SNIPPET,
         helio_frame_api::sampling::HASH_SNIPPET,
         helio_frame_api::sampling::SNIPPET,
+        helio_frame_api::gbuffer::SURFACE_SNIPPET,
+        helio_frame_api::rays::stream::SNIPPET,
+        helio_frame_api::rays::stream::SURFACE_SNIPPET,
+        helio_frame_api::rays::stream::MEDIUM_SNIPPET,
+        helio_frame_api::rays::stream::MEDIUM_TRACK_SNIPPET,
     ];
     for (label, source) in [
         (
@@ -90,6 +95,7 @@ fn sky_shaders_validate() {
             "cloud_trace",
             include_str!("../src/shaders/cloud_trace.wgsl"),
         ),
+        ("cloud_rays", include_str!("../src/shaders/cloud_rays.wgsl")),
     ] {
         validate(label, &helio_core::shader::resolve_with(source, &snippets));
     }

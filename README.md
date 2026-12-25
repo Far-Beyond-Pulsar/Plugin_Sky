@@ -61,6 +61,19 @@ table). Both tables are rebuilt only when the atmosphere's rows change. The
 contract that a miss's sky equals the drawn sky over the whole sphere is
 `feature/tests/sky_radiance_gpu.rs`.
 
+## Rays that cross the clouds
+
+The clouds are a medium on the frame's ray streams (`feature/src/rays.rs`,
+Helio's `rays::stream`): a stream made `through_media`, as the reference path
+tracer's, meets the layer and the cirrus where a draw by their density says,
+and scatters by one of the phase's two lobes. The density is the trace's
+(`clouds_common.wgsl`) at its finest; what the trace stands in for (light
+scattered many times, the sun through the shadow map) is not in it, so it is
+what the trace is checked against. It leaves out the air between the clouds
+and the eye, the night sky's fill and the moon's boost.
+`feature/tests/cloud_rays_gpu.rs` holds the share of rays that get through to
+the density summed along their way.
+
 ## Building and testing
 
 Like [Plugin_Physics](https://github.com/Far-Beyond-Pulsar/Plugin_Physics), this plugin's crates are members
