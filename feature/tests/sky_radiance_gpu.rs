@@ -684,3 +684,55 @@ fn atmosphere_selects_sun_by_light_id_and_falls_back_to_brightest() {
     assert_eq!(count_named[1], 3);
     assert!((sun_named[1] - dim.toward[1]).abs() < 1e-4);
 }
+
+/// The clouds dim the sky's light from the first frame on, as much as they
+/// will once every direction is measured: a view that has just begun, or a
+/// level just loaded, is not lit by a clear sky.
+#[test]
+fn the_skys_light_has_its_clouds_from_the_first_frame() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    for (name, clouds) in [
+        ("overcast", CloudLayer::overcast()),
+        (
+            "broken",
+            CloudLayer {
+                coverage: 0.5,
+                ..CloudLayer::overcast()
+            },
+        ),
+    ] {
+        let clouds = CloudLayer {
+            weather: PlanetWeather::calm(),
+            ..clouds
+        };
+        let row = AtmosphereRow::earth().with_clouds(clouds);
+        let mut frames = Frames::new(gpu, row, 2.0, &[sun(40.0, 30.0, [1.0; 3])], |_| ());
+        // What the clouds add to the sky from everywhere: its first harmonic.
+        let mut cover = || {
+            let sky = frames.frame(|graph| {
+                let column = graph.host(SKY_FRAME).expect("the sky's frame");
+                graph
+                    .buffer_of(column)
+                    .expect("sky_frame published")
+                    .clone()
+            });
+            read(gpu, &sky)[helio_frame_api::lighting::sky::SKY_FRAME_COVER_OFFSET as usize / 16]
+        };
+        let measured: Vec<[f32; 4]> = (0..32).map(|_| cover()).collect();
+        let settled = measured[31];
+        assert!(settled[1] > 1.0e-4, "{name}: the clouds add {settled:?}");
+        for (frame, measured) in measured.iter().enumerate() {
+            // The first frame has an eighth of the directions, the eighth all.
+            let near = if frame < 7 { 0.25 } else { 0.02 };
+            for k in 0..3 {
+                assert!(
+                    (measured[k] - settled[k]).abs() < near * settled[k],
+                    "{name}, frame {frame}: {measured:?}, in the end {settled:?}"
+                );
+            }
+        }
+    }
+}

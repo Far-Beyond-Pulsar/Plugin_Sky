@@ -47,13 +47,16 @@ impl Feature for SkyFeature {
                 "Passes: Scene Prep",
                 "Atmosphere lookup tables and the resolved sky frame. Idle without an atmosphere component.",
                 |build| {
-                    let quality = sky_settings(build.env).cloud_quality;
+                    let settings = sky_settings(build.env);
                     let sun = sun_transmittance::request(build);
-                    build.graph.add_pass(Box::new(AtmospherePass::shadowing(
+                    let pass = AtmospherePass::shadowing(
                         build.env.device,
-                        quality,
+                        settings.cloud_quality,
                         sun,
-                    )));
+                    );
+                    build.graph.add_pass(Box::new(
+                        pass.with_sky_light(settings.clouds_in_sky_light),
+                    ));
                     Ok(())
                 },
             )
@@ -73,8 +76,7 @@ impl Feature for SkyFeature {
                     sampling::request(build)?;
                     let settings = sky_settings(build.env);
                     let pass =
-                        CloudTracePass::with_quality(build.env.device, settings.cloud_quality)
-                            .with_sky_light(settings.clouds_in_sky_light);
+                        CloudTracePass::with_quality(build.env.device, settings.cloud_quality);
                     build.graph.add_pass(Box::new(pass));
                     media::join_layer(
                         build.env,
