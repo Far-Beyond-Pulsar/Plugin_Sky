@@ -88,14 +88,17 @@ override CLOUD_STEPS_PER_THICKNESS: f32 = 40.0;
 const CLOUD_MAX_SPAN_THICKNESSES: f32 = 40.0;
 // Steps towards the sun, the first (in layer thicknesses) and the growth of
 // their lengths; footprints wider than CLOUD_LIGHT_COARSE thicknesses take
-// the coarse set, as far through the layer in a third of the steps.
+// the coarse set, as far through the layer in half the steps: a cloud is as
+// bright by either, or a line would cross it where they meet.
 const CLOUD_LIGHT_STEPS: u32 = 6u;
 const CLOUD_LIGHT_FIRST: f32 = 0.05;
 const CLOUD_LIGHT_GROWTH: f32 = 1.8;
 const CLOUD_LIGHT_COARSE: f32 = 0.06;
-const CLOUD_LIGHT_COARSE_STEPS: u32 = 2u;
-const CLOUD_LIGHT_COARSE_FIRST: f32 = 0.25;
-const CLOUD_LIGHT_COARSE_GROWTH: f32 = 3.0;
+const CLOUD_LIGHT_COARSE_STEPS: u32 = 3u;
+const CLOUD_LIGHT_COARSE_FIRST: f32 = 0.08;
+const CLOUD_LIGHT_COARSE_GROWTH: f32 = 4.4;
+// How far towards the sun the wisps count (layer thicknesses), for both sets.
+const CLOUD_LIGHT_WISPS: f32 = 0.15;
 // Steps at least, where the noise under a pixel is resolved by fewer.
 const CLOUD_FEWEST_STEPS: f32 = 6.0;
 // Empty space: where the weather covers less than this share of the sky
@@ -163,7 +166,7 @@ fn geometry_limit(depth: f32, ray_len: f32) -> f32 {
 
 // Optical depth towards the sun from `x` (a cloud sample under `weather`,
 // for a footprint of `footprint` km): steps growing away from it, the
-// wisps only on the first two.
+// wisps only on those near it.
 fn light_optical_depth(c: CloudLayerParams, x: vec3<f32>, weather: vec2<f32>, footprint: f32, toward_light: vec3<f32>) -> f32 {
     let coarse = footprint * c.inv_thickness > CLOUD_LIGHT_COARSE;
     let count = select(CLOUD_LIGHT_STEPS, CLOUD_LIGHT_COARSE_STEPS, coarse);
@@ -176,8 +179,9 @@ fn light_optical_depth(c: CloudLayerParams, x: vec3<f32>, weather: vec2<f32>, fo
         let h = cloud_height(c, p);
         if h >= 1.0 { break; }
         // The weather is large: the sample's own holds along the short path.
-        od += cloud_density_under(c, p, h, weather, footprint * exp2(f32(j) * 0.5), j < 2u) * step;
         travelled += step;
+        let wisps = travelled * c.inv_thickness < CLOUD_LIGHT_WISPS;
+        od += cloud_density_under(c, p, h, weather, footprint * exp2(f32(j) * 0.5), wisps) * step;
         step *= growth;
     }
     return od * c.extinction;
@@ -403,11 +407,12 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
 //
 // The sky's tables hold air and ground. What the clouds round the eye change
 // is measured here: a fixed set of directions over the upper hemisphere,
-// SKY_CAPTURE_A_FRAME of them marched a frame with the clouds' own march,
-// each keeping the drawn clouds less the clear sky they cover (averaged over
-// its visits), and all of them projected on L2 harmonics every frame. The
-// atmosphere's pass, the frame's only writer, copies those into
-// `SkyFrame.cover_sky`.
+// all of them marched in the first frame and SKY_CAPTURE_A_FRAME in each one
+// after, with the clouds' own march (between broken clouds the directions
+// differ too much for a share of them to stand for the sky). Each keeps the
+// drawn clouds less the clear sky they cover (averaged over its visits), and
+// all of them are projected on L2 harmonics every frame. The atmosphere's
+// pass, the frame's only writer, copies those into `SkyFrame.cover_sky`.
 
 const SKY_CAPTURE_DIRECTIONS: u32 = 256u;
 const SKY_CAPTURE_A_FRAME: u32 = 32u;
@@ -444,28 +449,38 @@ fn sky_capture_clear(d: vec3<f32>) -> vec3<f32> {
     return radiance;
 }
 
+// Marches direction `i` and keeps what its clouds change. A direction not yet
+// marched takes its first whole (w: marched).
+fn sky_capture_march(i: u32) {
+    let d = sky_capture_direction(i, normalize(sky_frame.eye.xyz));
+    let jitter = fract(f32(params.frame / 8u) * 0.618034 + f32(i) * 0.754878);
+    let cloud = trace_clouds(d, CLOUD_UNLIMITED, vec2<f32>(0.5), jitter, SKY_CAPTURE_ANGLE, false);
+    let delta = cloud.color.rgb - cloud.color.a * sky_capture_clear(d);
+    let held = sky_capture[i];
+    sky_capture[i] = vec4<f32>(mix(held.rgb, delta, select(1.0, SKY_CAPTURE_BLEND, held.w > 0.5)), 1.0);
+}
+
 @compute @workgroup_size(32)
 fn sky_capture_trace(@builtin(local_invocation_index) lane: u32) {
     let turns = SKY_CAPTURE_DIRECTIONS / SKY_CAPTURE_A_FRAME;
     let turn = params.frame % turns;
     // Each frame's directions lie all over the sky: one at every height, the
     // next one's side of the sky far from it.
-    let i = lane * turns + (turn + 3u * lane) % turns;
+    let first = lane * turns;
+    let i = first + (turn + 3u * lane) % turns;
     let c = cloud_layer_params(sky_frame.params, layers);
     // Above the layer the clouds lie under the eye: nothing to add to the
     // sky over it.
-    var value = vec4<f32>(0.0);
     if sky_has_clouds(sky_frame.planet, layers)
         && length(sky_frame.eye.xyz) < c.inner + 1.0 / c.inv_thickness {
-        let d = sky_capture_direction(i, normalize(sky_frame.eye.xyz));
-        let jitter = fract(f32(params.frame / 8u) * 0.618034 + f32(i) * 0.754878);
-        let cloud = trace_clouds(d, CLOUD_UNLIMITED, vec2<f32>(0.5), jitter, SKY_CAPTURE_ANGLE, false);
-        let delta = cloud.color.rgb - cloud.color.a * sky_capture_clear(d);
-        let held = sky_capture[i];
-        // A direction not yet marched takes its first whole (w: marched).
-        value = vec4<f32>(mix(held.rgb, delta, select(1.0, SKY_CAPTURE_BLEND, held.w > 0.5)), 1.0);
+        if sky_capture[i].w == 0.0 {
+            for (var k = first; k < first + turns; k++) { sky_capture_march(k); }
+        } else {
+            sky_capture_march(i);
+        }
+    } else {
+        sky_capture[i] = vec4<f32>(0.0);
     }
-    sky_capture[i] = value;
     storageBarrier();
     workgroupBarrier();
     if lane != 0u { return; }
@@ -479,8 +494,7 @@ fn sky_capture_trace(@builtin(local_invocation_index) lane: u32) {
         let basis = sky_cover_basis(sky_capture_direction(k, up));
         for (var n = 0u; n < 9u; n++) { sh[n] += held.rgb * basis[n]; }
     }
-    // Each direction marched so far stands for an equal share of the
-    // hemisphere: the first frame's are a rough measure of all of it.
+    // Each direction marched stands for an equal share of the hemisphere.
     let solid = 2.0 * SKY_PI / max(marched, 1.0);
     for (var n = 0u; n < 9u; n++) {
         sky_capture[SKY_CAPTURE_DIRECTIONS + n] = vec4<f32>(sh[n] * solid, 0.0);
@@ -606,6 +620,7 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
     var m2 = vec4<f32>(0.0);
     var w_sum = 0.0;
     var has_compat = false;
+    var nearest = CLOUD_UNLIMITED;
     var all_low = vec4<f32>(1e9);
     var all_high = vec4<f32>(-1e9);
     var all_mean = vec4<f32>(0.0);
@@ -613,7 +628,8 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var k = 0; k < 9; k++) {
         let q = centre + vec2<i32>(k % 3 - 1, k / 3 - 1);
         let s = load_trace(q);
-        let d_lim = load_trace_depth(q).y;
+        let d = load_trace_depth(q);
+        let d_lim = d.y;
         all_low = min(all_low, s);
         all_high = max(all_high, s);
         all_mean += s;
@@ -621,6 +637,7 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
         let w = cloud_limit_match(limit, d_lim);
         if w > 0.25 {
             has_compat = true;
+            if s.a > 1e-4 { nearest = min(nearest, d.x); }
             low = min(low, s);
             high = max(high, s);
             mean += s * w;
@@ -643,8 +660,12 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
         box_max = min(all_high, mu + sigma * CLOUD_CLAMP_SIGMA) + vec4<f32>(1e-3);
     }
     // Where the clouds were last frame: their front along this pixel's ray.
+    // Beside a cloud it is that cloud's. What is behind it moves differently
+    // when the eye does, and the last frame's edge would be found again there,
+    // from every second pixel.
     let camera = cameras[0];
-    let world = camera.position_near.xyz + ray.xyz * (min(front, 1.0e4) * 1000.0);
+    let seen_at = min(select(nearest, front, placed), min(limit, 1.0e4));
+    let world = camera.position_near.xyz + ray.xyz * (seen_at * 1000.0);
     let clip = camera.prev_view_proj * vec4<f32>(world, 1.0);
     let prev_uv = helio_ndc_to_uv(clip.xy / clip.w);
     let valid = params.history != 0u && clip.w > 0.0 && all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv <= vec2<f32>(1.0));
@@ -658,13 +679,19 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
         let h_at = prev_uv * vec2<f32>(history_size) - 0.5;
         let h_base = vec2<i32>(floor(h_at));
         let h_f = h_at - floor(h_at);
+        // The history's distances are from where the eye was: this much is
+        // between them and the same places' from here. Flying down at the
+        // clouds without it, they would stand behind the ground.
+        let was = clip.w * length(sky_view_ray(camera.view, camera.proj, helio_uv_to_ndc(prev_uv))) * 0.001;
+        let moved = seen_at - was;
         var compat_sum = 0.0;
         var h_front_sum = 0.0;
         var h_front_w = 0.0;
         for (var k = 0; k < 4; k++) {
             let o = vec2<i32>(k & 1, k >> 1);
             let hq = clamp(h_base + o, vec2<i32>(0), history_size - 1);
-            let hd = textureLoad(history_depth, hq, 0);
+            let held = textureLoad(history_depth, hq, 0).xy;
+            let hd = select(held + moved, held, held >= vec2<f32>(CLOUD_UNLIMITED * 0.98));
             let bw = select(1.0 - h_f.x, h_f.x, o.x == 1) * select(1.0 - h_f.y, h_f.y, o.y == 1);
             let compat = cloud_limit_match(limit, hd.y);
             compat_sum += bw * compat;

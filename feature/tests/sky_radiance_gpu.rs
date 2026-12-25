@@ -725,11 +725,9 @@ fn the_skys_light_has_its_clouds_from_the_first_frame() {
         let settled = measured[31];
         assert!(settled[1] > 1.0e-4, "{name}: the clouds add {settled:?}");
         for (frame, measured) in measured.iter().enumerate() {
-            // The first frame has an eighth of the directions, the eighth all.
-            let near = if frame < 7 { 0.25 } else { 0.02 };
             for k in 0..3 {
                 assert!(
-                    (measured[k] - settled[k]).abs() < near * settled[k],
+                    (measured[k] - settled[k]).abs() < 0.02 * settled[k],
                     "{name}, frame {frame}: {measured:?}, in the end {settled:?}"
                 );
             }
