@@ -88,14 +88,17 @@ override CLOUD_STEPS_PER_THICKNESS: f32 = 40.0;
 const CLOUD_MAX_SPAN_THICKNESSES: f32 = 40.0;
 // Steps towards the sun, the first (in layer thicknesses) and the growth of
 // their lengths; footprints wider than CLOUD_LIGHT_COARSE thicknesses take
-// the coarse set, as far through the layer in a third of the steps.
+// the coarse set, as far through the layer in half the steps: a cloud is as
+// bright by either, or a line would cross it where they meet.
 const CLOUD_LIGHT_STEPS: u32 = 6u;
 const CLOUD_LIGHT_FIRST: f32 = 0.05;
 const CLOUD_LIGHT_GROWTH: f32 = 1.8;
 const CLOUD_LIGHT_COARSE: f32 = 0.06;
-const CLOUD_LIGHT_COARSE_STEPS: u32 = 2u;
-const CLOUD_LIGHT_COARSE_FIRST: f32 = 0.25;
-const CLOUD_LIGHT_COARSE_GROWTH: f32 = 3.0;
+const CLOUD_LIGHT_COARSE_STEPS: u32 = 3u;
+const CLOUD_LIGHT_COARSE_FIRST: f32 = 0.08;
+const CLOUD_LIGHT_COARSE_GROWTH: f32 = 4.4;
+// How far towards the sun the wisps count (layer thicknesses), for both sets.
+const CLOUD_LIGHT_WISPS: f32 = 0.15;
 // Steps at least, where the noise under a pixel is resolved by fewer.
 const CLOUD_FEWEST_STEPS: f32 = 6.0;
 // Empty space: where the weather covers less than this share of the sky
@@ -163,7 +166,7 @@ fn geometry_limit(depth: f32, ray_len: f32) -> f32 {
 
 // Optical depth towards the sun from `x` (a cloud sample under `weather`,
 // for a footprint of `footprint` km): steps growing away from it, the
-// wisps only on the first two.
+// wisps only on those near it.
 fn light_optical_depth(c: CloudLayerParams, x: vec3<f32>, weather: vec2<f32>, footprint: f32, toward_light: vec3<f32>) -> f32 {
     let coarse = footprint * c.inv_thickness > CLOUD_LIGHT_COARSE;
     let count = select(CLOUD_LIGHT_STEPS, CLOUD_LIGHT_COARSE_STEPS, coarse);
@@ -176,8 +179,9 @@ fn light_optical_depth(c: CloudLayerParams, x: vec3<f32>, weather: vec2<f32>, fo
         let h = cloud_height(c, p);
         if h >= 1.0 { break; }
         // The weather is large: the sample's own holds along the short path.
-        od += cloud_density_under(c, p, h, weather, footprint * exp2(f32(j) * 0.5), j < 2u) * step;
         travelled += step;
+        let wisps = travelled * c.inv_thickness < CLOUD_LIGHT_WISPS;
+        od += cloud_density_under(c, p, h, weather, footprint * exp2(f32(j) * 0.5), wisps) * step;
         step *= growth;
     }
     return od * c.extinction;
@@ -644,7 +648,8 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     // Where the clouds were last frame: their front along this pixel's ray.
     let camera = cameras[0];
-    let world = camera.position_near.xyz + ray.xyz * (min(front, 1.0e4) * 1000.0);
+    let seen_at = min(front, 1.0e4);
+    let world = camera.position_near.xyz + ray.xyz * (seen_at * 1000.0);
     let clip = camera.prev_view_proj * vec4<f32>(world, 1.0);
     let prev_uv = helio_ndc_to_uv(clip.xy / clip.w);
     let valid = params.history != 0u && clip.w > 0.0 && all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv <= vec2<f32>(1.0));
@@ -658,13 +663,19 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
         let h_at = prev_uv * vec2<f32>(history_size) - 0.5;
         let h_base = vec2<i32>(floor(h_at));
         let h_f = h_at - floor(h_at);
+        // The history's distances are from where the eye was: this much is
+        // between them and the same places' from here. Flying down at the
+        // clouds without it, they would stand behind the ground.
+        let was = clip.w * length(sky_view_ray(camera.view, camera.proj, helio_uv_to_ndc(prev_uv))) * 0.001;
+        let moved = seen_at - was;
         var compat_sum = 0.0;
         var h_front_sum = 0.0;
         var h_front_w = 0.0;
         for (var k = 0; k < 4; k++) {
             let o = vec2<i32>(k & 1, k >> 1);
             let hq = clamp(h_base + o, vec2<i32>(0), history_size - 1);
-            let hd = textureLoad(history_depth, hq, 0);
+            let held = textureLoad(history_depth, hq, 0).xy;
+            let hd = select(held + moved, held, held >= vec2<f32>(CLOUD_UNLIMITED * 0.98));
             let bw = select(1.0 - h_f.x, h_f.x, o.x == 1) * select(1.0 - h_f.y, h_f.y, o.y == 1);
             let compat = cloud_limit_match(limit, hd.y);
             compat_sum += bw * compat;

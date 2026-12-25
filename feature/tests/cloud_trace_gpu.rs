@@ -4,19 +4,16 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use helio_core::graph::ports::{Io, Opt, Port, PortDecl, Texture};
-use helio_core::{PassContext, PassIo, PortReads, RenderPass, Result as HelioResult};
+use helio_core::graph::ports::{Io, Opt, PortDecl, Texture};
+use helio_core::{PassContext, PortReads, RenderPass, Result as HelioResult};
 use helio_frame_api::rays::stream::SceneRay;
-use helio_frame_api::sampling;
 use helio_light_api::DirectionalLight;
 use helio_pass_sky::clouds::{ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH};
 use helio_pass_sky::{AtmosphereRow, CloudLayer, CloudTracePass, PlanetWeather};
 
-use wgpu::util::DeviceExt;
-
 mod common;
 use common::quadrature::Quadrature;
-use common::{gpu, read, sun, Frames, View};
+use common::{gpu, read, sun, white, Frames, Noise, View};
 
 /// Frames drawn: the reconstruction keeps none of what came before them.
 const SETTLED: u32 = 64;
@@ -34,39 +31,6 @@ fn copy(@builtin(global_invocation_id) id: vec3<u32>) {
     copied[i + 1u] = textureLoad(depth, id.xy, 0);
 }
 "#;
-
-/// The frame's noise.
-struct Noise {
-    decls: Vec<PortDecl>,
-    port: Port<Texture>,
-    noise: wgpu::TextureView,
-}
-
-impl Noise {
-    fn new(noise: wgpu::TextureView) -> Self {
-        let mut io = Io::default();
-        Self {
-            port: io.publish("noise", sampling::SCALAR),
-            decls: io.into_ports(),
-            noise,
-        }
-    }
-}
-
-impl RenderPass for Noise {
-    fn name(&self) -> &'static str {
-        "CloudTestNoise"
-    }
-    fn ports(&self) -> &[PortDecl] {
-        &self.decls
-    }
-    fn publish(&self, io: &mut PassIo<'_>) {
-        io.publish_view(self.port, &self.noise);
-    }
-    fn execute(&mut self, _ctx: &mut PassContext) -> HelioResult<()> {
-        Ok(())
-    }
-}
 
 /// Copies the clouds' colour and depths, once they are published.
 struct Copy {
@@ -151,44 +115,14 @@ fn seen(
         copied: copied.clone(),
         frames: frames.clone(),
     };
-    let texels: Vec<u8> = (0..sampling::SCALAR_BYTES as u32).map(noise).collect();
-    let noise = device.create_texture_with_data(
-        &gpu.queue,
-        &wgpu::TextureDescriptor {
-            label: Some("CloudTestNoise"),
-            size: wgpu::Extent3d {
-                width: sampling::SIZE,
-                height: sampling::SIZE,
-                depth_or_array_layers: sampling::FRAMES,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: sampling::SCALAR_FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        },
-        wgpu::util::TextureDataOrder::LayerMajor,
-        &texels,
-    );
-    let noise = noise.create_view(&wgpu::TextureViewDescriptor {
-        dimension: Some(wgpu::TextureViewDimension::D2Array),
-        ..Default::default()
-    });
     let mut drawn = Frames::seeing(gpu, row, eye, view, suns, |graph| {
-        graph.add_pass(Box::new(Noise::new(noise)));
+        graph.add_pass(Box::new(Noise::new(gpu, noise)));
         graph.add_pass(Box::new(CloudTracePass::new(device)));
         graph.add_pass(Box::new(copy));
     });
     drawn.until(|| frames.load(Ordering::Acquire) >= SETTLED);
     let pixels = read(gpu, &copied);
     pixels.chunks(2).map(|p| [p[0], p[1]]).collect()
-}
-
-/// Noise without a pattern.
-fn white(texel: u32) -> u8 {
-    sampling::hash(texel).to_le_bytes()[3]
 }
 
 /// A bank of clouds just over the eye.
