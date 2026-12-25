@@ -6,10 +6,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use helio_core::{PassContext, RenderPass, ResourceKey, Result as HelioResult};
+use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Texture};
+use helio_core::{PassContext, PassIo, PortReads, RenderPass, Result as HelioResult};
 use helio_frame_api::lighting::sky::SKY_FRAME;
 use helio_frame_api::rays::stream::{
-    self, RayClass, SceneHit, SceneRay, Stream, StreamBuffers, TracerId,
+    self, RayClass, SceneHit, SceneRay, Stream, StreamBuffers, StreamPorts, TracerId,
 };
 use helio_pass_sky::atmosphere::{SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_SNIPPET};
 use helio_pass_sky::clouds::{
@@ -59,21 +60,31 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
 
 /// The consumer: the same rays each frame, their hits emptied.
 struct Rays {
-    stream: Stream,
+    decls: Vec<PortDecl>,
+    ports: StreamPorts,
     buffers: StreamBuffers,
+}
+
+impl Rays {
+    fn new(stream: &Stream, buffers: StreamBuffers) -> Self {
+        let mut io = Io::default();
+        Self {
+            ports: stream.declare_owner(&mut io),
+            decls: io.into_ports(),
+            buffers,
+        }
+    }
 }
 
 impl RenderPass for Rays {
     fn name(&self) -> &'static str {
         "CloudTestRays"
     }
-    fn writes(&self) -> &'static [&'static str] {
-        let mut writes = vec![self.stream.header, self.stream.rays, self.stream.hits];
-        writes.extend(self.stream.surfaces);
-        helio_frame_api::static_names(&writes)
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
-    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
-        self.buffers.publish(&self.stream, frame, "CloudTestRays");
+    fn publish(&self, io: &mut PassIo<'_>) {
+        self.buffers.publish(&self.ports, io);
     }
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
         self.buffers.clear(&mut ctx.graphics_cmds());
@@ -81,8 +92,32 @@ impl RenderPass for Rays {
     }
 }
 
+/// What of the sky the sum reads: its frame, its layers, and the clouds'
+/// weather and noise.
+struct SkyPorts {
+    buffers: [Port<Buffer>; 2],
+    volumes: [Port<Texture>; 4],
+}
+
+impl SkyPorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            buffers: [SKY_FRAME, SKY_LAYERS].map(|buffer| io.read(buffer.name, buffer)),
+            volumes: [
+                ATMOSPHERE_CLOUD_PLANET_WEATHER,
+                ATMOSPHERE_CLOUD_WEATHER,
+                ATMOSPHERE_CLOUD_SHAPE,
+                ATMOSPHERE_CLOUD_DETAIL,
+            ]
+            .map(|volume| io.read(volume.name, volume)),
+        }
+    }
+}
+
 /// Sums the density along each way, once the atmosphere has published it.
 struct Quadrature {
+    decls: Vec<PortDecl>,
+    sky: SkyPorts,
     pipeline: wgpu::ComputePipeline,
     sampler: wgpu::Sampler,
     rays: wgpu::Buffer,
@@ -95,34 +130,15 @@ impl RenderPass for Quadrature {
     fn name(&self) -> &'static str {
         "CloudTestQuadrature"
     }
-    fn reads(&self) -> &'static [&'static str] {
-        &[
-            SKY_FRAME,
-            SKY_LAYERS,
-            ATMOSPHERE_CLOUD_PLANET_WEATHER,
-            ATMOSPHERE_CLOUD_WEATHER,
-            ATMOSPHERE_CLOUD_SHAPE,
-            ATMOSPHERE_CLOUD_DETAIL,
-        ]
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        let registry = ctx.registry;
-        let buffer = |key| registry.get::<&wgpu::Buffer>(ResourceKey::new(key));
-        let (Some(frame), Some(layers)) = (buffer(SKY_FRAME), buffer(SKY_LAYERS)) else {
-            return Ok(());
-        };
-        let textures: Vec<_> = [
-            ATMOSPHERE_CLOUD_PLANET_WEATHER,
-            ATMOSPHERE_CLOUD_WEATHER,
-            ATMOSPHERE_CLOUD_SHAPE,
-            ATMOSPHERE_CLOUD_DETAIL,
-        ]
-        .iter()
-        .filter_map(|key| registry.texture_binding(key))
-        .collect();
-        if textures.len() < 4 {
+        if !ctx.written(self.sky.buffers[0]) {
             return Ok(());
         }
+        let [frame, layers] = self.sky.buffers.map(|port| ctx.buffer(port));
+        let textures = self.sky.volumes.map(|port| ctx.view(port));
         let mut entries = vec![
             (1, self.rays.as_entire_binding()),
             (4, ctx.camera.as_entire_binding()),
@@ -218,7 +234,10 @@ fn trace(clouds: CloudLayer, class: RayClass, ways: &[Way]) -> Vec<Met> {
         mapped_at_creation: false,
     });
     let ran = Arc::new(AtomicBool::new(false));
+    let mut io = Io::default();
     let quadrature = Quadrature {
+        sky: SkyPorts::declare(&mut io),
+        decls: io.into_ports(),
         pipeline: device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Cloud quadrature"),
             layout: None,
@@ -244,7 +263,7 @@ fn trace(clouds: CloudLayer, class: RayClass, ways: &[Way]) -> Vec<Met> {
     let tracer = CloudRaysPass::new(device, &stream, TracerId(3));
     let row = AtmosphereRow::earth().with_clouds(clouds);
     let mut frames = Frames::new(gpu, row, 2.0, &[sun(50.0, 0.0, [1.0; 3])], |graph| {
-        graph.add_pass(Box::new(Rays { stream, buffers }));
+        graph.add_pass(Box::new(Rays::new(&stream, buffers)));
         graph.add_pass(Box::new(tracer));
         graph.add_pass(Box::new(quadrature));
     });

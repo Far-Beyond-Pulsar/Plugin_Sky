@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use bytemuck::Zeroable;
 use helio_core::{
-    BufferHandle, BufferKey, GpuCameraUniforms, RenderGraph, ResourceRegistry,
-    SceneBufferProjection, SceneInput,
+    BufferHandle, BufferKey, GpuCameraUniforms, RenderGraph, SceneBufferProjection, SceneInput,
 };
+use helio_frame_api::lighting::sun_transmittance;
 use helio_light_api::{DirectionalLight, DirectionalLights, DIRECTIONAL_LIGHTS};
 use helio_pass_sky::{AtmospherePass, AtmosphereRow};
 
@@ -156,7 +156,13 @@ impl Frames {
             .to_cols_array();
         camera.position_near = [0.0, eye_m, 0.0, 0.1];
         let mut graph = RenderGraph::new(&gpu.device, &gpu.queue);
-        graph.add_pass(Box::new(AtmospherePass::new(&gpu.device)));
+        let maps = sun_transmittance::Maps::new(&gpu.device, Vec::new());
+        graph.add_pass(Box::new(sun_transmittance::MapsPass::new(maps.clone())));
+        graph.add_pass(Box::new(AtmospherePass::shadowing(
+            &gpu.device,
+            Default::default(),
+            maps,
+        )));
         add(&mut graph);
         graph.lock(16, 16);
         let texture = |format| {
@@ -219,16 +225,15 @@ impl Frames {
         ]);
     }
 
-    /// Draws a frame, and gives `see` what it published.
-    pub fn frame<T>(&mut self, see: impl FnOnce(&ResourceRegistry) -> T) -> T {
-        let mut resources = ResourceRegistry::empty();
+    /// Draws a frame, and gives `see` the graph that drew it.
+    pub fn frame<T>(&mut self, see: impl FnOnce(&RenderGraph) -> T) -> T {
         self.graph
-            .execute_with_registry(&self.input, &self.target, &self.depth, &mut resources)
+            .execute(&self.input, &self.target, &self.depth)
             .expect("the frame renders");
         let device = &self.input.gpu.device;
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         self.input.frame += 1;
-        see(&resources)
+        see(&self.graph)
     }
 
     /// Draws frames until `ready` (a test's pass ran on what it needs).

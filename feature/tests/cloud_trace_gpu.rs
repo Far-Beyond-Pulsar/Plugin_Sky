@@ -4,7 +4,8 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use helio_core::{PassContext, RenderPass, Result as HelioResult};
+use helio_core::graph::ports::{Io, Opt, Port, PortDecl, Texture};
+use helio_core::{PassContext, PassIo, PortReads, RenderPass, Result as HelioResult};
 use helio_frame_api::sampling;
 use helio_light_api::DirectionalLight;
 use helio_pass_sky::clouds::{ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH};
@@ -31,17 +32,32 @@ fn copy(@builtin(global_invocation_id) id: vec3<u32>) {
 "#;
 
 /// The frame's noise, all of one value: every ray starts alike.
-struct Still(wgpu::TextureView);
+struct Still {
+    decls: Vec<PortDecl>,
+    port: Port<Texture>,
+    noise: wgpu::TextureView,
+}
+
+impl Still {
+    fn new(noise: wgpu::TextureView) -> Self {
+        let mut io = Io::default();
+        Self {
+            port: io.publish("noise", sampling::SCALAR),
+            decls: io.into_ports(),
+            noise,
+        }
+    }
+}
 
 impl RenderPass for Still {
     fn name(&self) -> &'static str {
         "CloudTestNoise"
     }
-    fn writes(&self) -> &'static [&'static str] {
-        &[sampling::SCALAR]
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
-    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
-        frame.write_texture_binding(sampling::SCALAR, &self.0, "CloudTestNoise");
+    fn publish(&self, io: &mut PassIo<'_>) {
+        io.publish_view(self.port, &self.noise);
     }
     fn execute(&mut self, _ctx: &mut PassContext) -> HelioResult<()> {
         Ok(())
@@ -50,6 +66,9 @@ impl RenderPass for Still {
 
 /// Copies the clouds' colour and depths, once they are published.
 struct Copy {
+    decls: Vec<PortDecl>,
+    /// The colour and the depths.
+    clouds: [Opt<Texture>; 2],
     pipeline: wgpu::ComputePipeline,
     copied: wgpu::Buffer,
     frames: Arc<AtomicU32>,
@@ -59,13 +78,11 @@ impl RenderPass for Copy {
     fn name(&self) -> &'static str {
         "CloudTestCopy"
     }
-    fn reads(&self) -> &'static [&'static str] {
-        &[ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH]
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        let view = |key| ctx.registry.texture_binding(key);
-        let (Some(colour), Some(depth)) = (view(ATMOSPHERE_CLOUDS), view(ATMOSPHERE_CLOUD_DEPTH))
-        else {
+        let [Some(colour), Some(depth)] = self.clouds.map(|port| ctx.try_view(port)) else {
             return Ok(());
         };
         let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
@@ -73,8 +90,8 @@ impl RenderPass for Copy {
             label: Some("CloudTestCopy"),
             layout: &self.pipeline.get_bind_group_layout(0),
             entries: &[
-                entry(0, wgpu::BindingResource::TextureView(colour)),
-                entry(1, wgpu::BindingResource::TextureView(depth)),
+                entry(0, wgpu::BindingResource::TextureView(&colour)),
+                entry(1, wgpu::BindingResource::TextureView(&depth)),
                 entry(2, self.copied.as_entire_binding()),
             ],
         });
@@ -104,7 +121,11 @@ fn seen(row: AtmosphereRow, suns: &[DirectionalLight]) -> Vec<[[f32; 4]; 2]> {
         mapped_at_creation: false,
     });
     let frames = Arc::new(AtomicU32::new(0));
+    let mut io = Io::default();
     let copy = Copy {
+        clouds: [ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH]
+            .map(|image| io.maybe(image.name, image)),
+        decls: io.into_ports(),
         pipeline: device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("CloudTestCopy"),
             layout: None,
@@ -136,7 +157,7 @@ fn seen(row: AtmosphereRow, suns: &[DirectionalLight]) -> Vec<[[f32; 4]; 2]> {
         ..Default::default()
     });
     let mut drawn = Frames::new(gpu, row, 2.0, suns, |graph| {
-        graph.add_pass(Box::new(Still(noise)));
+        graph.add_pass(Box::new(Still::new(noise)));
         graph.add_pass(Box::new(CloudTracePass::new(device)));
         graph.add_pass(Box::new(copy));
     });

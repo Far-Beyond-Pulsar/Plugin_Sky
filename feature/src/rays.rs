@@ -8,26 +8,48 @@
 use std::sync::Arc;
 
 use helio_core::gpu_cache::GpuCache;
+use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Texture, Value};
 use helio_core::shader::DeferredCompute;
-use helio_core::{PassContext, RenderPass, ResourceKey, Result as HelioResult};
-use helio_frame_api::rays::stream::{self, RayClass, Stream, Tracer, TracerId};
+use helio_core::{PassContext, PortReads, RenderPass, Result as HelioResult};
+use helio_frame_api::rays::stream::{self, RayClass, Stream, StreamPorts, Tracer, TracerId};
 use wgpu::util::DeviceExt;
 
-use crate::atmosphere::{SKY_FRAME, SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_SNIPPET};
+use crate::atmosphere::{
+    ATMOSPHERE_ACTIVE, SKY_FRAME, SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_SNIPPET,
+};
 use crate::clouds::{
     ATMOSPHERE_CLOUD_DETAIL, ATMOSPHERE_CLOUD_PLANET_WEATHER, ATMOSPHERE_CLOUD_SHAPE,
     ATMOSPHERE_CLOUD_WEATHER, CLOUDS_SNIPPET,
 };
 
-/// What of the sky the tracer reads, published by the atmosphere's pass.
-const SKY_READS: [&str; 6] = [
-    SKY_FRAME,
-    SKY_LAYERS,
-    ATMOSPHERE_CLOUD_PLANET_WEATHER,
-    ATMOSPHERE_CLOUD_WEATHER,
-    ATMOSPHERE_CLOUD_SHAPE,
-    ATMOSPHERE_CLOUD_DETAIL,
-];
+/// The stream, and what of the sky the tracer reads, published by the
+/// atmosphere's pass.
+struct CloudRaysPorts {
+    stream: StreamPorts,
+    active: Opt<Value<bool>>,
+    frame: Port<Buffer>,
+    layers: Port<Buffer>,
+    /// The planet's weather, the clouds' and their noise: shape and detail.
+    volumes: [Port<Texture>; 4],
+}
+
+impl CloudRaysPorts {
+    fn declare(io: &mut Io, stream: &Stream) -> Self {
+        Self {
+            stream: stream.declare_tracer(io),
+            active: io.maybe("atmosphere_active", ATMOSPHERE_ACTIVE),
+            frame: io.read("sky_frame", SKY_FRAME),
+            layers: io.read("sky_layers", SKY_LAYERS),
+            volumes: [
+                ATMOSPHERE_CLOUD_PLANET_WEATHER,
+                ATMOSPHERE_CLOUD_WEATHER,
+                ATMOSPHERE_CLOUD_SHAPE,
+                ATMOSPHERE_CLOUD_DETAIL,
+            ]
+            .map(|volume| io.read(volume.name, volume)),
+        }
+    }
+}
 
 /// The clouds' tracer, for `RegisterRayTracer::medium_tracer`.
 pub fn tracer() -> Tracer {
@@ -46,13 +68,12 @@ pub fn tracer() -> Tracer {
 
 /// One stream's rays through the clouds.
 pub struct CloudRaysPass {
-    stream: Stream,
+    decls: Vec<PortDecl>,
+    io: CloudRaysPorts,
     trace: DeferredCompute,
     tracer: wgpu::Buffer,
     sampler: wgpu::Sampler,
     cache: GpuCache,
-    reads: &'static [&'static str],
-    writes: &'static [&'static str],
 }
 
 impl CloudRaysPass {
@@ -73,11 +94,10 @@ impl CloudRaysPass {
                 CLOUDS_SNIPPET,
             ],
         );
-        let mut writes = vec![stream.hits];
-        writes.extend(stream.surfaces);
-        let mut reads = vec![stream.header, stream.rays];
-        reads.extend(&writes);
+        let mut io = Io::default();
         Self {
+            io: CloudRaysPorts::declare(&mut io, stream),
+            decls: io.into_ports(),
             trace: helio_core::shader::create_compute_pipeline_deferred(
                 device,
                 wgpu::ComputePipelineDescriptor {
@@ -99,9 +119,6 @@ impl CloudRaysPass {
             }),
             sampler: crate::clouds::noise_sampler(device),
             cache: GpuCache::new(),
-            reads: helio_frame_api::static_names(&reads),
-            writes: helio_frame_api::static_names(&writes),
-            stream: *stream,
         }
     }
 }
@@ -111,46 +128,22 @@ impl RenderPass for CloudRaysPass {
         "CloudRays"
     }
 
-    fn reads(&self) -> &'static [&'static str] {
-        self.reads
-    }
-
-    fn writes(&self) -> &'static [&'static str] {
-        self.writes
-    }
-
-    fn declare_resources(&self, builder: &mut helio_core::graph::ResourceBuilder) {
-        for key in SKY_READS {
-            builder.read_optional(key);
-        }
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
         self.cache.end_frame();
-        let registry = ctx.registry;
-        if !registry
-            .get::<bool>(ResourceKey::new("atmosphere_active"))
-            .unwrap_or(false)
-        {
+        let io = &self.io;
+        if !ctx.try_value(io.active).is_some_and(|active| *active) {
             return Ok(());
         }
-        let (Some(frame), Some(layers), Some(planet), Some(weather), Some(shape), Some(detail)) = (
-            registry.get::<&wgpu::Buffer>(ResourceKey::new(SKY_FRAME)),
-            registry.get::<&wgpu::Buffer>(ResourceKey::new(SKY_LAYERS)),
-            registry.texture_binding(ATMOSPHERE_CLOUD_PLANET_WEATHER),
-            registry.texture_binding(ATMOSPHERE_CLOUD_WEATHER),
-            registry.texture_binding(ATMOSPHERE_CLOUD_SHAPE),
-            registry.texture_binding(ATMOSPHERE_CLOUD_DETAIL),
-        ) else {
-            return Ok(());
-        };
-        let (Some(header), Some(rays), Some(hits)) = (
-            registry.buffer_binding(self.stream.header),
-            registry.buffer_binding(self.stream.rays),
-            registry.buffer_binding(self.stream.hits),
-        ) else {
-            return Ok(());
-        };
+        let [header, rays, hits] =
+            [io.stream.header, io.stream.rays, io.stream.hits].map(|port| ctx.buffer(port));
+        // An occlusion stream has none.
+        let surfaces = io.stream.surfaces.map(|port| ctx.buffer(port));
+        let (frame, layers) = (ctx.buffer(io.frame), ctx.buffer(io.layers));
+        let [planet, weather, shape, detail] = &io.volumes.map(|port| ctx.view(port));
         let bind = |binding, resource| wgpu::BindGroupEntry { binding, resource };
         let view = wgpu::BindingResource::TextureView;
         let mut entries = vec![
@@ -167,10 +160,7 @@ impl RenderPass for CloudRaysPass {
             bind(11, wgpu::BindingResource::Sampler(&self.sampler)),
             bind(12, self.tracer.as_entire_binding()),
         ];
-        if let Some(surfaces) = self.stream.surfaces {
-            let Some(surfaces) = registry.buffer_binding(surfaces) else {
-                return Ok(());
-            };
+        if let Some(surfaces) = &surfaces {
             entries.push(bind(3, surfaces.as_entire_binding()));
         }
         let group = self.cache.bind_group(
@@ -181,7 +171,6 @@ impl RenderPass for CloudRaysPass {
                 entries: &entries,
             },
         );
-        let header = header.clone();
         let mut cmds = ctx.graphics_cmds();
         let mut pass = cmds.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("CloudRays"),
