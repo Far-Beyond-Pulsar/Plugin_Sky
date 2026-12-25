@@ -58,13 +58,15 @@
 //! remainder.
 
 use bytemuck::{Pod, Zeroable};
-use helio_core::graph::ResourceBuilder;
-use helio_core::{PassContext, PrepareContext, RenderPass, ResourceKey, Result as HelioResult};
-use pulsar_scenedb::gpu::BufferKey;
+use helio_core::graph::ports::{
+    Buffer, Contract, Io, Layout, Opt, Port, PortDecl, Ports, Texture, TextureType, Value,
+};
+use helio_core::{PassContext, PassIo, PortReads, PrepareContext, RenderPass, Result as HelioResult};
 
 use crate::clouds::{
     CloudVolumes, ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH, ATMOSPHERE_CLOUD_DETAIL,
     ATMOSPHERE_CLOUD_PLANET_WEATHER, ATMOSPHERE_CLOUD_SHAPE, ATMOSPHERE_CLOUD_WEATHER,
+    CloudVolumePorts,
 };
 use crate::steps::Steps;
 
@@ -83,7 +85,13 @@ use helio_frame_api::lighting::sun_transmittance;
 /// sky and panorama, and where the wind has carried the clouds. Resolved
 /// with the frame's sky ([`SKY_FRAME`]) from the same row; read only by the
 /// sky's passes.
-pub const SKY_LAYERS: &str = "sky_layers";
+pub const SKY_LAYERS: Contract<Buffer> = Contract::buffer(
+    "sky_layers",
+    Layout {
+        id: "helio.sky_layers",
+        stride: SKY_LAYERS_BYTES,
+    },
+);
 /// Bytes of `SkyLayersFrame`: the row's layers, five wind offsets, the
 /// night, then the night sky's and the panorama's turns.
 pub const SKY_LAYERS_BYTES: u64 = SKY_LAYERS_PARAMS_BYTES + 6 * 16 + 2 * 48;
@@ -113,17 +121,137 @@ const _: () = assert!(
     std::mem::size_of::<AtmosphereRow>() as u64 == SKY_MEDIUM_BYTES + SKY_LAYERS_PARAMS_BYTES
 );
 
-pub const ATMOSPHERE_TRANSMITTANCE: &str = "atmosphere_transmittance";
-pub const ATMOSPHERE_MULTI_SCATTERING: &str = "atmosphere_multi_scattering";
+pub const ATMOSPHERE_TRANSMITTANCE: Contract<Texture> = Contract::texture(
+    "atmosphere_transmittance",
+    TextureType::internal(wgpu::TextureFormat::Rgba16Float).extent(
+        helio_core::graph::ports::Extent::Absolute(TRANSMITTANCE[0], TRANSMITTANCE[1]),
+    ),
+);
+pub const ATMOSPHERE_MULTI_SCATTERING: Contract<Texture> = Contract::texture(
+    "atmosphere_multi_scattering",
+    TextureType::internal(wgpu::TextureFormat::Rgba16Float).extent(
+        helio_core::graph::ports::Extent::Absolute(MULTI_SCATTERING, MULTI_SCATTERING),
+    ),
+);
+/// Whether the frame has an atmosphere (the sky's own passes).
+pub const ATMOSPHERE_ACTIVE: Contract<Value<bool>> =
+    Contract::<Value<bool>>::value("atmosphere_active", "helio.atmosphere_active");
+
+/// The atmosphere tables' ports.
+pub struct AtmospherePorts {
+    atmospheres: Port<Buffer>,
+    lights: Port<Buffer>,
+    frame: Port<Buffer>,
+    layers: Port<Buffer>,
+    table: Port<Buffer>,
+    airs: Port<Buffer>,
+    airs_transmittance: Port<Texture>,
+    airs_multi_scattering: Port<Texture>,
+    transmittance: Port<Texture>,
+    multi_scattering: Port<Texture>,
+    sky_view: Port<Texture>,
+    radiance: Port<Texture>,
+    aerial: Port<Texture>,
+    aerial_transmittance: Port<Texture>,
+    volumes: CloudVolumePorts,
+    active: Port<Value<bool>>,
+}
+
+impl Ports for AtmospherePorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            atmospheres: io.scene(ATMOSPHERES),
+            lights: io.scene(helio_light_api::DIRECTIONAL_LIGHTS_ROW),
+            frame: io.publish("sky_frame", SKY_FRAME),
+            layers: io.publish("sky_layers", SKY_LAYERS),
+            table: io.publish("sky_table", SKY_TABLE),
+            airs: io.publish("sky_airs", SKY_AIRS),
+            airs_transmittance: io.publish("sky_airs_transmittance", SKY_AIRS_TRANSMITTANCE),
+            airs_multi_scattering: io
+                .publish("sky_airs_multi_scattering", SKY_AIRS_MULTI_SCATTERING),
+            transmittance: io.publish("atmosphere_transmittance", ATMOSPHERE_TRANSMITTANCE),
+            multi_scattering: io.publish(
+                "atmosphere_multi_scattering",
+                ATMOSPHERE_MULTI_SCATTERING,
+            ),
+            sky_view: io.publish("sky_view", SKY_VIEW),
+            radiance: io.publish("sky_radiance", SKY_RADIANCE),
+            aerial: io.publish("sky_aerial", SKY_AERIAL),
+            aerial_transmittance: io
+                .publish("sky_aerial_transmittance", SKY_AERIAL_TRANSMITTANCE),
+            volumes: CloudVolumePorts::declare(io),
+            active: io.publish("atmosphere_active", ATMOSPHERE_ACTIVE),
+        }
+    }
+}
+
+/// The sky composite's ports.
+pub struct AtmosphereCompositePorts {
+    color: Port<Texture>,
+    depth: Port<Texture>,
+    frame: Port<Buffer>,
+    layers: Port<Buffer>,
+    airs: Port<Buffer>,
+    airs_transmittance: Port<Texture>,
+    airs_multi_scattering: Port<Texture>,
+    transmittance: Port<Texture>,
+    multi_scattering: Port<Texture>,
+    sky_view: Port<Texture>,
+    aerial: Port<Texture>,
+    aerial_transmittance: Opt<Texture>,
+    clouds: Opt<Texture>,
+    cloud_depth: Opt<Texture>,
+    active: Opt<Value<bool>>,
+}
+
+impl Ports for AtmosphereCompositePorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            color: io.draw("lit", helio_frame_api::color::SCENE_COLOR),
+            depth: io.read("depth", helio_frame_api::gbuffer::DEPTH),
+            frame: io.read("sky_frame", SKY_FRAME),
+            layers: io.read("sky_layers", SKY_LAYERS),
+            airs: io.read("sky_airs", SKY_AIRS),
+            airs_transmittance: io.read("sky_airs_transmittance", SKY_AIRS_TRANSMITTANCE),
+            airs_multi_scattering: io.read("sky_airs_multi_scattering", SKY_AIRS_MULTI_SCATTERING),
+            transmittance: io.read("atmosphere_transmittance", ATMOSPHERE_TRANSMITTANCE),
+            multi_scattering: io.read("atmosphere_multi_scattering", ATMOSPHERE_MULTI_SCATTERING),
+            sky_view: io.read("sky_view", SKY_VIEW),
+            aerial: io.read("sky_aerial", SKY_AERIAL),
+            aerial_transmittance: io
+                .maybe("sky_aerial_transmittance", SKY_AERIAL_TRANSMITTANCE),
+            clouds: io.maybe("atmosphere_clouds", ATMOSPHERE_CLOUDS),
+            cloud_depth: io.maybe("atmosphere_cloud_depth", ATMOSPHERE_CLOUD_DEPTH),
+            active: io.maybe("atmosphere_active", ATMOSPHERE_ACTIVE),
+        }
+    }
+}
 
 /// Graph key of the frame's atmospheres (buffer, `SkyAir`s in
 /// `shaders/sky_layers.wgsl`): the frame's sky, then the others in sight,
 /// farthest first.
-pub const SKY_AIRS: &str = "sky_airs";
+pub const SKY_AIRS: Contract<Buffer> = Contract::buffer(
+    "sky_airs",
+    Layout {
+        id: "helio.sky_airs",
+        stride: SKY_AIR_BYTES,
+    },
+);
 /// Graph keys of those atmospheres' own tables: arrays of [`AIRS`] layers,
 /// layer 0 [`ATMOSPHERE_TRANSMITTANCE`] and [`ATMOSPHERE_MULTI_SCATTERING`].
-pub const SKY_AIRS_TRANSMITTANCE: &str = "sky_airs_transmittance";
-pub const SKY_AIRS_MULTI_SCATTERING: &str = "sky_airs_multi_scattering";
+pub const SKY_AIRS_TRANSMITTANCE: Contract<Texture> =
+    Contract::texture("sky_airs_transmittance", airs_table(TRANSMITTANCE));
+pub const SKY_AIRS_MULTI_SCATTERING: Contract<Texture> = Contract::texture(
+    "sky_airs_multi_scattering",
+    airs_table([MULTI_SCATTERING; 2]),
+);
+const fn airs_table([width, height]: [u32; 2]) -> TextureType {
+    let extent = helio_core::graph::ports::Extent::Absolute(width, height);
+    let mut table = TextureType::internal(wgpu::TextureFormat::Rgba16Float).extent(extent);
+    table.dim = wgpu::TextureViewDimension::D2Array;
+    table.layers = helio_core::graph::ports::Layers::Fixed(AIRS);
+    table
+}
 /// How many atmospheres a frame draws (`SKY_AIRS` in `sky_layers.wgsl`).
 pub const AIRS: u32 = 5;
 /// Bytes of a `SkyAir`: a binding of its own, so a multiple of the largest
@@ -307,6 +435,8 @@ pub(crate) const fn plan_args_offset(slot: u32) -> u64 {
 /// Resolves the scene's atmosphere and builds its lookup tables (see the
 /// module docs).
 pub struct AtmospherePass {
+    decls: Vec<PortDecl>,
+    io: AtmospherePorts,
     shared_layout: wgpu::BindGroupLayout,
     shared_group: Option<wgpu::BindGroup>,
     shared_key: Option<(wgpu::Buffer, wgpu::Buffer, wgpu::Buffer)>,
@@ -339,10 +469,8 @@ pub struct AtmospherePass {
     plan: wgpu::Buffer,
     plan_group: wgpu::BindGroup,
     clouds: CloudVolumes,
-    /// The frame's sun transmittance, whose high part is the clouds' shadow,
-    /// and whether this pass publishes it.
+    /// The frame's sun transmittance, whose high part is the clouds' shadow.
     sun: sun_transmittance::Maps,
-    publishes_sun: bool,
 }
 
 impl AtmospherePass {
@@ -351,18 +479,19 @@ impl AtmospherePass {
     }
 
     /// The pass marching the clouds' shadow map as finely as `quality`, the
-    /// only writer of the frame's sun transmittance.
+    /// only writer of the frame's sun transmittance (its graph needs a
+    /// `sun_transmittance::MapsPass` for readers to take it).
     pub fn with_cloud_quality(device: &wgpu::Device, quality: crate::CloudQuality) -> Self {
         let sun = sun_transmittance::Maps::new(device, Vec::new());
-        Self::shadowing(device, quality, (sun, true))
+        Self::shadowing(device, quality, sun)
     }
 
     /// The pass writing the clouds' shadow into the graph's sun transmittance
-    /// (`sun_transmittance::request`), and publishing it if it is the one to.
+    /// (`sun_transmittance::request`).
     pub fn shadowing(
         device: &wgpu::Device,
         quality: crate::CloudQuality,
-        (sun, publishes_sun): (sun_transmittance::Maps, bool),
+        sun: sun_transmittance::Maps,
     ) -> Self {
         let module = helio_core::shader::module_with(
             device,
@@ -718,7 +847,10 @@ impl AtmospherePass {
             address_mode_w: wgpu::AddressMode::ClampToEdge,
             ..Default::default()
         });
+        let (decls, io) = AtmospherePorts::declared(Vec::new());
         Self {
+            decls,
+            io,
             shared_layout,
             shared_group: None,
             shared_key: None,
@@ -749,7 +881,6 @@ impl AtmospherePass {
             plan_group,
             clouds,
             sun,
-            publishes_sun,
         }
     }
 
@@ -776,52 +907,20 @@ impl RenderPass for AtmospherePass {
         self.xr_mode = inputs.xr_mode;
     }
 
-    fn scene_buffers(&self) -> &'static [&'static str] {
-        &["atmospheres", helio_light_api::DIRECTIONAL_LIGHTS]
-    }
-
     fn name(&self) -> &'static str {
         "Atmosphere"
     }
 
-    fn writes(&self) -> &'static [&'static str] {
-        &[
-            SKY_FRAME,
-            SKY_LAYERS,
-            SKY_TABLE,
-            SKY_RADIANCE,
-            ATMOSPHERE_TRANSMITTANCE,
-            ATMOSPHERE_MULTI_SCATTERING,
-            SKY_AIRS,
-            SKY_AIRS_TRANSMITTANCE,
-            SKY_AIRS_MULTI_SCATTERING,
-            SKY_VIEW,
-            SKY_AERIAL,
-            SKY_AERIAL_TRANSMITTANCE,
-            sun_transmittance::MAP,
-            sun_transmittance::FRAME,
-            ATMOSPHERE_CLOUD_PLANET_WEATHER,
-            ATMOSPHERE_CLOUD_WEATHER,
-            ATMOSPHERE_CLOUD_SHAPE,
-            ATMOSPHERE_CLOUD_DETAIL,
-        ]
-    }
-
-    fn declare_resources(&self, _builder: &mut ResourceBuilder) {}
-
-    fn render_pass_descriptor<'a>(
-        &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        _resources: &'a helio_core::ResourceRegistry<'a>,
-    ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        None
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
-        let rows = ctx.scene_buffers.get(BufferKey::of("atmospheres"));
-        self.rows.update(ctx.device, ctx.queue, rows);
-        let active = rows.is_some_and(|handle| self.rows.maybe_live(handle));
+        let rows = ctx.rows(self.io.atmospheres);
+        self.rows.update(ctx.device, ctx.queue, rows.as_ref());
+        let active = rows
+            .as_ref()
+            .is_some_and(|handle| self.rows.maybe_live(handle));
         if !active && self.active {
             // Consumers read "no atmosphere" from the frame, and no clouds'
             // shadow.
@@ -855,14 +954,12 @@ impl RenderPass for AtmospherePass {
         if !self.active {
             return Ok(());
         }
-        let atmospheres = ctx
-            .scene_buffers
-            .get(BufferKey::of("atmospheres"))
-            .map_or(&self.no_rows, |h| &h.buffer);
-        let directional = ctx
-            .scene_buffers
-            .get(BufferKey::of(helio_light_api::DIRECTIONAL_LIGHTS))
-            .map_or(&self.no_rows, |h| &h.buffer);
+        let rows = |port| {
+            ctx.rows(port)
+                .map_or_else(|| self.no_rows.clone(), |h| h.buffer.clone())
+        };
+        let atmospheres = rows(self.io.atmospheres);
+        let directional = rows(self.io.lights);
         let key = (atmospheres.clone(), directional.clone(), ctx.camera.clone());
         if self.shared_key.as_ref() != Some(&key) {
             self.shared_group = Some(ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -965,35 +1062,25 @@ impl RenderPass for AtmospherePass {
         Ok(())
     }
 
-    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
-        // Pass-owned resources, handed over for the frame.
-        let buffer: &'a wgpu::Buffer = unsafe { std::mem::transmute(&self.frame) };
-        frame.write_buffer(ResourceKey::new(SKY_FRAME), buffer, "Atmosphere");
-        let layers: &'a wgpu::Buffer = unsafe { std::mem::transmute(&self.layers) };
-        frame.write_buffer(ResourceKey::new(SKY_LAYERS), layers, "Atmosphere");
-        let table: &'a wgpu::Buffer = unsafe { std::mem::transmute(&self.sky_table) };
-        frame.write_buffer(ResourceKey::new(SKY_TABLE), table, "Atmosphere");
-        let airs: &'a wgpu::Buffer = unsafe { std::mem::transmute(&self.airs) };
-        frame.write_buffer(ResourceKey::new(SKY_AIRS), airs, "Atmosphere");
-        for (key, view) in [
-            (SKY_AIRS_TRANSMITTANCE, &self.airs_transmittance),
-            (SKY_AIRS_MULTI_SCATTERING, &self.airs_multi_scattering),
-            (ATMOSPHERE_TRANSMITTANCE, &self.transmittance),
-            (ATMOSPHERE_MULTI_SCATTERING, &self.multi_scattering),
-            (SKY_VIEW, &self.sky_view),
-            (SKY_RADIANCE, &self.sky_radiance),
-            (SKY_AERIAL, &self.aerial),
-            (SKY_AERIAL_TRANSMITTANCE, &self.aerial_transmittance),
+    fn publish(&self, ports: &mut PassIo<'_>) {
+        ports.publish_buffer(self.io.frame, &self.frame);
+        ports.publish_buffer(self.io.layers, &self.layers);
+        ports.publish_buffer(self.io.table, &self.sky_table);
+        ports.publish_buffer(self.io.airs, &self.airs);
+        for (port, view) in [
+            (self.io.airs_transmittance, &self.airs_transmittance),
+            (self.io.airs_multi_scattering, &self.airs_multi_scattering),
+            (self.io.transmittance, &self.transmittance),
+            (self.io.multi_scattering, &self.multi_scattering),
+            (self.io.sky_view, &self.sky_view),
+            (self.io.radiance, &self.sky_radiance),
+            (self.io.aerial, &self.aerial),
+            (self.io.aerial_transmittance, &self.aerial_transmittance),
         ] {
-            let view: &'a wgpu::TextureView = unsafe { std::mem::transmute(view) };
-            frame.write_texture_view(ResourceKey::new(key), view, "Atmosphere");
+            ports.publish_view(port, view);
         }
-        let active: bool = self.active;
-        frame.write(ResourceKey::new("atmosphere_active"), active, "Atmosphere");
-        self.clouds.publish(frame);
-        if self.publishes_sun {
-            sun_transmittance::publish(&self.sun, frame, "Atmosphere");
-        }
+        ports.publish(self.io.active, self.active);
+        self.clouds.publish(&self.io.volumes, ports);
     }
 }
 
@@ -1001,6 +1088,8 @@ impl RenderPass for AtmospherePass {
 /// sky and the sun where no geometry is, aerial perspective where it is.
 /// Draws nothing without an atmosphere.
 pub struct AtmosphereCompositePass {
+    decls: Vec<PortDecl>,
+    io: AtmosphereCompositePorts,
     /// The single draw: `dst * alpha + src`, the air's transmittance one
     /// grey number (the mean of its channels).
     pipeline: helio_core::shader::DeferredRender,
@@ -1019,7 +1108,6 @@ pub struct AtmosphereCompositePass {
     /// Its bind groups: one per set of inputs (the cloud trace's alternate
     /// frame to frame), kept while they are bound.
     cache: helio_core::gpu_cache::GpuCache,
-    active: bool,
     /// A 1x1 zero texture: no clouds (no opacity, no light), bound while no
     /// cloud pass publishes any.
     no_clouds: wgpu::TextureView,
@@ -1254,7 +1342,10 @@ impl AtmosphereCompositePass {
                 .expect("bundled CC BY moon albedo texture must decode")
                 .to_rgba8();
         let moon_size = [moon.width(), moon.height()];
+        let (decls, io) = AtmosphereCompositePorts::declared(Vec::new());
         Self {
+            decls,
+            io,
             pipeline,
             colour,
             shell,
@@ -1264,7 +1355,6 @@ impl AtmosphereCompositePass {
             shells: None,
             sampler,
             cache: helio_core::gpu_cache::GpuCache::new(),
-            active: false,
             no_clouds,
             moon_rgba: moon.into_raw(),
             moon_size,
@@ -1289,52 +1379,19 @@ impl RenderPass for AtmosphereCompositePass {
         "AtmosphereComposite"
     }
 
-    fn reads(&self) -> &'static [&'static str] {
-        &[
-            helio_frame_api::color::SCENE_COLOR,
-            helio_frame_api::gbuffer::DEPTH,
-            SKY_FRAME,
-            SKY_LAYERS,
-            ATMOSPHERE_TRANSMITTANCE,
-            ATMOSPHERE_MULTI_SCATTERING,
-            SKY_AIRS,
-            SKY_AIRS_TRANSMITTANCE,
-            SKY_AIRS_MULTI_SCATTERING,
-            SKY_VIEW,
-            SKY_AERIAL,
-            ATMOSPHERE_CLOUDS,
-            ATMOSPHERE_CLOUD_DEPTH,
-        ]
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
-    fn writes(&self) -> &'static [&'static str] {
-        &[helio_frame_api::color::SCENE_COLOR]
-    }
-
-    fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        builder.read(helio_frame_api::color::SCENE_COLOR);
-    }
-
-    fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
-        self.active = ctx
-            .registry
-            .get::<bool>(ResourceKey::new("atmosphere_active"))
-            .unwrap_or(false);
-        Ok(())
-    }
-
-    fn render_pass_descriptor_with_storage<'a>(
+    fn render_pass_descriptor<'a>(
         &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        resources: &'a helio_core::ResourceRegistry<'a>,
+        ctx: &helio_core::DescriptorContext<'a>,
         storage: &'a mut helio_core::RenderFrameStorage,
     ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        if !self.active {
+        if !ctx.try_value(self.io.active).is_some_and(|a| *a) {
             return None;
         }
-        let target =
-            resources.texture_view(ResourceKey::new(helio_frame_api::color::SCENE_COLOR))?;
+        let target = ctx.ports.view(self.io.color);
         let color_attachments: &'a [Option<wgpu::RenderPassColorAttachment<'a>>] = storage
             .retain_boxed_slice(Box::new([Some(wgpu::RenderPassColorAttachment {
                 view: target,
@@ -1356,48 +1413,34 @@ impl RenderPass for AtmosphereCompositePass {
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        if !self.active {
+        if !ctx.try_value(self.io.active).is_some_and(|a| *a) {
             return Ok(());
         }
         let Some(mut pass) = ctx.render_cmds() else {
             return Ok(());
         };
-        let registry = ctx.registry;
-        let (
-            Some(frame),
-            Some(layers),
-            Some(transmittance),
-            Some(multi_scattering),
-            Some(sky_view),
-            Some(aerial),
-            Some(airs),
-            Some(airs_transmittance),
-            Some(airs_multi_scattering),
-        ) = (
-            registry.get::<&wgpu::Buffer>(ResourceKey::new(SKY_FRAME)),
-            registry.get::<&wgpu::Buffer>(ResourceKey::new(SKY_LAYERS)),
-            registry.get::<&wgpu::TextureView>(ResourceKey::new(ATMOSPHERE_TRANSMITTANCE)),
-            registry.get::<&wgpu::TextureView>(ResourceKey::new(ATMOSPHERE_MULTI_SCATTERING)),
-            registry.get::<&wgpu::TextureView>(ResourceKey::new(SKY_VIEW)),
-            registry.get::<&wgpu::TextureView>(ResourceKey::new(SKY_AERIAL)),
-            registry.get::<&wgpu::Buffer>(ResourceKey::new(SKY_AIRS)),
-            registry.get::<&wgpu::TextureView>(ResourceKey::new(SKY_AIRS_TRANSMITTANCE)),
-            registry.get::<&wgpu::TextureView>(ResourceKey::new(SKY_AIRS_MULTI_SCATTERING)),
-        )
-        else {
-            return Ok(());
-        };
-        // The colour path needs the per-channel volume (published with the
-        // grey one; bound in its place, unread, when absent).
-        let aerial_transmittance =
-            registry.get::<&wgpu::TextureView>(ResourceKey::new(SKY_AERIAL_TRANSMITTANCE));
+        let (frame, layers, transmittance, multi_scattering, sky_view, aerial, depth) = &(
+            ctx.buffer(self.io.frame),
+            ctx.buffer(self.io.layers),
+            ctx.view(self.io.transmittance),
+            ctx.view(self.io.multi_scattering),
+            ctx.view(self.io.sky_view),
+            ctx.view(self.io.aerial),
+            ctx.view(self.io.depth),
+        );
+        let airs = &ctx.buffer(self.io.airs);
+        let (airs_transmittance, airs_multi_scattering) = &(
+            ctx.view(self.io.airs_transmittance),
+            ctx.view(self.io.airs_multi_scattering),
+        );
+        let aerial_transmittance = ctx.try_view(self.io.aerial_transmittance);
         let colour_ready = aerial_transmittance.is_some();
-        let clouds = registry
-            .texture_binding(ATMOSPHERE_CLOUDS)
-            .unwrap_or(&self.no_clouds);
-        let cloud_depth = registry
-            .texture_binding(ATMOSPHERE_CLOUD_DEPTH)
-            .unwrap_or(&self.no_clouds);
+        let clouds = &ctx
+            .try_view(self.io.clouds)
+            .unwrap_or_else(|| self.no_clouds.clone());
+        let cloud_depth = &ctx
+            .try_view(self.io.cloud_depth)
+            .unwrap_or_else(|| self.no_clouds.clone());
         if self.moon_texture.is_none() {
             let texture = ctx.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Solar System Scope moon color (CC BY 4.0)"),
@@ -1471,7 +1514,7 @@ impl RenderPass for AtmosphereCompositePass {
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
-                        resource: wgpu::BindingResource::TextureView(ctx.depth),
+                        resource: wgpu::BindingResource::TextureView(depth),
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,
@@ -1508,7 +1551,7 @@ impl RenderPass for AtmosphereCompositePass {
                     wgpu::BindGroupEntry {
                         binding: 14,
                         resource: wgpu::BindingResource::TextureView(
-                            aerial_transmittance.unwrap_or(aerial),
+                            aerial_transmittance.as_ref().unwrap_or(aerial),
                         ),
                     },
                     wgpu::BindGroupEntry {

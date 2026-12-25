@@ -10,7 +10,7 @@ use std::sync::Arc;
 use bytemuck::Zeroable;
 use glam::{Mat3, Mat4, Vec3};
 use helio_core::{
-    BufferHandle, BufferKey, GpuCameraUniforms, RenderGraph, ResourceKey, SceneBufferProjection,
+    BufferHandle, BufferKey, GpuCameraUniforms, RenderGraph, SceneBufferProjection,
     SceneInput,
 };
 use helio_frame_api::color::SCENE_COLOR;
@@ -223,10 +223,11 @@ fn picture_of(gpu: &Gpu, rows: &[AtmosphereRow], eye: Eye, sun: Vec3) -> Vec<Vec
     sky_texture::set_requested(0, Some(row.sky_texture_source));
     let mut graph = gpu.graph.borrow_mut();
     let mut draw = || {
-        let mut resources = helio_core::ResourceRegistry::empty();
-        resources.write_texture_view(ResourceKey::new(SCENE_COLOR), &color_view, "test");
+        if let Some(column) = graph.host(SCENE_COLOR) {
+            graph.set_view(column, &color_view);
+        }
         graph
-            .execute_with_registry(&input, &color_view, &depth, &mut resources)
+            .execute(&input, &color_view, &depth)
             .expect("the frame renders");
         input.frame += 1;
         gpu.frames.set(input.frame);
@@ -246,7 +247,10 @@ fn picture_of(gpu: &Gpu, rows: &[AtmosphereRow], eye: Eye, sun: Vec3) -> Vec<Vec
     while still < 8 {
         assert!(
             start.elapsed() < std::time::Duration::from_secs(60),
-            "the picture never settled"
+            "the picture never settled: {} unset, {} differ, mean {}",
+            last.iter().filter(|c| **c == UNSET).count(),
+            draw().iter().zip(&last).filter(|(a, b)| a != b).count(),
+            mean(&last)
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
         let next = draw();

@@ -11,7 +11,8 @@ use helio_feature_api::{BuildEnv, Feature, FeatureRegistrar, NodeDescriptor, Par
 use helio_frame_api::lighting::sun_transmittance;
 use helio_frame_api::{media, sampling, FrameNode, Slot};
 
-use crate::clouds::{ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH};
+use crate::atmosphere::{AtmosphereCompositePorts, AtmospherePorts};
+use crate::clouds::CloudTracePorts;
 use crate::{AtmosphereCompositePass, AtmospherePass, CloudTracePass, SkySettings, ATMOSPHERES};
 
 /// The scene buffers its clouds come from.
@@ -45,7 +46,7 @@ impl Feature for SkyFeature {
                 "Atmosphere lookup tables and the resolved sky frame. Idle without an atmosphere component.",
                 |build| {
                     let quality = sky_settings(build.env).cloud_quality;
-                    let sun = sun_transmittance::request(build.env);
+                    let sun = sun_transmittance::request(build);
                     build.graph.add_pass(Box::new(AtmospherePass::shadowing(
                         build.env.device,
                         quality,
@@ -55,7 +56,7 @@ impl Feature for SkyFeature {
                 },
             )
             .with_param(ParamDesc::boolean("enabled", "Enabled", true))
-            .with_generated_pins()
+            .with_ports::<AtmospherePorts>()
             .once_per_frame()
             .in_slot(Slot::Prepare, 0),
         );
@@ -73,22 +74,17 @@ impl Feature for SkyFeature {
                         CloudTracePass::with_quality(build.env.device, settings.cloud_quality)
                             .with_sky_light(settings.clouds_in_sky_light);
                     build.graph.add_pass(Box::new(pass));
-                    // The sky's composite draws the clouds (what water reflects is
-                    // that image); the frame's other media go around them.
-                    media::publish_layer(
+                    media::join_layer(
                         build.env,
-                        media::MediaLayer {
-                            colour: ATMOSPHERE_CLOUDS,
-                            info: ATMOSPHERE_CLOUD_DEPTH,
-                            metres: 1000.0,
-                            in_scene_colour: true,
+                        media::LayerRows {
                             rows: ROWS,
+                            in_scene_colour: true,
                         },
                     )
                 },
             )
             .with_param(ParamDesc::boolean("enabled", "Enabled", true))
-            .with_generated_pins()
+            .with_ports::<CloudTracePorts>()
             .in_slot(Slot::LightingInputs, 10),
         );
         registrar.node(
@@ -108,7 +104,7 @@ impl Feature for SkyFeature {
                 },
             )
             .with_param(ParamDesc::boolean("enabled", "Enabled", true))
-            .with_generated_pins()
+            .with_ports::<AtmosphereCompositePorts>()
             .in_slot(Slot::Lighting, 0),
         );
     }

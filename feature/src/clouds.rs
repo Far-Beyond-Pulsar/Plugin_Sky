@@ -45,18 +45,22 @@
 
 use crate::CloudQuality;
 use bytemuck::{Pod, Zeroable};
-use helio_core::graph::ResourceBuilder;
-use helio_core::{PassContext, PrepareContext, RenderPass, ResourceKey, Result as HelioResult};
+use helio_core::graph::ports::{
+    Access, Buffer, Contract, Extent, Io, Opt, Port, PortDecl, Ports, Texture, TextureType, Value,
+};
+use helio_core::{PassContext, PassIo, PortReads, PrepareContext, RenderPass, Result as HelioResult};
+use helio_frame_api::lighting::sun_transmittance;
+use helio_frame_api::media;
 use helio_frame_api::sampling;
 
 use crate::atmosphere::{
-    plan_args_offset, ATMOSPHERE_MULTI_SCATTERING, ATMOSPHERE_TRANSMITTANCE, SKY_AERIAL, SKY_FRAME,
+    plan_args_offset, ATMOSPHERE_ACTIVE, ATMOSPHERE_MULTI_SCATTERING, ATMOSPHERE_TRANSMITTANCE, SKY_AERIAL, SKY_FRAME,
     SKY_FRAME_COVER_OFFSET, SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_PLAN_WEATHER, SKY_SNIPPET,
     SKY_TABLE, SKY_TABLE_SNIPPET,
 };
 use crate::steps::Steps;
 
-use helio_frame_api::lighting::sun_transmittance::{self, HIGH_SIDE};
+use helio_frame_api::lighting::sun_transmittance::HIGH_SIDE;
 pub use helio_frame_api::lighting::{
     DIRECTIONAL_VISIBILITY, DIRECTIONAL_VISIBILITY_LIGHTS, SUN_VISIBILITY,
 };
@@ -71,14 +75,143 @@ pub const CLOUDS_SNIPPET: helio_core::shader::ShaderSnippet =
 /// (`Rgba16Float`: radiance, opacity: one minus the transmittance) and depth
 /// (`Rg32Float`, unfilterable: the clouds' front and the footprint's
 /// geometry, km).
-pub const ATMOSPHERE_CLOUDS: &str = "atmosphere_clouds";
-pub const ATMOSPHERE_CLOUD_DEPTH: &str = "atmosphere_cloud_depth";
+pub const ATMOSPHERE_CLOUDS: Contract<Texture> = cloud_image(
+    "atmosphere_clouds",
+    CLOUD_FORMAT,
+    wgpu::TextureViewDimension::D2,
+);
+pub const ATMOSPHERE_CLOUD_DEPTH: Contract<Texture> = cloud_image(
+    "atmosphere_cloud_depth",
+    CLOUD_DEPTH_FORMAT,
+    wgpu::TextureViewDimension::D2,
+);
 /// Graph keys of the clouds' noise volumes and of the planet's weather (a
 /// cube map, `shaders/cloud_planet_weather.wgsl`).
-pub const ATMOSPHERE_CLOUD_PLANET_WEATHER: &str = "atmosphere_cloud_planet_weather";
-pub const ATMOSPHERE_CLOUD_WEATHER: &str = "atmosphere_cloud_weather";
-pub const ATMOSPHERE_CLOUD_SHAPE: &str = "atmosphere_cloud_shape";
-pub const ATMOSPHERE_CLOUD_DETAIL: &str = "atmosphere_cloud_detail";
+pub const ATMOSPHERE_CLOUD_PLANET_WEATHER: Contract<Texture> = cloud_image(
+    "atmosphere_cloud_planet_weather",
+    PLANET_WEATHER_FORMAT,
+    wgpu::TextureViewDimension::Cube,
+);
+pub const ATMOSPHERE_CLOUD_WEATHER: Contract<Texture> = cloud_image(
+    "atmosphere_cloud_weather",
+    NOISE_FORMAT,
+    wgpu::TextureViewDimension::D3,
+);
+pub const ATMOSPHERE_CLOUD_SHAPE: Contract<Texture> = cloud_image(
+    "atmosphere_cloud_shape",
+    NOISE_FORMAT,
+    wgpu::TextureViewDimension::D3,
+);
+pub const ATMOSPHERE_CLOUD_DETAIL: Contract<Texture> = cloud_image(
+    "atmosphere_cloud_detail",
+    NOISE_FORMAT,
+    wgpu::TextureViewDimension::D3,
+);
+
+/// A texture the clouds size themselves.
+const fn cloud_image(
+    name: &'static str,
+    format: wgpu::TextureFormat,
+    dim: wgpu::TextureViewDimension,
+) -> Contract<Texture> {
+    let mut ty = TextureType::internal(format).extent(Extent::Owned(name));
+    ty.dim = dim;
+    Contract::texture(name, ty)
+}
+
+/// What [`CloudVolumes`] publishes: the clouds' weather, noise and shadow.
+pub struct CloudVolumePorts {
+    shadow_map: Port<Texture>,
+    shadow_frame: Port<Buffer>,
+    planet_weather: Port<Texture>,
+    weather: Port<Texture>,
+    shape: Port<Texture>,
+    detail: Port<Texture>,
+}
+
+impl Ports for CloudVolumePorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            shadow_map: io.modify(
+                "sun_transmittance_map",
+                sun_transmittance::MAP,
+                Access::StorageWrite,
+            ),
+            shadow_frame: io.modify(
+                "sun_transmittance_frame",
+                sun_transmittance::FRAME,
+                Access::StorageReadWrite,
+            ),
+            planet_weather: io.publish(
+                "atmosphere_cloud_planet_weather",
+                ATMOSPHERE_CLOUD_PLANET_WEATHER,
+            ),
+            weather: io.publish("atmosphere_cloud_weather", ATMOSPHERE_CLOUD_WEATHER),
+            shape: io.publish("atmosphere_cloud_shape", ATMOSPHERE_CLOUD_SHAPE),
+            detail: io.publish("atmosphere_cloud_detail", ATMOSPHERE_CLOUD_DETAIL),
+        }
+    }
+}
+
+/// The cloud trace's ports.
+pub struct CloudTracePorts {
+    depth: Port<Texture>,
+    /// The sky light under the clouds goes into the frame's `cover_sky`.
+    frame: Port<Buffer>,
+    layers: Port<Buffer>,
+    table: Port<Buffer>,
+    transmittance: Port<Texture>,
+    multi_scattering: Port<Texture>,
+    aerial: Port<Texture>,
+    planet_weather: Port<Texture>,
+    weather: Port<Texture>,
+    shape: Port<Texture>,
+    detail: Port<Texture>,
+    shadow_map: Port<Texture>,
+    shadow_frame: Port<Buffer>,
+    blue_noise: Port<Texture>,
+    terrain: Opt<Texture>,
+    terrain_lights: Opt<Buffer>,
+    active: Opt<Value<bool>>,
+    clouds: Port<Texture>,
+    cloud_depth: Port<Texture>,
+    sun_visibility: Port<Texture>,
+    layer: Port<Value<media::MediaLayer>>,
+}
+
+impl Ports for CloudTracePorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            depth: io.read("depth", helio_frame_api::gbuffer::DEPTH),
+            frame: io.modify("sky_frame", SKY_FRAME, Access::StorageReadWrite),
+            layers: io.read("sky_layers", SKY_LAYERS),
+            table: io.read("sky_table", SKY_TABLE),
+            transmittance: io.read("atmosphere_transmittance", ATMOSPHERE_TRANSMITTANCE),
+            multi_scattering: io.read("atmosphere_multi_scattering", ATMOSPHERE_MULTI_SCATTERING),
+            aerial: io.read("sky_aerial", SKY_AERIAL),
+            planet_weather: io.read(
+                "atmosphere_cloud_planet_weather",
+                ATMOSPHERE_CLOUD_PLANET_WEATHER,
+            ),
+            weather: io.read("atmosphere_cloud_weather", ATMOSPHERE_CLOUD_WEATHER),
+            shape: io.read("atmosphere_cloud_shape", ATMOSPHERE_CLOUD_SHAPE),
+            detail: io.read("atmosphere_cloud_detail", ATMOSPHERE_CLOUD_DETAIL),
+            shadow_map: io.read("sun_transmittance_map", sun_transmittance::MAP),
+            shadow_frame: io.read("sun_transmittance_frame", sun_transmittance::FRAME),
+            blue_noise: io.read("frame_sampling_scalar", sampling::SCALAR),
+            terrain: io.maybe("directional_visibility", DIRECTIONAL_VISIBILITY),
+            terrain_lights: io.maybe(
+                "directional_visibility_lights",
+                DIRECTIONAL_VISIBILITY_LIGHTS,
+            ),
+            active: io.maybe("atmosphere_active", ATMOSPHERE_ACTIVE),
+            clouds: io.publish("atmosphere_clouds", ATMOSPHERE_CLOUDS),
+            cloud_depth: io.publish("atmosphere_cloud_depth", ATMOSPHERE_CLOUD_DEPTH),
+            sun_visibility: io.publish("sun_visibility", SUN_VISIBILITY),
+            layer: io.entry("media_layer", media::LAYER),
+        }
+    }
+}
 
 const WEATHER_SIDE: u32 = 64;
 /// Texels along each side of each face of the planet's weather: about 20 km
@@ -603,15 +736,11 @@ impl CloudVolumes {
         }
     }
 
-    pub(crate) fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
-        frame.write_texture_binding(
-            ATMOSPHERE_CLOUD_PLANET_WEATHER,
-            &self.planet_weather,
-            "Atmosphere",
-        );
-        frame.write_texture_binding(ATMOSPHERE_CLOUD_WEATHER, &self.weather, "Atmosphere");
-        frame.write_texture_binding(ATMOSPHERE_CLOUD_SHAPE, &self.shape, "Atmosphere");
-        frame.write_texture_binding(ATMOSPHERE_CLOUD_DETAIL, &self.detail, "Atmosphere");
+    pub(crate) fn publish(&self, io: &CloudVolumePorts, ports: &mut PassIo<'_>) {
+        ports.publish_view(io.planet_weather, &self.planet_weather);
+        ports.publish_view(io.weather, &self.weather);
+        ports.publish_view(io.shape, &self.shape);
+        ports.publish_view(io.detail, &self.detail);
     }
 }
 
@@ -690,6 +819,8 @@ impl Targets {
 /// Records nothing without an atmosphere; with one but no clouds, it
 /// publishes clear (transmittance 1) targets.
 pub struct CloudTracePass {
+    decls: Vec<PortDecl>,
+    io: CloudTracePorts,
     trace_layout: wgpu::BindGroupLayout,
     reconstruct_layout: wgpu::BindGroupLayout,
     visibility_layout: wgpu::BindGroupLayout,
@@ -872,7 +1003,10 @@ impl CloudTracePass {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let (decls, io) = CloudTracePorts::declared(Vec::new());
         Self {
+            decls,
+            io,
             trace_layout,
             reconstruct_layout,
             visibility_layout,
@@ -928,41 +1062,8 @@ impl RenderPass for CloudTracePass {
         "CloudTrace"
     }
 
-    fn reads(&self) -> &'static [&'static str] {
-        &[
-            helio_frame_api::gbuffer::DEPTH,
-            SKY_FRAME,
-            SKY_LAYERS,
-            SKY_TABLE,
-            ATMOSPHERE_TRANSMITTANCE,
-            ATMOSPHERE_MULTI_SCATTERING,
-            SKY_AERIAL,
-            ATMOSPHERE_CLOUD_PLANET_WEATHER,
-            ATMOSPHERE_CLOUD_WEATHER,
-            ATMOSPHERE_CLOUD_SHAPE,
-            ATMOSPHERE_CLOUD_DETAIL,
-            sun_transmittance::MAP,
-            sun_transmittance::FRAME,
-            sampling::SCALAR,
-        ]
-    }
-
-    fn writes(&self) -> &'static [&'static str] {
-        &[ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH, SUN_VISIBILITY]
-    }
-
-    fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        builder.read_optional(DIRECTIONAL_VISIBILITY);
-        builder.read_optional(DIRECTIONAL_VISIBILITY_LIGHTS);
-    }
-
-    fn render_pass_descriptor<'a>(
-        &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        _resources: &'a helio_core::ResourceRegistry<'a>,
-    ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        None
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
@@ -978,49 +1079,43 @@ impl RenderPass for CloudTracePass {
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        let registry = ctx.registry;
         if self.xr_mode {
             self.active = false;
             self.history = false;
             return Ok(());
         }
-        self.active = registry
-            .get::<bool>(ResourceKey::new("atmosphere_active"))
-            .unwrap_or(false);
-        let resources = (
-            registry.get::<&wgpu::Buffer>(ResourceKey::new(SKY_FRAME)),
-            registry.get::<&wgpu::Buffer>(ResourceKey::new(SKY_LAYERS)),
-            registry.get::<&wgpu::Buffer>(ResourceKey::new(SKY_TABLE)),
-            registry.texture_view(ResourceKey::new(ATMOSPHERE_TRANSMITTANCE)),
-            registry.texture_view(ResourceKey::new(ATMOSPHERE_MULTI_SCATTERING)),
-            registry.texture_view(ResourceKey::new(SKY_AERIAL)),
-            registry.texture_binding(ATMOSPHERE_CLOUD_PLANET_WEATHER),
-            registry.texture_binding(ATMOSPHERE_CLOUD_WEATHER),
-            registry.texture_binding(ATMOSPHERE_CLOUD_SHAPE),
-            registry.texture_binding(ATMOSPHERE_CLOUD_DETAIL),
-            registry.texture_binding(sun_transmittance::MAP),
-            registry.buffer_binding(sun_transmittance::FRAME),
-            registry.texture_binding(sampling::SCALAR),
-        );
+        self.active = ctx.try_value(self.io.active).is_some_and(|a| *a);
         let (
-            Some(frame),
-            Some(layers),
-            Some(sky_table),
-            Some(transmittance),
-            Some(multi),
-            Some(aerial),
-            Some(planet_weather),
-            Some(weather),
-            Some(shape),
-            Some(detail),
-            Some(shadow_map),
-            Some(shadow_frame),
-            Some(blue_noise),
-        ) = resources
-        else {
-            self.active = false;
-            return Ok(());
-        };
+            frame,
+            layers,
+            sky_table,
+            transmittance,
+            multi,
+            aerial,
+            planet_weather,
+            weather,
+            shape,
+            detail,
+            shadow_map,
+            shadow_frame,
+            blue_noise,
+            depth,
+        ) = &(
+            ctx.buffer(self.io.frame),
+            ctx.buffer(self.io.layers),
+            ctx.buffer(self.io.table),
+            ctx.view(self.io.transmittance),
+            ctx.view(self.io.multi_scattering),
+            ctx.view(self.io.aerial),
+            ctx.view(self.io.planet_weather),
+            ctx.view(self.io.weather),
+            ctx.view(self.io.shape),
+            ctx.view(self.io.detail),
+            ctx.view(self.io.shadow_map),
+            ctx.buffer(self.io.shadow_frame),
+            ctx.view(self.io.blue_noise),
+            ctx.view(self.io.depth),
+        );
         if !self.active {
             self.history = false;
             return Ok(());
@@ -1042,7 +1137,7 @@ impl RenderPass for CloudTracePass {
         ctx.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
 
         let views = vec![
-            ctx.depth.clone(),
+            depth.clone(),
             transmittance.clone(),
             multi.clone(),
             aerial.clone(),
@@ -1075,7 +1170,7 @@ impl RenderPass for CloudTracePass {
                     (3, view(transmittance)),
                     (4, view(multi)),
                     (5, view(aerial)),
-                    (6, view(ctx.depth)),
+                    (6, view(depth)),
                     (7, view(weather)),
                     (8, view(shape)),
                     (9, view(detail)),
@@ -1096,7 +1191,7 @@ impl RenderPass for CloudTracePass {
         if self
             .reconstruct_groups
             .as_ref()
-            .is_none_or(|(depth, _)| depth != ctx.depth)
+            .is_none_or(|(held, _)| held != depth)
         {
             let view = wgpu::BindingResource::TextureView;
             let group = |out: usize| {
@@ -1108,7 +1203,7 @@ impl RenderPass for CloudTracePass {
                         (0, ctx.camera.as_entire_binding()),
                         (1, frame.as_entire_binding()),
                         (26, layers.as_entire_binding()),
-                        (6, view(ctx.depth)),
+                        (6, view(depth)),
                         (11, wgpu::BindingResource::Sampler(&self.lut_sampler)),
                         (12, self.params.as_entire_binding()),
                         (15, view(&targets.trace_color)),
@@ -1120,15 +1215,15 @@ impl RenderPass for CloudTracePass {
                     ],
                 )
             };
-            self.reconstruct_groups = Some((ctx.depth.clone(), [group(0), group(1)]));
+            self.reconstruct_groups = Some((depth.clone(), [group(0), group(1)]));
         }
-        let terrain = registry
-            .texture_binding(DIRECTIONAL_VISIBILITY)
-            .unwrap_or(&self.no_terrain);
-        let terrain_lights = registry
-            .buffer_binding(DIRECTIONAL_VISIBILITY_LIGHTS)
-            .unwrap_or(&self.no_terrain_lights);
-        let views = vec![ctx.depth.clone(), shadow_map.clone(), terrain.clone()];
+        let terrain = ctx
+            .try_view(self.io.terrain)
+            .unwrap_or_else(|| self.no_terrain.clone());
+        let terrain_lights = ctx
+            .try_buffer(self.io.terrain_lights)
+            .unwrap_or_else(|| self.no_terrain_lights.clone());
+        let views = vec![depth.clone(), shadow_map.clone(), terrain.clone()];
         let buffers = vec![
             ctx.camera.clone(),
             frame.clone(),
@@ -1148,11 +1243,11 @@ impl RenderPass for CloudTracePass {
                 &[
                     (0, ctx.camera.as_entire_binding()),
                     (1, frame.as_entire_binding()),
-                    (6, view(ctx.depth)),
+                    (6, view(depth)),
                     (12, self.params.as_entire_binding()),
                     (21, shadow_frame.as_entire_binding()),
                     (22, view(shadow_map)),
-                    (23, view(terrain)),
+                    (23, view(&terrain)),
                     (24, view(&targets.sun_visibility)),
                     (27, terrain_lights.as_entire_binding()),
                 ],
@@ -1208,19 +1303,27 @@ impl RenderPass for CloudTracePass {
         Ok(())
     }
 
-    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
+    fn publish(&self, ports: &mut PassIo<'_>) {
         let Some(targets) = &self.targets else { return };
         if !self.active {
             return;
         }
         let current = self.current();
-        frame.write_texture_binding(ATMOSPHERE_CLOUDS, &targets.color[current], "CloudTrace");
-        frame.write_texture_binding(
-            ATMOSPHERE_CLOUD_DEPTH,
-            &targets.depth[current],
-            "CloudTrace",
+        let (color, depth) = (&targets.color[current], &targets.depth[current]);
+        ports.publish_view(self.io.clouds, color);
+        ports.publish_view(self.io.cloud_depth, depth);
+        ports.publish_view(self.io.sun_visibility, &targets.sun_visibility);
+        // The sky's composite draws the clouds (what water reflects is that
+        // image); the frame's other media go around them.
+        ports.publish(
+            self.io.layer,
+            media::MediaLayer {
+                colour: color.clone(),
+                info: depth.clone(),
+                metres: 1000.0,
+                in_scene_colour: true,
+            },
         );
-        frame.write_texture_binding(SUN_VISIBILITY, &targets.sun_visibility, "CloudTrace");
     }
 
     fn on_resize(&mut self, _device: &wgpu::Device, _size: helio_core::RenderSize) {
