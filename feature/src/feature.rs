@@ -8,6 +8,7 @@
 //! the air).
 
 use helio_feature_api::{BuildEnv, Feature, FeatureRegistrar, NodeDescriptor, ParamDesc};
+use helio_frame_api::lighting::sun_transmittance;
 use helio_frame_api::{media, sampling, FrameNode, Slot};
 
 use crate::atmosphere::{AtmosphereCompositePorts, AtmospherePorts};
