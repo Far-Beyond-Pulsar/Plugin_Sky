@@ -3,7 +3,8 @@
 //! a render graph on a real device, and a probe pass reads, for directions
 //! of a Fibonacci sphere seen from the eye, the sky-view LUT as the
 //! composite samples it and the frame's sky radiance table as a ray's miss
-//! takes it (`sky_radiance_eval`). Skipped without a GPU.
+//! takes it (`sky_radiance_eval`), and the sky as specular lobes see it
+//! (`sky_lobe_eval`). Skipped without a GPU.
 
 use std::sync::Arc;
 
@@ -13,7 +14,8 @@ use helio_core::{
     Result as HelioResult, SceneBufferProjection, SceneInput,
 };
 use helio_frame_api::lighting::sky::{
-    SKY_FRAME, SKY_RADIANCE, SKY_RADIANCE_SNIPPET, SKY_SNIPPET, SKY_VIEW,
+    SKY_FRAME, SKY_RADIANCE, SKY_RADIANCE_SNIPPET, SKY_SNIPPET, SKY_TABLE, SKY_TABLE_SNIPPET,
+    SKY_VIEW, SURFACE_AMBIENT_SNIPPET, SURFACE_ENVIRONMENT_SNIPPET,
 };
 use helio_frame_api::lighting::sun_transmittance;
 use helio_light_api::{DirectionalLight, DirectionalLights, DIRECTIONAL_LIGHTS};
@@ -58,9 +60,17 @@ fn gpu() -> Option<&'static Gpu> {
     .as_ref()
 }
 
+/// The roughnesses whose lobes the probe reads the sky through.
+const LOBES: [f64; 4] = [0.0, 0.35, 0.6, 1.0];
+/// What the probe writes a direction: the drawn sky, a miss's, each lobe's.
+const OUTPUTS: usize = 2 + LOBES.len();
+
 const PROBE: &str = r#"//!use frame_sky
+//!use sky_table
 //!use sun_transmittance
 //!use sky_radiance
+//!use surface_ambient
+//!use surface_environment
 @group(0) @binding(0) var<storage, read> sky_frame: SkyFrame;
 @group(0) @binding(1) var sky_view_lut: texture_2d<f32>;
 @group(0) @binding(2) var lut_sampler: sampler;
@@ -69,10 +79,11 @@ const PROBE: &str = r#"//!use frame_sky
 @group(0) @binding(5) var<storage, read_write> out: array<vec4<f32>>;
 @group(0) @binding(6) var sun_transmittance_map: texture_2d<f32>;
 @group(0) @binding(7) var<uniform> sun_transmittance_frame: SunTransmittanceFrame;
+@group(0) @binding(8) var<storage, read> sky_table: array<vec4<f32>>;
 
 @compute @workgroup_size(64)
 fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
-    let n = arrayLength(&out) / 2u;
+    let n = arrayLength(&out) / 6u;
     if id.x >= n { return; }
     let z = 1.0 - (f32(id.x) + 0.5) * 2.0 / f32(n);
     let a = f32(id.x) * 2.39996323;
@@ -84,8 +95,12 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
         sky_view_uv(sky_frame.params, length(sky_frame.eye.xyz), angles.x, angles.y), 0.0).rgb;
     // What the clouds leave of the sun, over the ground a few km around.
     let under_clouds = sun_transmittance_at(vec3<f32>(d.x, 0.0, d.z) * 4000.0);
-    out[id.x * 2u] = vec4<f32>(drawn, under_clouds);
-    out[id.x * 2u + 1u] = vec4<f32>(sky_radiance_eval(vec3<f32>(0.0), d), 0.0);
+    out[id.x * 6u] = vec4<f32>(drawn, under_clouds);
+    out[id.x * 6u + 1u] = vec4<f32>(sky_radiance_eval(vec3<f32>(0.0), d), 0.0);
+    let roughness = array<f32, 4>(0.0, 0.35, 0.6, 1.0);
+    for (var i = 0u; i < 4u; i++) {
+        out[id.x * 6u + 2u + i] = vec4<f32>(sky_lobe_eval(vec3<f32>(0.0), d, specular_lobe_bands(roughness[i])), 0.0);
+    }
 }
 "#;
 
@@ -106,6 +121,7 @@ struct ProbePorts {
     frame: Port<Buffer>,
     view: Port<Texture>,
     table: Port<Texture>,
+    ambient: Port<Buffer>,
     clouds: Port<Texture>,
     clouds_frame: Port<Buffer>,
 }
@@ -116,6 +132,7 @@ impl Ports for ProbePorts {
             frame: io.read("frame", SKY_FRAME),
             view: io.read("view", SKY_VIEW),
             table: io.read("table", SKY_RADIANCE),
+            ambient: io.read("ambient", SKY_TABLE),
             clouds: io.read("clouds", sun_transmittance::MAP),
             clouds_frame: io.read("clouds_frame", sun_transmittance::FRAME),
         }
@@ -133,10 +150,11 @@ impl RenderPass for Probe {
         if !ctx.written(self.io.frame) || !ctx.written(self.io.view) {
             return Ok(());
         }
-        let (frame, view, table, clouds, clouds_frame) = &(
+        let (frame, view, table, ambient, clouds, clouds_frame) = &(
             ctx.buffer(self.io.frame),
             ctx.view(self.io.view),
             ctx.view(self.io.table),
+            ctx.buffer(self.io.ambient),
             ctx.view(self.io.clouds),
             ctx.buffer(self.io.clouds_frame),
         );
@@ -175,6 +193,10 @@ impl RenderPass for Probe {
                 wgpu::BindGroupEntry {
                     binding: 7,
                     resource: clouds_frame.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: ambient.as_entire_binding(),
                 },
             ],
         });
@@ -279,26 +301,25 @@ fn sun_with_row(
     light
 }
 
+/// A direction's sky: as the pass draws it, as a miss takes it, and through
+/// each of `LOBES` about it.
+type Seen = ([f32; 3], [f32; 3], [[f32; 3]; LOBES.len()]);
+
 /// For every direction: the sky the pass draws, the sky a miss takes; and
 /// the wall time (ms) a frame takes more when the rows change (the tables
 /// that depend on the medium alone rebuilt) than when they do not.
-fn skies(
-    row: AtmosphereRow,
-    eye_m: f32,
-    suns: &[DirectionalLight],
-) -> (Vec<([f32; 3], [f32; 3])>, f64) {
+fn skies(row: AtmosphereRow, eye_m: f32, suns: &[DirectionalLight]) -> (Vec<Seen>, f64) {
     let (skies, _, rebuild_ms) = observed(row, eye_m, suns);
     (skies, rebuild_ms)
 }
 
 /// [`skies`], and what the clouds leave of the sun over the ground a
 /// few kilometres around, between the two.
-#[allow(clippy::type_complexity)]
 fn observed(
     row: AtmosphereRow,
     eye_m: f32,
     suns: &[DirectionalLight],
-) -> (Vec<([f32; 3], [f32; 3])>, Vec<f32>, f64) {
+) -> (Vec<Seen>, Vec<f32>, f64) {
     let gpu = gpu().expect("checked by the caller");
     let mut lights = DirectionalLights::zeroed();
     lights.lights[..suns.len()].copy_from_slice(suns);
@@ -343,7 +364,10 @@ fn observed(
         PROBE,
         &[
             SKY_SNIPPET,
+            SKY_TABLE_SNIPPET,
             SKY_RADIANCE_SNIPPET,
+            SURFACE_AMBIENT_SNIPPET,
+            SURFACE_ENVIRONMENT_SNIPPET,
             sun_transmittance::SNIPPET,
         ],
     );
@@ -370,7 +394,7 @@ fn observed(
     };
     let out = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("SkyProbe out"),
-        size: u64::from(DIRECTIONS) * 2 * 16,
+        size: u64::from(DIRECTIONS) * OUTPUTS as u64 * 16,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
@@ -444,10 +468,17 @@ fn observed(
         frame(&mut input);
     }
     let probed = read(gpu, &out);
-    let under_clouds = probed.iter().step_by(2).map(|drawn| drawn[3]).collect();
+    let under_clouds = probed
+        .iter()
+        .step_by(OUTPUTS)
+        .map(|drawn| drawn[3])
+        .collect();
     let skies = probed
-        .chunks(2)
-        .map(|p| ([p[0][0], p[0][1], p[0][2]], [p[1][0], p[1][1], p[1][2]]))
+        .chunks(OUTPUTS)
+        .map(|p| {
+            let rgb = |i: usize| [p[i][0], p[i][1], p[i][2]];
+            (rgb(0), rgb(1), std::array::from_fn(|i| rgb(2 + i)))
+        })
         .collect();
     // Frames with the rows unchanged, then frames with them rewritten.
     let mut timed = |input: &mut Input, changing: bool| {
@@ -480,23 +511,23 @@ struct Error {
     worst: f64,
 }
 
-fn error(skies: &[([f32; 3], [f32; 3])]) -> Error {
-    let drawn: f64 = skies.iter().map(|(d, _)| luminance(*d)).sum();
-    let taken: f64 = skies.iter().map(|(_, t)| luminance(*t)).sum();
+fn error(skies: &[Seen]) -> Error {
+    let drawn: f64 = skies.iter().map(|(d, ..)| luminance(*d)).sum();
+    let taken: f64 = skies.iter().map(|(_, t, _)| luminance(*t)).sum();
     let absolute: f64 = skies
         .iter()
-        .map(|(d, t)| (0..3).map(|c| f64::from((d[c] - t[c]).abs())).sum::<f64>() / 3.0)
+        .map(|(d, t, _)| (0..3).map(|c| f64::from((d[c] - t[c]).abs())).sum::<f64>() / 3.0)
         .sum();
     let mean_rgb: f64 = skies
         .iter()
-        .map(|(d, _)| (f64::from(d[0]) + f64::from(d[1]) + f64::from(d[2])) / 3.0)
+        .map(|(d, ..)| (f64::from(d[0]) + f64::from(d[1]) + f64::from(d[2])) / 3.0)
         .sum();
     // A direction's relative error, against the sky's mean where the sky is
     // darker than a tenth of it (the night side, the ground in shadow).
     let floor = drawn / skies.len() as f64 * 0.1;
     let mut relative: Vec<f64> = skies
         .iter()
-        .map(|(d, t)| (luminance(*t) - luminance(*d)).abs() / luminance(*d).max(floor))
+        .map(|(d, t, _)| (luminance(*t) - luminance(*d)).abs() / luminance(*d).max(floor))
         .collect();
     relative.sort_by(f64::total_cmp);
     Error {
@@ -521,7 +552,7 @@ fn direction(i: usize) -> [f64; 3] {
 /// into radiance. The ratio of its mean to the drawn sky's over the band a
 /// level camera sees (0 to 20 degrees above the horizon), and its mean
 /// absolute error over the sphere's mean.
-fn harmonics(skies: &[([f32; 3], [f32; 3])]) -> (f64, f64) {
+fn harmonics(skies: &[Seen]) -> (f64, f64) {
     let basis = |d: [f64; 3]| {
         let [x, y, z] = d;
         [
@@ -537,13 +568,13 @@ fn harmonics(skies: &[([f32; 3], [f32; 3])]) -> (f64, f64) {
         ]
     };
     let mut c = [0.0f64; 9];
-    for (i, (drawn, _)) in skies.iter().enumerate() {
+    for (i, (drawn, ..)) in skies.iter().enumerate() {
         for (k, b) in basis(direction(i)).iter().enumerate() {
             c[k] += luminance(*drawn) * b * 4.0 * std::f64::consts::PI / skies.len() as f64;
         }
     }
     let (mut band, mut band_drawn, mut error, mut total) = (0.0, 0.0, 0.0, 0.0);
-    for (i, (drawn, _)) in skies.iter().enumerate() {
+    for (i, (drawn, ..)) in skies.iter().enumerate() {
         let d = direction(i);
         let l: f64 = basis(d).iter().zip(&c).map(|(b, c)| b * c).sum();
         let truth = luminance(*drawn);
@@ -660,6 +691,71 @@ fn a_miss_takes_the_sky_the_pass_draws() {
         failures.is_empty(),
         "the miss's sky is not the drawn sky: {failures:?}"
     );
+}
+
+/// A specular lobe sees the sky as wide as it is: against the sky a miss takes
+/// gathered through the lobe over the sphere (a spherical Gaussian of sharpness
+/// 1 / (2 a^2) a direction, a the roughness squared; at roughness 1 the cosine
+/// lobe, the widest a reflection is taken to be). A mirror's is the sky itself.
+///
+/// The bound: the lobe keeps band 3's share of every finer band as well, so
+/// under a high sun what differs is the horizon's edge, a few percent of the
+/// sky's mean over the sphere; the unfiltered sky, what every roughness
+/// reflected before, is three times farther off or more on a rough surface.
+/// Under a low sun a glossy lobe keeps too much of the sun's glow, a small and
+/// strong feature: there only nearer than unfiltered.
+#[test]
+fn a_rough_surface_reflects_the_sky_as_wide_as_its_lobe() {
+    if gpu().is_none() {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    }
+    for elevation in [60.0, 8.0] {
+        let (skies, _) = skies(
+            AtmosphereRow::earth(),
+            2.0,
+            &[sun(elevation, 0.0, [1.0; 3])],
+        );
+        let mean = skies.iter().map(|(_, t, _)| luminance(*t)).sum::<f64>() / skies.len() as f64;
+        for (lobe, roughness) in LOBES.into_iter().enumerate() {
+            let a2 = roughness.powi(4);
+            let (mut filtered, mut sharp, mut count) = (0.0, 0.0, 0.0);
+            for i in (0..skies.len()).step_by(61) {
+                let d = direction(i);
+                let truth = if roughness == 0.0 {
+                    luminance(skies[i].1)
+                } else {
+                    let (mut sum, mut weights) = (0.0, 0.0);
+                    for (j, (_, t, _)) in skies.iter().enumerate() {
+                        let cos: f64 = d.iter().zip(direction(j)).map(|(a, b)| a * b).sum();
+                        let w = if roughness == 1.0 {
+                            cos.max(0.0)
+                        } else {
+                            ((cos - 1.0) / (2.0 * a2)).exp()
+                        };
+                        sum += w * luminance(*t);
+                        weights += w;
+                    }
+                    sum / weights
+                };
+                filtered += (luminance(skies[i].2[lobe]) - truth).abs();
+                sharp += (luminance(skies[i].1) - truth).abs();
+                count += 1.0;
+            }
+            let (filtered, sharp) = (filtered / count / mean, sharp / count / mean);
+            eprintln!(
+                "sun {elevation}, roughness {roughness}: mean |err| {filtered:.4} of the sky's \
+                 mean, unfiltered {sharp:.4}"
+            );
+            assert!(filtered <= sharp, "{filtered:.4} against {sharp:.4}");
+            if elevation > 30.0 {
+                assert!(filtered < 0.05, "roughness {roughness}: {filtered:.4}");
+                if roughness > 0.5 {
+                    assert!(filtered * 3.0 < sharp, "{filtered:.4} against {sharp:.4}");
+                }
+            }
+        }
+    }
 }
 
 /// An overcast sky takes the sun from the ground under it; told not to shade
