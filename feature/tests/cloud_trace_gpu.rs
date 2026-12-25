@@ -111,10 +111,11 @@ impl RenderPass for Copy {
     }
 }
 
-/// The clouds of `row` under `suns`: each pixel's colour and opacity, and its
+/// The clouds of `row` from `eye` metres up, under `suns`: each pixel's colour and opacity, and its
 /// distances (km). `noise`: what a texel of the frame's noise holds.
 fn seen(
     row: AtmosphereRow,
+    eye: f32,
     view: View,
     suns: &[DirectionalLight],
     noise: impl Fn(u32) -> u8,
@@ -175,7 +176,7 @@ fn seen(
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     });
-    let mut drawn = Frames::seeing(gpu, row, EYE, view, suns, |graph| {
+    let mut drawn = Frames::seeing(gpu, row, eye, view, suns, |graph| {
         graph.add_pass(Box::new(Noise::new(noise)));
         graph.add_pass(Box::new(CloudTracePass::new(device)));
         graph.add_pass(Box::new(copy));
@@ -183,6 +184,11 @@ fn seen(
     drawn.until(|| frames.load(Ordering::Acquire) >= SETTLED);
     let pixels = read(gpu, &copied);
     pixels.chunks(2).map(|p| [p[0], p[1]]).collect()
+}
+
+/// Noise without a pattern.
+fn white(texel: u32) -> u8 {
+    sampling::hash(texel).to_le_bytes()[3]
 }
 
 /// A bank of clouds just over the eye.
@@ -213,7 +219,7 @@ fn clouds_hide_as_much_whatever_lights_them() {
         ..CloudLayer::overcast()
     };
     // Every ray starts alike.
-    let seen = |row, suns: &[DirectionalLight]| seen(row, View::default(), suns, |_| 0);
+    let seen = |row, suns: &[DirectionalLight]| seen(row, EYE, View::default(), suns, |_| 0);
     for (name, clouds) in [("sky", sky), ("bank", bank())] {
         let row = AtmosphereRow::earth().with_clouds(clouds);
         let sunlit = seen(row, &[sun(50.0, 0.0, [1.0; 3])]);
@@ -259,9 +265,7 @@ fn clouds_are_as_thick_and_as_far_as_their_density_says() {
         ..bank()
     };
     let row = AtmosphereRow::earth().with_clouds(clouds);
-    let drawn = seen(row, view, &[], |texel| {
-        sampling::hash(texel).to_le_bytes()[3]
-    });
+    let drawn = seen(row, EYE, view, &[], white);
 
     let side = view.side / 2;
     let rays: Vec<SceneRay> = (0..side * side)
@@ -306,4 +310,46 @@ fn clouds_are_as_thick_and_as_far_as_their_density_says() {
     assert!(off.len() > 500);
     // 0.014 of it is the march's own steps; with the weather a step late, 0.031.
     assert!(mean < 0.02, "{mean}");
+}
+
+/// The side of a cloud has no stripes across it: the march's steps do not show.
+/// It is about as rough down the picture as across it.
+#[test]
+fn the_side_of_a_cloud_shows_no_steps() {
+    if gpu().is_none() {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    }
+    // The voxel planet's clouds, from over them.
+    let clouds = CloudLayer {
+        weather: PlanetWeather {
+            seed: 2,
+            ..PlanetWeather::earth()
+        },
+        ..CloudLayer::cumulus()
+    };
+    let view = View {
+        side: 640,
+        fov_y: 0.8,
+        pitch: -0.25,
+    };
+    let row = AtmosphereRow::earth().with_clouds(clouds);
+    let drawn = seen(row, 5000.0, view, &[sun(35.0, 30.0, [20.0; 3])], white);
+    // On the nearest cloud, which ends beyond them.
+    let (across, down) = (1..50u32, 142..164u32);
+    let at = |x: u32, y: u32| drawn[(y * view.side / 2 + x) as usize][0];
+    let mut bent = [0.0; 2];
+    for y in down {
+        for x in across.clone() {
+            assert!(at(x, y)[3] > 0.95, "no cloud at {x}, {y}");
+            let green = |x, y| at(x, y)[1];
+            let bend = |a: f32, b: f32| (a - 2.0 * green(x, y) + b).abs();
+            bent[0] += bend(green(x, y - 1), green(x, y + 1));
+            bent[1] += bend(green(x - 1, y), green(x + 1, y));
+        }
+    }
+    let stripes = bent[0] / bent[1];
+    println!("{stripes} times as rough down as across");
+    // 1.4 as it is, 2.5 with the weather held for three steps.
+    assert!(stripes < 2.0, "{stripes}");
 }
