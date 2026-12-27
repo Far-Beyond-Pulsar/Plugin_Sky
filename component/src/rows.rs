@@ -120,9 +120,77 @@ pub fn render_features() -> helio_feature_api::FeatureSet {
     helio_feature_api::FeatureSet::new().with(helio_pass_sky::SkyFeature)
 }
 
+/// Wind carries the clouds, and their weather evolves, on the frame clock: with a still camera and no
+/// edit, only an animated-content registration keeps a realtime viewport
+/// drawing them.
+pub fn clouds_drift(world: &pulsar_scenedb::World) -> bool {
+    world
+        .query::<&AtmosphereComponent>()
+        .any(|(instance, sky)| {
+            sky.enabled
+                && sky.clouds_enabled
+                && sky.cloud_coverage > 0.0
+                && (sky.cloud_wind != [0.0; 3] || sky.cloud_evolution > 0.0)
+                && pulsar_scene_model::attachments::is_enabled(world, instance)
+        })
+}
+
+/// The changes that can change [`clouds_drift`]'s answer.
+pub fn watch_clouds(world: &pulsar_scenedb::World) -> pulsar_scenedb::ChangeCursor {
+    world.open_change_cursor::<AtmosphereComponent>()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_clouds_in_a_wind_keep_the_viewport_drawing() {
+        let mut world = pulsar_scenedb::World::new();
+        let (owner, entity) = (world.spawn(), world.spawn());
+        world.insert(
+            entity,
+            pulsar_scene_model::attachments::ComponentOwner::new(owner, true),
+        );
+        let windy = AtmosphereComponent {
+            enabled: true,
+            clouds_enabled: true,
+            cloud_coverage: 0.5,
+            cloud_wind: [5.0, 0.0, 0.0],
+            ..Default::default()
+        };
+        for (sky, drifts) in [
+            (windy.clone(), true),
+            (
+                AtmosphereComponent {
+                    cloud_wind: [0.0; 3],
+                    cloud_evolution: 60.0,
+                    ..windy.clone()
+                },
+                true,
+            ),
+            (
+                AtmosphereComponent {
+                    cloud_wind: [0.0; 3],
+                    ..windy.clone()
+                },
+                false,
+            ),
+            (
+                AtmosphereComponent {
+                    cloud_coverage: 0.0,
+                    ..windy.clone()
+                },
+                false,
+            ),
+        ] {
+            world.insert(entity, sky);
+            assert_eq!(clouds_drift(&world), drifts);
+        }
+        world.insert(entity, windy);
+        pulsar_scene_model::attachments::set_enabled(&mut world, entity, false);
+        assert!(!clouds_drift(&world), "a disabled instance holds still");
+    }
 
     #[test]
     fn rows_have_the_documented_word_counts() {
@@ -168,9 +236,7 @@ mod tests {
             AtmosphereSourceRow::of(&atmosphere).air[1],
             row.aerial_start_km
         );
-        assert!(
-            (AtmosphereComponent::from_row(&row).aerial_haze_start_m - 250.0).abs() < 1e-3
-        );
+        assert!((AtmosphereComponent::from_row(&row).aerial_haze_start_m - 250.0).abs() < 1e-3);
     }
 
     #[test]

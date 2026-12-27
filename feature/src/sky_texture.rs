@@ -224,6 +224,11 @@ impl SkyTextureCache {
         }
     }
 
+    /// Whether a panorama is being decoded: a later frame has to take it.
+    pub fn loading(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// Whether a panorama for `code` is on the GPU.
     pub fn is_resident(&self, code: u32) -> bool {
         self.loaded.as_ref().is_some_and(|l| l.code == code)
@@ -242,6 +247,11 @@ impl SkyTextureCache {
             self.loaded = None;
             self.pending = None;
             return &self.fallback;
+        }
+        // A decode of another panorama is given up: the returns below would
+        // never take it, and `loading` would hold for good.
+        if self.pending.as_ref().is_some_and(|p| p.code != code) {
+            self.pending = None;
         }
         if self.frames % RELOAD_CHECK_FRAMES == 0 {
             if let Some(loaded) = &self.loaded {
