@@ -701,7 +701,14 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
         if compat_sum >= 0.1 {
-            let history = clamp(textureSampleLevel(history_color, lut_sampler, prev_uv, 0.0), box_min, box_max);
+            // A pixel that reprojects onto itself (give or take the camera's
+            // jitter, half a pixel here) sees what it saw: the box holds only
+            // this frame's rays round it, and clipping the average of many
+            // frames to them makes a still sky flicker. The clip comes in as
+            // the pixel moves, whole at one and a half pixels.
+            let kept = textureSampleLevel(history_color, lut_sampler, prev_uv, 0.0);
+            let motion = length(prev_uv * vec2<f32>(history_size) - (vec2<f32>(p) + 0.5));
+            let history = mix(kept, clamp(kept, box_min, box_max), saturate(motion - 0.5));
             let history_front = select(front, h_front_sum / max(h_front_w, 1e-6), h_front_w > 1e-4);
             let keep = select(CLOUD_HISTORY_NONTRACED_WEIGHT, CLOUD_HISTORY_WEIGHT, traced) * compat_sum;
             color = mix(current, history, keep);
