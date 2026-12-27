@@ -1130,6 +1130,9 @@ pub struct AtmosphereCompositePass {
     /// Repeats around the horizon (u), clamps at the poles (v), trilinear.
     sky_sampler: wgpu::Sampler,
     sky_textures: crate::sky_texture::SkyTextureCache,
+    /// The last composite bound a black sky because its panorama was still
+    /// decoding.
+    awaiting_sky: bool,
 }
 
 /// The colour path's two draws, both plain blending (no device feature):
@@ -1382,6 +1385,7 @@ impl AtmosphereCompositePass {
                 ..Default::default()
             }),
             sky_textures: crate::sky_texture::SkyTextureCache::new(device),
+            awaiting_sky: false,
         }
     }
 }
@@ -1389,6 +1393,10 @@ impl AtmosphereCompositePass {
 impl RenderPass for AtmosphereCompositePass {
     fn name(&self) -> &'static str {
         "AtmosphereComposite"
+    }
+
+    fn needs_frame(&self) -> bool {
+        self.awaiting_sky
     }
 
     fn ports(&self) -> &[PortDecl] {
@@ -1425,6 +1433,8 @@ impl RenderPass for AtmosphereCompositePass {
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
+        // A frame without an atmosphere waits for no panorama.
+        self.awaiting_sky = false;
         if !ctx.try_value(self.io.active).is_some_and(|a| *a) {
             return Ok(());
         }
@@ -1498,6 +1508,7 @@ impl RenderPass for AtmosphereCompositePass {
             .sky_textures
             .view(ctx.device, ctx.queue, crate::sky_texture::requested())
             .clone();
+        self.awaiting_sky = self.sky_textures.loading();
         let group = self.cache.bind_group(
             ctx.device,
             &wgpu::BindGroupDescriptor {

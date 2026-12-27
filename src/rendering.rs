@@ -2,7 +2,7 @@
 //! dedicated server is built without it.
 
 use engine_backend::scene::SceneRowsRegistration;
-use engine_backend::subsystems::render::RenderFeatureRegistration;
+use engine_backend::subsystems::render::{AnimatedContentRegistration, RenderFeatureRegistration};
 
 /// The sky's settings from the project's `sky` settings.
 fn configure_renderer(config: helio::RendererConfig) -> helio::RendererConfig {
@@ -20,6 +20,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         name: "sky.rows",
         register_columns: sky_component::register_columns,
         derivation: Some(sky_component::derivation),
+    });
+
+    // Wind moves the clouds on the frame clock.
+    p.add(AnimatedContentRegistration {
+        origin: p.origin(),
+        name: "sky.clouds",
+        watch: sky_component::watch_clouds,
+        animated: sky_component::clouds_drift,
     });
 
     // The atmosphere's tables, the clouds and the sky composite, configured
