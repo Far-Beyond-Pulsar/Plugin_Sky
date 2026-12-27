@@ -95,3 +95,13 @@ disposition = "runs in the editor graph. The sky is the level's one AtmosphereCo
 target_contract = "Phase 6; 03-gpu-reflection-and-rendering.md"
 test = "plugins/installed/tests/render_acceptance.rs (the_sky_is_the_levels_atmosphere)"
 status = "verified"
+
+[[site]]
+pattern = "change-cursor"
+file = "plugins/vendor/sky/component/src/rows.rs"
+count = 1
+owner = "sky_component::rows"
+disposition = "keep: opens the cursors for the plugin root's AnimatedContent watches (src/rendering.rs), so a still view draws only while something of the kind moves"
+target_contract = "Phase 5; 04-state-notifications.md"
+test = "plugins/vendor/sky/component/src/rows.rs (only_clouds_in_a_wind_keep_the_viewport_drawing)"
+status = "verified"
