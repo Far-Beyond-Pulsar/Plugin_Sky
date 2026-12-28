@@ -1,0 +1,678 @@
+//! Where the clouds are in the game that is played, what it took from them and
+//! what it added.
+//!
+//! The clouds are the weather's: nothing keeps them, and
+//! [`helio_pass_sky::weather`] says what there is over a place. A game keeps
+//! how far the wind has carried them, and its [`Change`]s: a round piece of
+//! sky where some share of the clouds is gone, or of the clear sky is filled.
+//! They drift along and fade. It tells the passes that draw them where they are
+//! from time to time ([`TOLD_EVERY`]) and in between the frame's clock carries
+//! them on, so what a game collects is what its player sees.
+
+mod kept;
+pub use kept::{before_save, hear, news};
+
+use std::sync::atomic::AtomicU64;
+
+use glam::{DVec3, Vec3};
+use helio_pass_sky::changes::{self, CloudState, CloudStateRow};
+use helio_pass_sky::weather::{self, Carried};
+use helio_pass_sky::{AtmosphereRow, placement};
+use pulsar_air::clouds::Clouds;
+use pulsar_class::replication::has_authority;
+use pulsar_component_lifecycle::{ActorCx, WorldActor};
+use pulsar_scene_model::attachments;
+use pulsar_scene_model::hierarchy_transform::world_transform_of;
+use pulsar_scenedb::{Entity, World, component_methods};
+use pulsar_world_registry::SystemContext;
+
+use crate::AtmosphereComponent;
+
+/// Seconds between two words on where the clouds are.
+const TOLD_EVERY: f64 = 10.0;
+/// Seconds between two pictures of changes that only fade.
+const FADES_EVERY: f64 = 0.25;
+/// Metres around a place that are changed at least: the weather has nothing
+/// finer.
+pub const NARROWEST: f64 = 200.0;
+/// How much of its layer a cloud fills, where there is no gap in the clouds:
+/// the billows leave about half of it, less where they are flat
+/// ([`filled`]).
+const BILLOWS: f64 = 0.5;
+
+/// The clouds of a sky, on its component's instance while a game is played.
+#[derive(Debug, Default)]
+pub struct CloudsInPlay {
+    pub carried: Carried,
+    pub changes: Vec<Change>,
+    /// The last word on where they are.
+    word: Carried,
+    epoch: u32,
+    since_word: f64,
+    since_picture: f64,
+    /// Something changed since the last picture.
+    changed: bool,
+    /// Goes up with all that players are told ([`news`]), and what it was when
+    /// they were.
+    version: u64,
+    told: AtomicU64,
+}
+
+/// What was done to the clouds somewhere.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Change {
+    /// Its middle, from the planet's centre (km).
+    pub at: DVec3,
+    /// km.
+    pub radius: f64,
+    /// How much of the clouds in its middle is gone (down to -1), or how much
+    /// of the clear sky there they fill (up to 1).
+    pub amount: f64,
+}
+
+/// A sky with clouds, and where its planet is.
+struct Sky {
+    instance: Entity,
+    row: AtmosphereRow,
+    /// World metres.
+    centre: DVec3,
+    water: f64,
+}
+
+impl Sky {
+    fn of(world: &World, instance: Entity, sky: &AtmosphereComponent) -> Option<Self> {
+        if !sky.enabled || !sky.clouds_enabled || !attachments::is_enabled(world, instance) {
+            return None;
+        }
+        let row = sky.to_row();
+        let centre = match row.placement {
+            placement::GROUND_AT_ORIGIN => {
+                DVec3::new(0.0, f64::from(row.bottom_radius) * -1000.0, 0.0)
+            }
+            placement::CENTER => {
+                let owner = attachments::owner_of(world, instance)?;
+                DVec3::from_array(world_transform_of(world, owner)?.position)
+            }
+            _ => return None,
+        };
+        Some(Self {
+            instance,
+            row,
+            centre,
+            water: f64::from(sky.cloud_water_g_per_m3.max(0.0)) * 1e-6,
+        })
+    }
+
+    /// The sky over `place`: the one whose ground is nearest.
+    fn over(world: &World, place: DVec3) -> Option<Self> {
+        let skies = world.query::<&AtmosphereComponent>();
+        let height =
+            |sky: &Self| place.distance(sky.centre) - f64::from(sky.row.bottom_radius) * 1000.0;
+        skies
+            .filter_map(|(instance, sky)| Self::of(world, instance, sky))
+            .min_by(|a, b| height(a).abs().total_cmp(&height(b).abs()))
+    }
+
+    /// From the planet's centre to the clouds' bottom, km.
+    fn shell(&self) -> f64 {
+        f64::from(self.row.bottom_radius + self.row.cloud_bottom)
+    }
+
+    /// The point of the clouds' bottom over `place`, from the planet's centre
+    /// (km).
+    fn point(&self, place: DVec3) -> DVec3 {
+        let up = (place - self.centre).try_normalize().unwrap_or(DVec3::Y);
+        up * self.shell()
+    }
+
+    /// m³ of water over `area` m² without a gap in the clouds, of `kind`.
+    fn full(&self, area: f64, kind: f32) -> f64 {
+        let thickness = f64::from(self.row.cloud_top - self.row.cloud_bottom).max(0.0) * 1000.0;
+        area * thickness * filled(kind) * self.water
+    }
+
+    /// The clouds at a point ([`Self::point`]) with `changes`: how much of the
+    /// sky they hide, and their form.
+    fn at<'a>(
+        &self,
+        carried: &Carried,
+        changes: impl Iterator<Item = &'a Change>,
+        point: DVec3,
+    ) -> (f64, f32) {
+        let weather = weather::over(&self.row, carried, point);
+        let near = changes.map(|change| {
+            let away = point.distance(self.on_shell(change.at)) / change.radius;
+            (away as f32, change.amount as f32)
+        });
+        let cover = changes::changed(weather.cover, near);
+        (f64::from(cover), weather.kind)
+    }
+
+    /// The wind blows straight on and the layer is round.
+    fn on_shell(&self, at: DVec3) -> DVec3 {
+        at.try_normalize().unwrap_or(DVec3::Y) * self.shell()
+    }
+
+    /// What a change of the clouds `radius` metres around `place` can move.
+    fn around(&self, clouds: &CloudsInPlay, place: DVec3, radius: f64) -> Around {
+        let middle = self.point(place);
+        let mut change = Change {
+            at: middle,
+            radius: radius * 0.001,
+            amount: 0.0,
+        };
+        // The same place again: one change does for both.
+        let same = |old: &Change| {
+            self.on_shell(old.at).distance(middle) < 0.25 * change.radius
+                && (old.radius / change.radius - 1.0).abs() < 0.1
+        };
+        let index = clouds.changes.iter().position(same);
+        if let Some(index) = index {
+            change = clouds.changes[index];
+        }
+        let middle = self.on_shell(change.at);
+        let (right, ahead) = middle.normalize().any_orthonormal_pair();
+        let (mut cover, mut most, mut room, mut all) = (0.0, 0.0, 0.0, 0.0);
+        for (share, angle) in PLACES {
+            let (sin, cos) = angle.sin_cos();
+            let point = middle + (right * cos + ahead * sin) * (share * change.radius);
+            let others = clouds.changes.iter().enumerate();
+            let others = others.filter_map(|(i, other)| (Some(i) != index).then_some(other));
+            let (without, kind) = self.at(&clouds.carried, others, point);
+            let weight = inside(share);
+            let with = [(share as f32, change.amount as f32)];
+            cover += f64::from(changes::changed(without as f32, with.into_iter())) * weight;
+            most += without * weight * self.full(1.0, kind);
+            room += (1.0 - without) * weight * self.full(1.0, kind);
+            all += weight;
+        }
+        // The mean of `inside` over a disc is a third.
+        let area = std::f64::consts::PI * (change.radius * 1000.0).powi(2) / 3.0;
+        Around {
+            cover: cover / all,
+            change,
+            index,
+            most: most / all * area,
+            room: room / all * area,
+        }
+    }
+}
+
+/// The clouds round a place, for one change of them: each part of them is
+/// counted as much as the change does there.
+struct Around {
+    cover: f64,
+    /// The one that is there already, or a new one of nothing.
+    change: Change,
+    index: Option<usize>,
+    /// m³ in the clouds there without it, and how much more those could have.
+    most: f64,
+    room: f64,
+}
+
+impl Around {
+    /// m³ that it has added so far, below 0 what it has taken.
+    fn moved(&self) -> f64 {
+        self.change.amount
+            * if self.change.amount < 0.0 {
+                self.most
+            } else {
+                self.room
+            }
+    }
+
+    /// The amount of the change that has added `water` m³.
+    fn amount(&self, water: f64) -> f64 {
+        let all = if water < 0.0 { self.most } else { self.room };
+        if all <= 0.0 {
+            0.0
+        } else {
+            (water / all).clamp(-1.0, 1.0)
+        }
+    }
+
+    fn clouds(&self) -> Clouds {
+        Clouds {
+            cover: self.cover as f32,
+            water: self.most + self.moved(),
+            room: self.room - self.moved(),
+        }
+    }
+}
+
+/// How much a change does so far from its middle, as a share of its radius
+/// (`changes::changed`).
+fn inside(share: f64) -> f64 {
+    (1.0 - share * share).max(0.0).powi(2)
+}
+
+/// Where the clouds round a place are looked at: how far from it as a share of
+/// the radius, and which way.
+const PLACES: [(f64, f64); 7] = {
+    const THIRD: f64 = std::f64::consts::FRAC_PI_3;
+    [
+        (0.0, 0.0),
+        (0.5, 0.0),
+        (0.5, THIRD),
+        (0.5, 2.0 * THIRD),
+        (0.5, 3.0 * THIRD),
+        (0.5, 4.0 * THIRD),
+        (0.5, 5.0 * THIRD),
+    ]
+};
+
+/// How much of the layer's height clouds of `kind` fill.
+fn filled(kind: f32) -> f64 {
+    BILLOWS * (0.35 + 0.65 * f64::from(kind))
+}
+
+/// The clouds over a place, for `pulsar_air`.
+pub fn over(world: &World, place: DVec3, radius: f64) -> Option<Clouds> {
+    seen(world, &Sky::over(world, place)?, place, radius)
+}
+
+fn seen(world: &World, sky: &Sky, place: DVec3, radius: f64) -> Option<Clouds> {
+    let clouds = world.get::<CloudsInPlay>(sky.instance)?;
+    Some(sky.around(clouds, place, radius.max(NARROWEST)).clouds())
+}
+
+/// Gives them water or takes some, for `pulsar_air`.
+pub fn change(world: &mut World, place: DVec3, radius: f64, water: f64) -> f64 {
+    Sky::over(world, place).map_or(0.0, |sky| moved(world, &sky, place, radius, water))
+}
+
+/// What a player's machine asks for moves nothing: the server's clouds are the
+/// game's.
+fn moved(world: &mut World, sky: &Sky, place: DVec3, radius: f64, water: f64) -> f64 {
+    if !has_authority(world) {
+        return 0.0;
+    }
+    let radius = radius.max(NARROWEST);
+    let Some(mut clouds) = world.get_mut::<CloudsInPlay>(sky.instance) else {
+        return 0.0;
+    };
+    let there = sky.around(&clouds, place, radius);
+    let was = there.moved();
+    let is = (was + water).clamp(-there.most, there.room);
+    if is == was {
+        return 0.0;
+    }
+    clouds.put(
+        there.index,
+        Change {
+            amount: there.amount(is),
+            ..there.change
+        },
+    );
+    is - was
+}
+
+impl CloudsInPlay {
+    /// A change in the place of the one at `index`, or a new one.
+    fn put(&mut self, index: Option<usize>, new: Change) {
+        self.changed = true;
+        self.version += 1;
+        if let Some(index) = index {
+            self.changes[index] = new;
+            return;
+        }
+        if self.changes.len() == changes::MOST {
+            let least = |(_, a): &(usize, &Change), (_, b): &(usize, &Change)| {
+                a.amount.abs().total_cmp(&b.amount.abs())
+            };
+            let least = self.changes.iter().enumerate().min_by(least);
+            if let Some((index, _)) = least {
+                self.changes.swap_remove(index);
+            }
+        }
+        self.changes.push(new);
+    }
+
+    /// `seconds` later, in a wind of `velocity` m/s.
+    fn go_on(&mut self, sky: &AtmosphereRow, velocity: DVec3, last: f64, seconds: f64) {
+        let way = velocity * seconds * 0.001;
+        self.carried.drift += way;
+        let turn = f64::from(sky.cloud_evolution.max(0.0)) * seconds / weather::WEATHER_PERIOD_S;
+        self.carried.phase = (self.carried.phase + turn).fract();
+        for change in &mut self.changes {
+            change.at += way;
+            if last > 0.0 {
+                let fades = (seconds / last).min(change.amount.abs());
+                change.amount -= fades.copysign(change.amount);
+            }
+        }
+        self.changes.retain(|change| change.amount.abs() > 1e-3);
+        self.since_word += seconds;
+        self.since_picture += seconds;
+    }
+
+    /// What the passes are told, when there is something to tell.
+    fn picture(&mut self, sky: u32, faded: bool) -> Option<CloudState> {
+        let word = self.epoch == 0 || self.since_word >= TOLD_EVERY;
+        if !word && !self.changed && !(faded && self.since_picture >= FADES_EVERY) {
+            return None;
+        }
+        if word {
+            self.word = self.carried;
+            self.version += 1;
+            self.epoch = self.epoch % 1_000_000 + 1;
+            self.since_word = 0.0;
+        }
+        (self.changed, self.since_picture) = (false, 0.0);
+        let mut rows = [CloudStateRow::default(); CloudState::ROWS as usize];
+        rows[0] = CloudStateRow {
+            at: self.word.drift.as_vec3().to_array(),
+            amount: self.word.phase as f32,
+            sky,
+            epoch: self.epoch,
+            ..CloudStateRow::default()
+        };
+        // Where they were at the word: the passes carry them on from there.
+        let since = self.carried.drift - self.word.drift;
+        for (row, change) in rows[1..].iter_mut().zip(&self.changes) {
+            *row = CloudStateRow {
+                at: (change.at - since).as_vec3().to_array(),
+                radius: change.radius as f32,
+                amount: change.amount as f32,
+                sky,
+                ..CloudStateRow::default()
+            };
+        }
+        Some(CloudState(rows))
+    }
+}
+
+/// The wind that carries `sky`'s clouds, m/s.
+fn wind_of(sky: &AtmosphereComponent, level: Option<pulsar_air::Wind>) -> DVec3 {
+    match level {
+        Some(wind) if sky.cloud_use_global_wind => {
+            wind.velocity.as_dvec3() * f64::from(weather::WIND_ALOFT)
+        }
+        _ => DVec3::from_array(sky.cloud_wind.map(f64::from)),
+    }
+}
+
+/// The sky of the component on `instance`, for a script that asks about `place`.
+fn asked(world: &World, instance: Entity, place: Vec3) -> Result<Sky, String> {
+    if !place.is_finite() {
+        return Err("the point is not a place".into());
+    }
+    let sky = world
+        .get::<AtmosphereComponent>(instance)
+        .ok_or("the object has no atmosphere")?;
+    Sky::of(world, instance, sky).ok_or_else(|| "the sky has no clouds".into())
+}
+
+/// Moves litres to the clouds over `place`, from them where it is negative.
+fn move_litres(
+    world: &mut World,
+    instance: Entity,
+    place: Vec3,
+    radius: f32,
+    litres: f64,
+) -> Result<f64, String> {
+    let sky = asked(world, instance, place)?;
+    if !radius.is_finite() || !litres.is_finite() {
+        return Err("the radius or the litres are not a number".into());
+    }
+    let (place, radius) = (place.as_dvec3(), f64::from(radius));
+    Ok(1000.0 * moved(world, &sky, place, radius, litres * 0.001).abs())
+}
+
+#[component_methods]
+impl AtmosphereComponent {
+    /// How much of the sky the clouds hide `radius` metres around the place
+    /// over `point`: 0 none of it, 1 all of it. None are there before the game
+    /// is played.
+    #[world_method(pure, category = "Clouds")]
+    fn cloud_cover(world: &World, entity: Entity, point: Vec3, radius: f32) -> Result<f64, String> {
+        let sky = asked(world, entity, point)?;
+        let clouds = seen(world, &sky, point.as_dvec3(), f64::from(radius));
+        Ok(clouds.map_or(0.0, |clouds| f64::from(clouds.cover)))
+    }
+
+    /// The litres of water in the clouds `radius` metres around the place over
+    /// `point`.
+    #[world_method(pure, category = "Clouds")]
+    fn cloud_litres(
+        world: &World,
+        entity: Entity,
+        point: Vec3,
+        radius: f32,
+    ) -> Result<f64, String> {
+        let sky = asked(world, entity, point)?;
+        let clouds = seen(world, &sky, point.as_dvec3(), f64::from(radius));
+        Ok(clouds.map_or(0.0, |clouds| clouds.water * 1000.0))
+    }
+
+    /// Takes up to `litres` out of the clouds `radius` metres around the place
+    /// over `point`: they thin there. Returns the litres they gave.
+    #[world_method(category = "Clouds")]
+    fn thin_clouds(
+        world: &mut World,
+        entity: Entity,
+        point: Vec3,
+        radius: f32,
+        litres: f64,
+    ) -> Result<f64, String> {
+        move_litres(world, entity, point, radius, -litres.max(0.0))
+    }
+
+    /// Gives up to `litres` to the sky `radius` metres around the place over
+    /// `point`: clouds grow there. Returns the litres they took.
+    #[world_method(category = "Clouds")]
+    fn seed_clouds(
+        world: &mut World,
+        entity: Entity,
+        point: Vec3,
+        radius: f32,
+        litres: f64,
+    ) -> Result<f64, String> {
+        move_litres(world, entity, point, radius, litres.max(0.0))
+    }
+}
+
+/// A sky has its clouds in play while the game does.
+impl WorldActor for AtmosphereComponent {
+    fn enabled(&self) -> bool {
+        self.enabled && self.clouds_enabled
+    }
+
+    fn begin_play(world: &mut World, _cx: &mut ActorCx<'_>, instance: Entity) {
+        let clouds = world.get::<Self>(instance).map(kept::begun);
+        world.insert(instance, clouds.unwrap_or_default());
+    }
+
+    fn end_play(world: &mut World, cx: &mut ActorCx<'_>) {
+        if let Some(instance) = cx.instance.filter(|instance| world.is_alive(*instance)) {
+            world.remove::<CloudsInPlay>(instance);
+            #[cfg(feature = "gpu")]
+            world.remove::<crate::CloudStateSource>(instance);
+        }
+    }
+}
+
+/// One frame: the clouds of every sky in play go on, on the game thread.
+pub fn step(ctx: &mut SystemContext<'_>) {
+    let world = &mut *ctx.world;
+    let level = pulsar_air::wind(world);
+    let skies: Vec<_> = world
+        .query::<&AtmosphereComponent>()
+        .filter_map(|(instance, sky)| {
+            let last = f64::from(sky.changed_clouds_minutes.max(0.0)) * 60.0;
+            Some((Sky::of(world, instance, sky)?, wind_of(sky, level), last))
+        })
+        .collect();
+    for (sky, wind, last) in skies {
+        let Some(mut clouds) = world.get_mut::<CloudsInPlay>(sky.instance) else {
+            continue;
+        };
+        clouds.go_on(&sky.row, wind, last, f64::from(ctx.delta_seconds));
+        let fades = last > 0.0 && !clouds.changes.is_empty();
+        let picture = clouds.picture(sky.instance.index() + 1, fades);
+        drop(clouds);
+        #[cfg(feature = "gpu")]
+        if let Some(picture) = picture {
+            world.insert(sky.instance, crate::CloudStateSource::of(&picture));
+        }
+        #[cfg(not(feature = "gpu"))]
+        let _ = picture;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A level with a sky that is half covered, in play.
+    fn sky_in_play() -> (World, Entity) {
+        let mut world = World::default();
+        let owner = world.spawn();
+        let instance = world.spawn();
+        world.insert(instance, attachments::ComponentOwner::new(owner, true));
+        world.insert(
+            instance,
+            AtmosphereComponent {
+                clouds_enabled: true,
+                cloud_coverage: 0.5,
+                ..AtmosphereComponent::default()
+            },
+        );
+        world.insert(instance, CloudsInPlay::default());
+        (world, instance)
+    }
+
+    /// A place with a good cloud over it.
+    fn under_a_cloud(world: &World) -> DVec3 {
+        (0..400)
+            .map(|i| DVec3::new(f64::from(i % 20) * 1500.0, 2.0, f64::from(i / 20) * 1500.0))
+            .max_by(|a, b| {
+                let cover = |at| over(world, at, 500.0).unwrap().cover;
+                cover(*a).total_cmp(&cover(*b))
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn a_cloud_has_as_much_less_as_it_gives() {
+        let (mut world, _) = sky_in_play();
+        let place = under_a_cloud(&world);
+        let was = over(&world, place, 500.0).unwrap();
+        assert!(was.cover > 0.8 && was.water > 10.0, "{was:?}");
+
+        let took = -change(&mut world, place, 500.0, -0.25 * was.water);
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9 * was.water;
+        assert!(close(took, 0.25 * was.water));
+        let is = over(&world, place, 500.0).unwrap();
+        assert!(is.cover < was.cover - 0.1, "{was:?} {is:?}");
+        assert!(close(is.water, was.water - took), "{was:?} {is:?}");
+
+        // It has no more than it has, however often it is asked, and what it is
+        // given back it has again.
+        let more: f64 = (0..5).map(|_| change(&mut world, place, 500.0, -1e9)).sum();
+        assert!(close(took - more, was.water), "{took} {more} of {was:?}");
+        let left = over(&world, place, NARROWEST).unwrap();
+        assert!(left.cover < 0.2, "{left:?}");
+        let back = change(&mut world, place, 500.0, was.water);
+        assert!(close(back, was.water));
+        let again = over(&world, place, 500.0).unwrap();
+        assert!((again.cover - was.cover).abs() < 1e-5, "{was:?} {again:?}");
+        // Somewhere else nothing happened.
+        let (far, untouched) = (place + DVec3::X * 3000.0, sky_in_play().0);
+        assert_eq!(over(&world, far, 500.0), over(&untouched, far, 500.0));
+    }
+
+    #[test]
+    fn a_clear_sky_that_is_given_water_has_a_cloud() {
+        let (mut world, instance) = sky_in_play();
+        world
+            .get_mut::<AtmosphereComponent>(instance)
+            .unwrap()
+            .cloud_coverage = 0.05;
+        let clear = (0..200)
+            .map(|i| DVec3::new(f64::from(i) * 2000.0, 0.0, 0.0))
+            .min_by(|a, b| {
+                let cover = |at| over(&world, at, 800.0).unwrap().cover;
+                cover(*a).total_cmp(&cover(*b))
+            })
+            .unwrap();
+        let was = over(&world, clear, 800.0).unwrap();
+        assert!(was.cover < 0.05 && was.room > 10.0, "{was:?}");
+        let gave = change(&mut world, clear, 800.0, 0.9 * was.room);
+        assert!(gave > 0.0);
+        let is = over(&world, clear, 800.0).unwrap();
+        assert!(is.cover > 0.4 && is.water > was.water, "{is:?}");
+        assert_eq!(change(&mut world, clear, 800.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn the_wind_takes_a_hole_along_and_it_closes() {
+        let (mut world, instance) = sky_in_play();
+        let place = under_a_cloud(&world);
+        let was = over(&world, place, 500.0).unwrap();
+        change(&mut world, place, 500.0, -was.water);
+        let hole = over(&world, place, 500.0).unwrap();
+
+        // 20 m/s for 100 s.
+        let row = world.get::<AtmosphereComponent>(instance).unwrap().to_row();
+        let mut clouds = world.get_mut::<CloudsInPlay>(instance).unwrap();
+        for _ in 0..1000 {
+            clouds.go_on(&row, DVec3::X * 20.0, 0.0, 0.1);
+        }
+        drop(clouds);
+        let there = over(&world, place + DVec3::X * 2000.0, 500.0).unwrap();
+        assert!(
+            (there.cover - hole.cover).abs() < 0.02,
+            "{hole:?} {there:?}"
+        );
+
+        let mut clouds = world.get_mut::<CloudsInPlay>(instance).unwrap();
+        clouds.go_on(&row, DVec3::ZERO, 600.0, 300.0);
+        assert!(clouds.changes.iter().all(|change| change.amount > -0.6));
+        clouds.go_on(&row, DVec3::ZERO, 600.0, 301.0);
+        assert!(clouds.changes.is_empty(), "closed again");
+    }
+
+    #[test]
+    fn the_passes_are_told_where_the_clouds_were_at_the_last_word() {
+        let row = AtmosphereComponent::default().to_row();
+        let mut clouds = CloudsInPlay::default();
+        let first = clouds.picture(3, false).expect("the first word");
+        assert_eq!((first.0[0].sky, first.0[0].epoch), (3, 1));
+        assert!(clouds.picture(3, false).is_none(), "nothing new");
+
+        clouds.go_on(&row, DVec3::X * 100.0, 0.0, 5.0);
+        let hole = Change {
+            at: DVec3::new(7.0, 6361.0, 0.0),
+            radius: 0.5,
+            amount: -0.5,
+        };
+        clouds.put(None, hole);
+        let told = clouds.picture(3, false).expect("a change");
+        assert_eq!(told.0[0], first.0[0], "the same word");
+        // The passes carry it on by the 0.5 km since.
+        assert!((told.0[1].at[0] - 6.5).abs() < 1e-3, "{:?}", told.0[1]);
+        assert_eq!((told.0[1].epoch, told.0[1].sky), (0, 3));
+        assert!(told.0[2..].iter().all(|row| row.sky == 0));
+
+        clouds.go_on(&row, DVec3::X * 100.0, 0.0, 5.0);
+        let word = clouds.picture(3, false).expect("ten seconds later").0;
+        assert_eq!((word[0].epoch, word[0].at[0]), (2, 1.0));
+        assert!((word[1].at[0] - 7.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_least_change_makes_room_for_a_new_one() {
+        let mut clouds = CloudsInPlay::default();
+        for i in 0..=changes::MOST {
+            let change = Change {
+                at: DVec3::X * i as f64 * 5.0,
+                radius: 1.0,
+                amount: -0.1 - 0.01 * i as f64,
+            };
+            clouds.put(None, change);
+        }
+        assert_eq!(clouds.changes.len(), changes::MOST);
+        assert!(clouds.changes.iter().all(|change| change.at.x > 0.0));
+    }
+}

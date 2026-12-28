@@ -16,8 +16,11 @@
 
 mod row;
 pub use row::*;
+pub mod changes;
+pub use changes::CloudStateRow;
 pub mod night;
 mod texture_files;
+pub mod weather;
 pub use texture_files::{file_path, file_source};
 
 #[cfg(feature = "gpu")]

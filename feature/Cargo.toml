@@ -44,6 +44,7 @@ pulsar_reflection = { workspace = true, optional = true }
 helio-core = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 bytemuck = { workspace = true, features = ["derive"] }
+glam = { workspace = true }
 pulsar_scenedb = { workspace = true }
 serde_json = { workspace = true, optional = true }
 image = { workspace = true, features = ["hdr", "exr"], optional = true }
@@ -58,8 +59,6 @@ helio-components = { workspace = true }
 helio-foliage-api = { workspace = true }
 pollster = "=0.4.0"
 naga = { version = "31", features = ["wgsl-in"] }
-# The sky radiance test (`tests/sky_radiance_gpu.rs`): its camera.
-glam = { workspace = true }
 
 [lints]
 workspace = true

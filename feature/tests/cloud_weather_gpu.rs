@@ -1,0 +1,163 @@
+//! The clouds' weather as a game knows it (`helio_pass_sky::weather`) against
+//! what the passes draw: the atmosphere's pass makes the weather on a real
+//! device, and it is read over a few hundred places. Skipped without a GPU.
+
+use std::sync::atomic::Ordering;
+
+use glam::DVec3;
+use helio_frame_api::rays::stream::SceneRay;
+use helio_pass_sky::changes::{changed, CloudStateRow};
+use helio_pass_sky::weather::{over, Carried, Weather};
+use helio_pass_sky::{AtmosphereRow, CloudLayer, PlanetWeather};
+
+mod common;
+use common::quadrature::Quadrature;
+use common::{gpu, read, storage, sun, Frames};
+
+/// Places over the whole planet, and close to each other over its top.
+fn places(sky: &AtmosphereRow) -> Vec<DVec3> {
+    let shell = f64::from(sky.bottom_radius + sky.cloud_bottom);
+    let whole = (0..256).map(|i| {
+        let (z, a) = ((f64::from(i) + 0.5) / 128.0 - 1.0, f64::from(i) * 2.399_963);
+        let s = (1.0 - z * z).sqrt();
+        DVec3::new(s * a.cos(), z, s * a.sin())
+    });
+    let near = (0..256).map(|i| {
+        let (x, z) = (f64::from(i % 16) - 7.5, f64::from(i / 16) - 7.5);
+        DVec3::new(x * 0.7, shell, z * 0.7).normalize()
+    });
+    whole.chain(near).map(|up| up * shell).collect()
+}
+
+/// What the passes draw over `places` of a sky of which a game says `rows`.
+fn drawn(sky: AtmosphereRow, places: &[DVec3], rows: &[CloudStateRow]) -> Vec<[f32; 2]> {
+    let gpu = gpu().expect("checked by the caller");
+    let points: Vec<_> = places
+        .iter()
+        .map(|at| SceneRay::new(at.as_vec3().to_array(), 1.0, [0.0, 1.0, 0.0], 0))
+        .collect();
+    let points = storage(gpu, "places", bytemuck::cast_slice(&points));
+    let weather = Quadrature::weather(&gpu.device, &points, places.len() as u32 / 64);
+    let (out, ran) = (weather.depth.clone(), weather.ran.clone());
+    let mut frames = Frames::new(gpu, sky, 2.0, &[sun(50.0, 0.0, [1.0; 3])], |graph| {
+        graph.add_pass(Box::new(weather));
+    });
+    if !rows.is_empty() {
+        frames.say_of_clouds(rows);
+    }
+    frames.every(0.0);
+    frames.until(|| ran.load(Ordering::Acquire));
+    // The planet's weather is made a part a frame.
+    for _ in 0..30 {
+        frames.frame(|_| ());
+    }
+    read(gpu, &out).iter().map(|at| [at[0], at[1]]).collect()
+}
+
+/// The planet's weather is a map in the passes, and exact here: a front is a
+/// little softer there.
+#[track_caller]
+fn agree(drawn: &[[f32; 2]], known: &[Weather]) {
+    let off = |i: usize| {
+        let (drawn, known) = (drawn[i], known[i]);
+        [
+            (drawn[0] - known.cover).abs(),
+            (drawn[1] - known.kind).abs(),
+        ]
+    };
+    let all: Vec<_> = (0..known.len()).map(off).collect();
+    for k in 0..2 {
+        let mean = all.iter().map(|off| off[k]).sum::<f32>() / all.len() as f32;
+        let most = all.iter().map(|off| off[k]).fold(0.0, f32::max);
+        println!("{}: mean {mean}, most {most}", ["cover", "kind"][k]);
+        assert!(mean < 0.01 && most < 0.1, "{k}: mean {mean}, most {most}");
+    }
+    // They are not all the same sky.
+    let covers = known.iter().map(|weather| weather.cover);
+    let (low, high) = covers.fold((1.0f32, 0.0f32), |(a, b), v| (a.min(v), b.max(v)));
+    assert!(low < 0.2 && high > 0.8, "{low}..{high}");
+}
+
+fn skies() -> [AtmosphereRow; 2] {
+    [PlanetWeather::calm(), PlanetWeather::earth()].map(|weather| {
+        AtmosphereRow::earth().with_clouds(CloudLayer {
+            coverage: 0.5,
+            weather,
+            ..CloudLayer::cumulus()
+        })
+    })
+}
+
+#[test]
+fn a_game_knows_the_weather_that_is_drawn() {
+    if gpu().is_none() {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    }
+    for sky in skies() {
+        let places = places(&sky);
+        let known: Vec<_> = places
+            .iter()
+            .map(|at| over(&sky, &Carried::default(), *at))
+            .collect();
+        agree(&drawn(sky, &places, &[]), &known);
+    }
+}
+
+/// The clouds are where the game says the wind has carried them, less what it
+/// took and with what it added.
+#[test]
+fn the_clouds_are_drawn_as_the_game_says() {
+    if gpu().is_none() {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    }
+    let carried = Carried {
+        drift: DVec3::new(37.0, 0.0, -11.5),
+        phase: 0.3,
+    };
+    for sky in skies() {
+        let places = places(&sky);
+        let shell = f64::from(sky.bottom_radius + sky.cloud_bottom);
+        let at = |x: f64, z: f64| DVec3::new(x, shell, z).normalize() * shell;
+        // Below the places over the planet's top.
+        let done = [(at(-2.0, 1.0), 2.5, -1.0), (at(2.0, 0.0), 2.0, 0.9)];
+        let word = CloudStateRow {
+            at: carried.drift.as_vec3().to_array(),
+            amount: carried.phase as f32,
+            sky: 1,
+            epoch: 7,
+            ..CloudStateRow::default()
+        };
+        let mut rows = vec![word];
+        rows.extend(done.map(|(at, radius, amount)| CloudStateRow {
+            at: at.as_vec3().to_array(),
+            radius,
+            amount,
+            sky: 1,
+            ..CloudStateRow::default()
+        }));
+        // Of another sky: nothing here.
+        rows.push(CloudStateRow {
+            at: at(0.0, 0.0).as_vec3().to_array(),
+            radius: 50.0,
+            amount: -1.0,
+            sky: 2,
+            ..CloudStateRow::default()
+        });
+        let known: Vec<_> = places
+            .iter()
+            .map(|place| {
+                let weather = over(&sky, &carried, *place);
+                let near = done
+                    .iter()
+                    .map(|(at, radius, amount)| (place.distance(*at) as f32 / radius, *amount));
+                Weather {
+                    cover: changed(weather.cover, near),
+                    ..weather
+                }
+            })
+            .collect();
+        agree(&drawn(sky, &places, &rows), &known);
+    }
+}

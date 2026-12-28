@@ -111,6 +111,18 @@ pub const ATMOSPHERE_CLOUD_DETAIL: Contract<Texture> = cloud_image(
     wgpu::TextureViewDimension::D3,
 );
 
+/// Graph key of what the game changed of the frame's clouds (`CloudChanges`
+/// in `shaders/sky_layers.wgsl`).
+pub const ATMOSPHERE_CLOUD_CHANGES: Contract<Buffer> = Contract::buffer(
+    "atmosphere_cloud_changes",
+    helio_core::graph::ports::Layout {
+        id: "helio.sky_cloud_changes",
+        stride: CLOUD_CHANGES_BYTES,
+    },
+);
+/// Bytes of `CloudChanges`: the sphere round them and their count, then each.
+const CLOUD_CHANGES_BYTES: u64 = 32 + 32 * crate::changes::MOST as u64;
+
 /// A texture the clouds size themselves.
 const fn cloud_image(
     name: &'static str,
@@ -130,6 +142,7 @@ pub struct CloudVolumePorts {
     weather: Port<Texture>,
     shape: Port<Texture>,
     detail: Port<Texture>,
+    changes: Port<Buffer>,
 }
 
 impl Ports for CloudVolumePorts {
@@ -152,6 +165,7 @@ impl Ports for CloudVolumePorts {
             weather: io.publish("atmosphere_cloud_weather", ATMOSPHERE_CLOUD_WEATHER),
             shape: io.publish("atmosphere_cloud_shape", ATMOSPHERE_CLOUD_SHAPE),
             detail: io.publish("atmosphere_cloud_detail", ATMOSPHERE_CLOUD_DETAIL),
+            changes: io.publish("atmosphere_cloud_changes", ATMOSPHERE_CLOUD_CHANGES),
         }
     }
 }
@@ -169,6 +183,7 @@ pub struct CloudTracePorts {
     weather: Port<Texture>,
     shape: Port<Texture>,
     detail: Port<Texture>,
+    changes: Port<Buffer>,
     shadow_map: Port<Texture>,
     shadow_frame: Port<Buffer>,
     blue_noise: Port<Texture>,
@@ -198,6 +213,7 @@ impl Ports for CloudTracePorts {
             weather: io.read("atmosphere_cloud_weather", ATMOSPHERE_CLOUD_WEATHER),
             shape: io.read("atmosphere_cloud_shape", ATMOSPHERE_CLOUD_SHAPE),
             detail: io.read("atmosphere_cloud_detail", ATMOSPHERE_CLOUD_DETAIL),
+            changes: io.read("atmosphere_cloud_changes", ATMOSPHERE_CLOUD_CHANGES),
             shadow_map: io.read("sun_transmittance_map", sun_transmittance::MAP),
             shadow_frame: io.read("sun_transmittance_frame", sun_transmittance::FRAME),
             blue_noise: io.read("frame_sampling_scalar", sampling::SCALAR),
@@ -407,8 +423,101 @@ pub(crate) struct CloudVolumes {
     /// and whether this frame rebuilds the map whole.
     plan: wgpu::Buffer,
     frames: u32,
+    changes: Changes,
     shadow: [Dispatch; 2],
     sky_light: SkyLight,
+}
+
+/// What the game says of the clouds (`shaders/cloud_changes.wgsl`), read into
+/// what their density reads.
+struct Changes {
+    pipeline: helio_core::shader::DeferredCompute,
+    layout: wgpu::BindGroupLayout,
+    /// The frame's sky, its layers and its plan.
+    sky: [wgpu::Buffer; 3],
+    list: wgpu::Buffer,
+    rows: helio_core::SceneBufferLiveness,
+    /// The group and the rows it reads. None while the game says nothing.
+    group: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+}
+
+impl Changes {
+    fn new(device: &wgpu::Device, sky: [&wgpu::Buffer; 3]) -> Self {
+        let module = helio_core::shader::module_with(
+            device,
+            "Cloud changes",
+            helio_core::include_wgsl!("shaders/cloud_changes.wgsl"),
+            &[SKY_SNIPPET, SKY_LAYERS_SNIPPET],
+        );
+        let storage =
+            |binding, read_only| buffer(binding, wgpu::BufferBindingType::Storage { read_only });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Cloud changes"),
+            entries: &[
+                storage(0, true),
+                storage(1, true),
+                storage(2, false),
+                storage(3, false),
+                storage(4, true),
+            ],
+        });
+        Self {
+            pipeline: compute_pipeline(device, &module, &layout, "cloud_changes_resolve"),
+            layout,
+            sky: sky.map(Clone::clone),
+            list: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Cloud changes"),
+                size: CLOUD_CHANGES_BYTES,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            rows: Default::default(),
+            group: None,
+        }
+    }
+
+    fn prepare(&mut self, ctx: &PrepareContext, rows: Option<&helio_core::BufferHandle>) {
+        self.rows.update(ctx.device, ctx.queue, rows);
+        let Some(rows) = rows.filter(|rows| self.rows.maybe_live(rows)) else {
+            // The game that said something is over: its changes go with it.
+            if self.group.take().is_some() {
+                ctx.write_buffer(&self.list, 16, &[0; 4]);
+            }
+            return;
+        };
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|(held, _)| *held == rows.buffer)
+        {
+            return;
+        }
+        let [frame, layers, plan] = &self.sky;
+        let group = bind_group(
+            ctx.device,
+            "Cloud changes",
+            &self.layout,
+            &[
+                (0, rows.buffer.as_entire_binding()),
+                (1, plan.as_entire_binding()),
+                (2, layers.as_entire_binding()),
+                (3, self.list.as_entire_binding()),
+                (4, frame.as_entire_binding()),
+            ],
+        );
+        self.group = Some((rows.buffer.clone(), group));
+    }
+
+    fn record(&self, steps: &mut Steps<'_, '_>) {
+        let Some((_, group)) = &self.group else {
+            return;
+        };
+        steps.step("Clouds: changes", |pass| {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, Some(group), &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        });
+    }
 }
 
 /// The measure of what the clouds round the eye add to the sky's light
@@ -655,6 +764,7 @@ impl CloudVolumes {
             ],
         };
 
+        let changes = Changes::new(device, [frame, layers, plan]);
         let shadow_module = helio_core::shader::module_with(
             device,
             "Cloud shadow map",
@@ -679,6 +789,7 @@ impl CloudVolumes {
                 buffer(6, wgpu::BufferBindingType::Storage { read_only: false }),
                 sampled(8, wgpu::TextureViewDimension::Cube),
                 buffer(9, wgpu::BufferBindingType::Storage { read_only: true }),
+                buffer(10, wgpu::BufferBindingType::Storage { read_only: true }),
             ],
         });
         let sampler = noise_sampler(device);
@@ -697,6 +808,7 @@ impl CloudVolumes {
                 (6, sun.frame.as_entire_binding()),
                 (8, view(&planet_weather)),
                 (9, layers.as_entire_binding()),
+                (10, changes.list.as_entire_binding()),
             ],
         );
         let shadow = [
@@ -743,6 +855,7 @@ impl CloudVolumes {
                 sampled(25, wgpu::TextureViewDimension::Cube),
                 buffer(26, read_only),
                 buffer(30, wgpu::BufferBindingType::Storage { read_only: false }),
+                buffer(31, read_only),
             ],
         });
         let params = trace_params(device);
@@ -781,6 +894,7 @@ impl CloudVolumes {
                         (25, view(&planet_weather)),
                         (26, layers.as_entire_binding()),
                         (30, measured.as_entire_binding()),
+                        (31, changes.list.as_entire_binding()),
                     ],
                 ),
                 groups: [1; 3],
@@ -800,6 +914,7 @@ impl CloudVolumes {
             bake_params,
             plan: plan.clone(),
             frames: 0,
+            changes,
             shadow,
             sky_light,
         }
@@ -814,7 +929,12 @@ impl CloudVolumes {
     /// (written only while the weather evolves). The GPU decides whether the
     /// frame builds it whole instead, when the atmosphere's row changed
     /// (`SkyPlan::rebuilt`, read by the bake).
-    pub(crate) fn prepare(&mut self, ctx: &PrepareContext) {
+    pub(crate) fn prepare(
+        &mut self,
+        ctx: &PrepareContext,
+        state: Option<&helio_core::BufferHandle>,
+    ) {
+        self.changes.prepare(ctx, state);
         self.frames = self.frames.wrapping_add(1);
         let params = WeatherBake {
             phase: self.frames % PLANET_WEATHER_STRIDE,
@@ -860,6 +980,8 @@ impl CloudVolumes {
             }
             self.built = true;
         }
+        // First: where the clouds are says which weather is baked.
+        self.changes.record(steps);
         let bake = &self.bake;
         let plan = &self.plan;
         steps.step(bake.scope, |pass| {
@@ -898,6 +1020,7 @@ impl CloudVolumes {
         ports.publish_view(io.weather, &self.weather);
         ports.publish_view(io.shape, &self.shape);
         ports.publish_view(io.detail, &self.detail);
+        ports.publish_buffer(io.changes, &self.changes.list);
     }
 }
 
@@ -1042,6 +1165,7 @@ impl CloudTracePass {
                 storage_texture(14, CLOUD_DEPTH_FORMAT, d2),
                 sampled(25, wgpu::TextureViewDimension::Cube),
                 buffer(26, read_only),
+                buffer(31, read_only),
                 entry(
                     28,
                     wgpu::BindingType::Texture {
@@ -1204,6 +1328,7 @@ impl RenderPass for CloudTracePass {
             weather,
             shape,
             detail,
+            changes,
             shadow_map,
             shadow_frame,
             blue_noise,
@@ -1219,6 +1344,7 @@ impl RenderPass for CloudTracePass {
             ctx.view(self.io.weather),
             ctx.view(self.io.shape),
             ctx.view(self.io.detail),
+            ctx.buffer(self.io.changes),
             ctx.view(self.io.shadow_map),
             ctx.buffer(self.io.shadow_frame),
             ctx.view(self.io.blue_noise),
@@ -1260,6 +1386,7 @@ impl RenderPass for CloudTracePass {
             frame.clone(),
             sky_table.clone(),
             layers.clone(),
+            changes.clone(),
         ];
         if self
             .trace_group
@@ -1290,6 +1417,7 @@ impl RenderPass for CloudTracePass {
                     (25, view(planet_weather)),
                     (26, layers.as_entire_binding()),
                     (28, view(blue_noise)),
+                    (31, changes.as_entire_binding()),
                 ],
             );
             self.trace_group = Some((views, buffers, group));

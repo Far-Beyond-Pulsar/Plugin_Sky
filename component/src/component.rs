@@ -181,6 +181,18 @@ pub struct AtmosphereComponent {
     /// wind: with the clouds' own (below).
     #[property(category = "Clouds")]
     pub cloud_use_global_wind: bool,
+    /// Grams of water in a cubic metre of cloud: what a cloud gives when it is
+    /// collected and what it takes to make one. A real one has about 0.3.
+    #[property(min = 0.0, max = 1000.0, step = 0.1, category = "Clouds")]
+    pub cloud_water_g_per_m3: f32,
+    /// Minutes until the clouds are again as if the game had not taken from
+    /// them or added to them. 0: they stay changed.
+    #[property(min = 0.0, max = 100000.0, step = 1.0, category = "Clouds")]
+    pub changed_clouds_minutes: f32,
+    /// The clouds of a saved game ([`crate::clouds::before_save`]). No level
+    /// has them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub clouds_kept: Vec<f64>,
     /// The clouds' own wind (world metres per second).
     #[property(category = "Clouds")]
     pub cloud_wind: [f32; 3],
@@ -403,6 +415,9 @@ impl AtmosphereComponent {
             cloud_detail_km: row.cloud_detail_scale,
             cloud_erosion: row.cloud_erosion,
             cloud_use_global_wind: row.cloud_own_wind == 0,
+            cloud_water_g_per_m3: 0.3,
+            changed_clouds_minutes: 20.0,
+            clouds_kept: Vec::new(),
             cloud_wind: row.cloud_wind,
             cloud_albedo: row.cloud_albedo,
             cloud_voxels: row.cloud_voxel_size > 0.0,

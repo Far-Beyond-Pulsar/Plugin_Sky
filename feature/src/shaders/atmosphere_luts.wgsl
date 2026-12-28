@@ -325,6 +325,7 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     // The planet's weather's phase advances by the clock times the
     // evolution's time lapse.
     let drift = cloud_wind_of(own) * (resolve_input.clock.x * 0.001);
+    layers.cloud_since += vec4<f32>(drift, 0.0);
     let phase = fract(layers.cloud_groups_offset.w + resolve_input.clock.x * max(own.cloud_evolution, 0.0) / WEATHER_PERIOD_S);
     layers.cloud_groups_offset = vec4<f32>(fract(layers.cloud_groups_offset.xyz - drift / max(own.cloud_weather_scale, 1e-3)), phase);
     let meso = drift / max(own.cloud_mesoscale_scale, 1e-3);

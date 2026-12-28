@@ -96,9 +96,34 @@ pulsar_scenedb::pulsar_reflection::inventory::submit! {
     }
 }
 
-/// Registers the atmosphere source rows' SceneDB columns the row join reads.
+/// Where what the game says of its clouds lives.
+pub const CLOUD_STATE_SOURCES_BUFFER: &str = "cloud_state_sources";
+
+/// What the game says of a sky's clouds
+/// ([`helio_pass_sky::changes::CloudState`], bit for bit), on the sky's
+/// component's instance while a game is played ([`crate::clouds`]). Never
+/// saved.
+#[derive(SceneStore, bytemuck::Pod, bytemuck::Zeroable, Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+#[gpu(layout = packed, buffer = "cloud_state_sources")]
+pub struct CloudStateSource {
+    #[gpu]
+    pub words: [[u32; 48]; 8],
+}
+
+impl CloudStateSource {
+    pub fn of(state: &helio_pass_sky::changes::CloudState) -> Self {
+        Self {
+            words: bytemuck::cast(state.0),
+        }
+    }
+}
+
+/// Registers the SceneDB columns the row join reads: the atmosphere source
+/// rows' and those of the clouds in play.
 pub fn register_columns(store: &mut SceneGpuStore, device: &std::sync::Arc<wgpu::Device>) {
     AtmosphereSourceRow::register_gpu_columns_growable(store, 4, device);
+    CloudStateSource::register_gpu_columns_growable(store, 1, device);
 }
 
 /// The sky's row join: places a planet's atmosphere at its owner, and has the
@@ -112,6 +137,7 @@ pub fn derivation(
         device,
         keys,
         helio_scene_join::BufferKey::of(ATMOSPHERE_SOURCES_BUFFER),
+        helio_scene_join::BufferKey::of(CLOUD_STATE_SOURCES_BUFFER),
     ))
 }
 

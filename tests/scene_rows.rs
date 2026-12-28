@@ -300,3 +300,61 @@ fn the_levels_wind_carries_the_clouds() {
     assert_eq!(wind_of(&mut scene), None, "their own again");
     assert!(clouds_drift(&scene.world));
 }
+
+/// What the game says of its clouds reaches the passes, each sky's own, and
+/// goes with the play.
+#[test]
+fn what_the_game_says_of_its_clouds_reaches_the_sky() {
+    use helio_pass_sky::CloudStateRow;
+    use helio_pass_sky::changes::CloudState;
+    use sky_component::{AtmosphereComponent, CloudStateSource};
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let mut scene = SceneDb::new();
+    let skies = ["home", "moon"].map(|name| {
+        let object = place(&mut scene, name, at([0.0; 3]));
+        let sky = AtmosphereComponent::default();
+        pulsar_world_registry::attach_value(&mut scene.world, object, sky).unwrap()
+    });
+    engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
+    let mut join = Join {
+        join: engine_backend::scene::environment_join(&device),
+        device,
+        queue,
+    };
+    let mut said = |scene: &mut SceneDb| -> Vec<CloudStateRow> {
+        let out = join.run(scene);
+        let rows: Vec<CloudStateRow> = join.read(&out, "sky_clouds");
+        rows.into_iter().filter(|row| row.sky != 0).collect()
+    };
+    assert_eq!(said(&mut scene), [], "before the game is played");
+
+    let row = |sky: Entity, epoch, radius| CloudStateRow {
+        at: [1.0, 2.0, 3.0],
+        radius,
+        amount: -0.5,
+        sky: sky.index() + 1,
+        epoch,
+        pad: 0,
+    };
+    let mut all: Vec<CloudStateRow> = Vec::new();
+    for (sky, changes) in skies.into_iter().zip([2, 1]) {
+        let mut rows = [CloudStateRow::default(); CloudState::ROWS as usize];
+        rows[0] = row(sky, 5, 0.0);
+        rows[1..=changes].fill(row(sky, 0, 0.5));
+        all.extend(&rows[..=changes]);
+        let source = CloudStateSource::of(&CloudState(rows));
+        scene.world.insert(sky, source);
+    }
+    let mut out = said(&mut scene);
+    out.sort_by_key(|row| (row.sky, std::cmp::Reverse(row.epoch)));
+    all.sort_by_key(|row| (row.sky, std::cmp::Reverse(row.epoch)));
+    assert_eq!(out, all);
+
+    scene.world.remove::<CloudStateSource>(skies[0]);
+    let out = said(&mut scene);
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert!(out.iter().all(|row| row.sky == skies[1].index() + 1));
+}

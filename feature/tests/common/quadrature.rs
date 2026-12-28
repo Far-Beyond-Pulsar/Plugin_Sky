@@ -10,8 +10,8 @@ use helio_frame_api::lighting::sky::SKY_FRAME;
 use helio_frame_api::rays::stream;
 use helio_pass_sky::atmosphere::{SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_SNIPPET};
 use helio_pass_sky::clouds::{
-    ATMOSPHERE_CLOUD_DETAIL, ATMOSPHERE_CLOUD_PLANET_WEATHER, ATMOSPHERE_CLOUD_SHAPE,
-    ATMOSPHERE_CLOUD_WEATHER, CLOUDS_SNIPPET,
+    ATMOSPHERE_CLOUD_CHANGES, ATMOSPHERE_CLOUD_DETAIL, ATMOSPHERE_CLOUD_PLANET_WEATHER,
+    ATMOSPHERE_CLOUD_SHAPE, ATMOSPHERE_CLOUD_WEATHER, CLOUDS_SNIPPET,
 };
 
 /// Points a row sums.
@@ -21,7 +21,6 @@ const POINTS: u32 = 16;
 /// density by quadrature, the cirrus' depth where the way crosses its sheet,
 /// and the layer's by its distance (km).
 const QUADRATURE: &str = r#"
-@group(0) @binding(13) var<storage, read_write> depth: array<vec4<f32>>;
 @compute @workgroup_size(64)
 fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
     clouds = cloud_layer_params(sky_frame.params, layers);
@@ -50,17 +49,32 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 "#;
 
-/// What of the sky the sum reads: its frame, its layers, and the clouds'
-/// weather and noise.
+/// The weather over each point: the origins of the rays, km from the planet's
+/// centre.
+const WEATHER: &str = r#"
+@compute @workgroup_size(64)
+fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
+    clouds = cloud_layer_params(sky_frame.params, layers);
+    let at = id.y * ROWS + id.x;
+    depth[at] = vec4<f32>(cloud_weather_at(clouds, rays[at].origin, 0.0), 0.0, 1.0);
+}
+"#;
+
+/// What of the sky the sum reads: its frame, its layers, what was done to the clouds,
+/// and their weather and noise.
 struct SkyPorts {
-    buffers: [Port<Buffer>; 2],
+    buffers: [Port<Buffer>; 3],
     volumes: [Port<Texture>; 4],
 }
 
 impl SkyPorts {
     fn declare(io: &mut Io) -> Self {
         Self {
-            buffers: [SKY_FRAME, SKY_LAYERS].map(|buffer| io.read(buffer.name, buffer)),
+            buffers: [
+                io.read(SKY_FRAME.name, SKY_FRAME),
+                io.read(SKY_LAYERS.name, SKY_LAYERS),
+                io.read(ATMOSPHERE_CLOUD_CHANGES.name, ATMOSPHERE_CLOUD_CHANGES),
+            ],
             volumes: [
                 ATMOSPHERE_CLOUD_PLANET_WEATHER,
                 ATMOSPHERE_CLOUD_WEATHER,
@@ -84,6 +98,8 @@ pub struct Quadrature {
     /// Per way its rows: a part of its depths each.
     pub depth: wgpu::Buffer,
     pub ran: Arc<AtomicBool>,
+    /// The bindings the kernel leaves out.
+    unused: &'static [u32],
 }
 
 impl Quadrature {
@@ -95,10 +111,28 @@ impl Quadrature {
         ways: u32,
         rows: u32,
     ) -> Self {
+        let kernel =
+            format!("const EACH: u32 = {each}u;\nconst POINTS: u32 = {POINTS}u;\n{QUADRATURE}");
+        Self::of(device, rays, &kernel, ways, rows)
+    }
+
+    /// The weather over 64 times `ways` points instead, the rays' origins (km
+    /// from the planet's centre).
+    pub fn weather(device: &wgpu::Device, points: &wgpu::Buffer, ways: u32) -> Self {
+        // The camera and the billows' noise.
+        let unused = &[4, 9, 10];
+        Self {
+            unused,
+            ..Self::of(device, points, WEATHER, ways, 64)
+        }
+    }
+
+    fn of(device: &wgpu::Device, rays: &wgpu::Buffer, kernel: &str, ways: u32, rows: u32) -> Self {
         let source = format!(
-        "{}\nconst EACH: u32 = {each}u;\nconst ROWS: u32 = {rows}u;\nconst POINTS: u32 = {POINTS}u;\n{QUADRATURE}",
-        include_str!("../../src/shaders/cloud_rays.wgsl")
-    );
+            "{}\n@group(0) @binding(14) var<storage, read_write> depth: array<vec4<f32>>;\n\
+             const ROWS: u32 = {rows}u;\n{kernel}",
+            include_str!("../../src/shaders/cloud_rays.wgsl")
+        );
         let module = helio_core::shader::module_with(
             device,
             "Cloud quadrature",
@@ -147,6 +181,7 @@ impl Quadrature {
             rows,
             depth,
             ran: Arc::new(AtomicBool::new(false)),
+            unused: &[],
         }
     }
 }
@@ -162,7 +197,7 @@ impl RenderPass for Quadrature {
         if !ctx.written(self.sky.buffers[0]) {
             return Ok(());
         }
-        let [frame, layers] = self.sky.buffers.map(|port| ctx.buffer(port));
+        let [frame, layers, changes] = self.sky.buffers.map(|port| ctx.buffer(port));
         let textures = self.sky.volumes.map(|port| ctx.view(port));
         let mut entries = vec![
             (1, self.rays.as_entire_binding()),
@@ -170,13 +205,15 @@ impl RenderPass for Quadrature {
             (5, frame.as_entire_binding()),
             (6, layers.as_entire_binding()),
             (11, wgpu::BindingResource::Sampler(&self.sampler)),
-            (13, self.depth.as_entire_binding()),
+            (13, changes.as_entire_binding()),
+            (14, self.depth.as_entire_binding()),
         ];
         for (binding, view) in (7..).zip(&textures) {
             entries.push((binding, wgpu::BindingResource::TextureView(view)));
         }
         let entries: Vec<_> = entries
             .into_iter()
+            .filter(|(binding, _)| !self.unused.contains(binding))
             .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
             .collect();
         let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {

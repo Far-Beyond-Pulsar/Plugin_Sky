@@ -277,6 +277,8 @@ pub struct Frames {
     directional: wgpu::Buffer,
     /// The level's (`helio_foliage_api::FoliageWindRow`).
     wind: wgpu::Buffer,
+    /// What a game says of the clouds (`helio_pass_sky::changes`).
+    cloud_state: wgpu::Buffer,
     generation: u64,
 }
 
@@ -354,6 +356,7 @@ impl Frames {
                 "wind",
                 &[0; helio_foliage_api::WIND_SOURCE_ROW_BYTES as usize],
             ),
+            cloud_state: storage(gpu, "cloud state", &[0; 32]),
             generation: 0,
         };
         frames.rewrite_rows();
@@ -479,6 +482,12 @@ impl Frames {
         self.rewrite_rows();
     }
 
+    /// What a game says of the clouds.
+    pub fn say_of_clouds(&mut self, rows: &[helio_pass_sky::CloudStateRow]) {
+        self.cloud_state = storage(self.input.gpu, "cloud state", bytemuck::cast_slice(rows));
+        self.rewrite_rows();
+    }
+
     /// The rows as written anew, with what they held.
     pub fn rewrite_rows(&mut self) {
         self.generation += 1;
@@ -502,6 +511,13 @@ impl Frames {
                 handle(
                     &self.wind,
                     helio_foliage_api::WIND_SOURCE_ROW_BYTES as usize,
+                ),
+            ),
+            (
+                helio_pass_sky::atmosphere::CLOUD_STATE.key(),
+                handle(
+                    &self.cloud_state,
+                    std::mem::size_of::<helio_pass_sky::CloudStateRow>(),
                 ),
             ),
         ]);

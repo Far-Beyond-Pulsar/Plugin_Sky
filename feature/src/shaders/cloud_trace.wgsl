@@ -71,6 +71,7 @@ struct TraceParams {
 @group(0) @binding(25) var cloud_planet_weather: texture_cube<f32>;
 // The sky's own layers (`helio_pass_sky::SKY_LAYERS`).
 @group(0) @binding(26) var<storage, read> layers: SkyLayersFrame;
+@group(0) @binding(31) var<storage, read> cloud_changes: CloudChanges;
 // Active directional light IDs parallel to `directional_visibility` layers.
 @group(0) @binding(27) var<storage, read> directional_visibility_lights: array<u32>;
 // The frame's blue noise (`helio_frame_api::sampling`).

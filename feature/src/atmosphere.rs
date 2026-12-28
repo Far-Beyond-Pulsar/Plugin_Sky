@@ -93,8 +93,8 @@ pub const SKY_LAYERS: Contract<Buffer> = Contract::buffer(
     },
 );
 /// Bytes of `SkyLayersFrame`: the row's layers, five wind offsets, the
-/// night, then the night sky's and the panorama's turns.
-pub const SKY_LAYERS_BYTES: u64 = SKY_LAYERS_PARAMS_BYTES + 6 * 16 + 2 * 48;
+/// night, the way since the game's word, then the night sky's and the panorama's turns.
+pub const SKY_LAYERS_BYTES: u64 = SKY_LAYERS_PARAMS_BYTES + 7 * 16 + 2 * 48;
 /// Bytes of the row's layers (`SkyLayers`): what follows the frame's medium
 /// in an [`AtmosphereRow`].
 pub const SKY_LAYERS_PARAMS_BYTES: u64 = 272;
@@ -142,6 +142,7 @@ pub struct AtmospherePorts {
     atmospheres: Port<Buffer>,
     lights: Port<Buffer>,
     wind: Port<Buffer>,
+    cloud_state: Port<Buffer>,
     frame: Port<Buffer>,
     layers: Port<Buffer>,
     table: Port<Buffer>,
@@ -164,6 +165,7 @@ impl Ports for AtmospherePorts {
             atmospheres: io.scene(ATMOSPHERES),
             lights: io.scene(helio_light_api::DIRECTIONAL_LIGHTS_ROW),
             wind: io.scene(LEVEL_WIND),
+            cloud_state: io.scene(CLOUD_STATE),
             frame: io.publish("sky_frame", SKY_FRAME),
             layers: io.publish("sky_layers", SKY_LAYERS),
             table: io.publish("sky_table", SKY_TABLE),
@@ -265,6 +267,11 @@ pub const ATMOSPHERES: helio_core::BufferContract<AtmosphereRow> =
 /// wind.
 pub const LEVEL_WIND: helio_core::BufferContract<helio_foliage_api::FoliageWindRow> =
     helio_core::BufferContract::new("sky_wind");
+
+/// The buffer the pass reads the game's word on its clouds from
+/// ([`crate::CloudStateRow`]): none while nothing plays.
+pub const CLOUD_STATE: helio_core::BufferContract<crate::CloudStateRow> =
+    helio_core::BufferContract::new("sky_clouds");
 
 const _: () = assert!(std::mem::size_of::<AtmosphereRow>() == 384);
 
@@ -945,7 +952,8 @@ impl RenderPass for AtmospherePass {
             ctx.write_buffer(&self.sun.frame, 0, &[0u8; 16]);
         }
         if active {
-            self.clouds.prepare(ctx);
+            self.clouds
+                .prepare(ctx, ctx.rows(self.io.cloud_state).as_ref());
         }
         self.active = active;
         let origin = ctx.world_origin;

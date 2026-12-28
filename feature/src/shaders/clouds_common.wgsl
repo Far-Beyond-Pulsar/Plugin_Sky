@@ -6,8 +6,8 @@
 // `atmosphere` snippet and bindings named `cloud_planet_weather`
 // (texture_cube<f32>, `cloud_planet_weather.wgsl`'s map), `cloud_weather`,
 // `cloud_shape`, `cloud_detail` (texture_3d<f32>, the noise
-// `cloud_noise.wgsl` builds) and `cloud_noise_sampler` (linear, repeating,
-// mipmapped). Positions are kilometres relative to the planet's centre,
+// `cloud_noise.wgsl` builds), `cloud_noise_sampler` (linear, repeating,
+// mipmapped) and `cloud_changes` (`CloudChanges`). Positions are kilometres relative to the planet's centre,
 // like the atmosphere's.
 //
 // The cover is the weather at four scales: the planet's (its circulation
@@ -232,7 +232,27 @@ fn cloud_weather_at(c: CloudLayerParams, anchor: vec3<f32>, footprint: f32) -> v
     let s = sqrt(lost + CLOUD_EDGE * CLOUD_EDGE * spread);
     let cover = cloud_logistic(1.6 * (q - mean) / s + (sigma / s) * share);
     let kind = clamp(c.kind + (planet.g - 0.5) * CLOUD_REGIME_SPAN + (groups.r - f.x) * 0.6, 0.0, 1.0);
-    return vec2<f32>(cover, kind);
+    return vec2<f32>(cloud_changed(anchor, cover), kind);
+}
+
+// The weather's `cover` over `anchor`, less what the game took from it and
+// with what it added. In any order: each leaves a share of the clouds and of
+// the clear sky. `clouds::changed` is its CPU twin.
+fn cloud_changed(anchor: vec3<f32>, cover: f32) -> f32 {
+    let count = cloud_changes.count;
+    if count == 0u { return cover; }
+    let away = anchor - cloud_changes.around.xyz;
+    if dot(away, away) >= cloud_changes.around.w { return cover; }
+    var left = 1.0;
+    var clear = 1.0;
+    for (var i = 0u; i < count; i++) {
+        let off = anchor - cloud_changes.list[i].at;
+        let inside = max(1.0 - dot(off, off) * cloud_changes.list[i].inverse_square, 0.0);
+        let amount = cloud_changes.list[i].amount * inside * inside;
+        left *= 1.0 + min(amount, 0.0);
+        clear *= 1.0 - max(amount, 0.0);
+    }
+    return 1.0 - (1.0 - cover * left) * clear;
 }
 
 // E[max(Y, 0)] for Y about `mean` with standard deviation `sigma` (a

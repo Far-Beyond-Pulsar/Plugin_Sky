@@ -23,6 +23,7 @@ mod rows;
 #[cfg(feature = "gpu")]
 pub use rows::*;
 
+pub mod clouds;
 pub mod component;
 pub mod ground;
 pub use ground::{AirPreset, same_sky, sky_for_air, sky_on_ground};
