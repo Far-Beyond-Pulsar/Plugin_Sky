@@ -18,7 +18,7 @@ const CLOUD_REGIME_SPAN: f32 = 0.9;
 const CLOUD_MESO_SHARE: f32 = 0.6;
 const CLOUD_CELLS_SHARE: f32 = 0.65;
 const CLOUD_EDGE: f32 = 0.55;
-const CLOUD_MESO_RATIO: f64 = 1.618034;
+const CLOUD_MESO_RATIO: f64 = std::f64::consts::GOLDEN_RATIO;
 const CLOUD_MESO_TURN_A: DMat3 =
     DMat3::from_cols_array(&[0.0, 0.8, 0.6, -0.8, 0.36, -0.48, -0.6, -0.48, 0.64]);
 const CLOUD_MESO_TURN_B: DMat3 =

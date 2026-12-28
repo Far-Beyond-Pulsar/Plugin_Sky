@@ -234,7 +234,7 @@ impl Around {
     fn clouds(&self) -> Clouds {
         Clouds {
             cover: self.cover as f32,
-            water: self.most + self.moved(),
+            held: self.most + self.moved(),
             room: self.room - self.moved(),
         }
     }
@@ -442,7 +442,7 @@ impl AtmosphereComponent {
     ) -> Result<f64, String> {
         let sky = asked(world, entity, point)?;
         let clouds = seen(world, &sky, point.as_dvec3(), f64::from(radius));
-        Ok(clouds.map_or(0.0, |clouds| clouds.water * 1000.0))
+        Ok(clouds.map_or(0.0, |clouds| clouds.held * 1000.0))
     }
 
     /// Takes up to `litres` out of the clouds `radius` metres around the place
@@ -558,23 +558,23 @@ mod tests {
         let (mut world, _) = sky_in_play();
         let place = under_a_cloud(&world);
         let was = over(&world, place, 500.0).unwrap();
-        assert!(was.cover > 0.8 && was.water > 10.0, "{was:?}");
+        assert!(was.cover > 0.8 && was.held > 10.0, "{was:?}");
 
-        let took = -change(&mut world, place, 500.0, -0.25 * was.water);
-        let close = |a: f64, b: f64| (a - b).abs() < 1e-9 * was.water;
-        assert!(close(took, 0.25 * was.water));
+        let took = -change(&mut world, place, 500.0, -0.25 * was.held);
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9 * was.held;
+        assert!(close(took, 0.25 * was.held));
         let is = over(&world, place, 500.0).unwrap();
         assert!(is.cover < was.cover - 0.1, "{was:?} {is:?}");
-        assert!(close(is.water, was.water - took), "{was:?} {is:?}");
+        assert!(close(is.held, was.held - took), "{was:?} {is:?}");
 
         // It has no more than it has, however often it is asked, and what it is
         // given back it has again.
         let more: f64 = (0..5).map(|_| change(&mut world, place, 500.0, -1e9)).sum();
-        assert!(close(took - more, was.water), "{took} {more} of {was:?}");
+        assert!(close(took - more, was.held), "{took} {more} of {was:?}");
         let left = over(&world, place, NARROWEST).unwrap();
         assert!(left.cover < 0.2, "{left:?}");
-        let back = change(&mut world, place, 500.0, was.water);
-        assert!(close(back, was.water));
+        let back = change(&mut world, place, 500.0, was.held);
+        assert!(close(back, was.held));
         let again = over(&world, place, 500.0).unwrap();
         assert!((again.cover - was.cover).abs() < 1e-5, "{was:?} {again:?}");
         // Somewhere else nothing happened.
@@ -601,7 +601,7 @@ mod tests {
         let gave = change(&mut world, clear, 800.0, 0.9 * was.room);
         assert!(gave > 0.0);
         let is = over(&world, clear, 800.0).unwrap();
-        assert!(is.cover > 0.4 && is.water > was.water, "{is:?}");
+        assert!(is.cover > 0.4 && is.held > was.held, "{is:?}");
         assert_eq!(change(&mut world, clear, 800.0, 0.0), 0.0);
     }
 
@@ -610,7 +610,7 @@ mod tests {
         let (mut world, instance) = sky_in_play();
         let place = under_a_cloud(&world);
         let was = over(&world, place, 500.0).unwrap();
-        change(&mut world, place, 500.0, -was.water);
+        change(&mut world, place, 500.0, -was.held);
         let hole = over(&world, place, 500.0).unwrap();
 
         // 20 m/s for 100 s.
