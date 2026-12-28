@@ -55,7 +55,8 @@ fn drawn(sky: AtmosphereRow, places: &[DVec3], rows: &[CloudStateRow]) -> Vec<[f
 }
 
 /// The planet's weather is a map in the passes, and exact here: a front is a
-/// little softer there.
+/// little softer there. A software renderer blends the noise's texels to eight
+/// bits, half a step of which moves the cover by about 0.005.
 #[track_caller]
 fn agree(drawn: &[[f32; 2]], known: &[Weather]) {
     let off = |i: usize| {
@@ -66,11 +67,19 @@ fn agree(drawn: &[[f32; 2]], known: &[Weather]) {
         ]
     };
     let all: Vec<_> = (0..known.len()).map(off).collect();
+    let device = gpu().expect("checked by the caller").device.adapter_info();
+    let blended = match device.device_type {
+        wgpu::DeviceType::Cpu => 0.005,
+        _ => 0.0,
+    };
     for k in 0..2 {
         let mean = all.iter().map(|off| off[k]).sum::<f32>() / all.len() as f32;
         let most = all.iter().map(|off| off[k]).fold(0.0, f32::max);
         println!("{}: mean {mean}, most {most}", ["cover", "kind"][k]);
-        assert!(mean < 0.01 && most < 0.1, "{k}: mean {mean}, most {most}");
+        assert!(
+            mean < 0.01 + blended && most < 0.1,
+            "{k}: mean {mean}, most {most}"
+        );
     }
     // They are not all the same sky.
     let covers = known.iter().map(|weather| weather.cover);

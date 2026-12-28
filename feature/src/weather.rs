@@ -33,8 +33,7 @@ pub const WEATHER_PERIOD_S: f64 = 2_592_000.0;
 pub const WIND_ALOFT: f32 = 4.0;
 /// Texels along a side of the weather's volume.
 const TEXELS: i32 = 64;
-/// The volume's last mip: the mean and spread of its fractal noise and of its
-/// cells.
+/// The mean and spread of the volume's fractal noise, and of its cells.
 const FIELD: [f32; 4] = [0.5, 0.0919, 0.5189, 0.1356];
 
 /// Where the wind has carried a sky's clouds, and its planet's weather.
@@ -476,7 +475,15 @@ mod tests {
         assert!(source.contains(&format!("const WIND_ALOFT: f32 = {WIND_ALOFT:.1};")));
     }
 
-    /// The volume's last mip, down from its texels as `downsample_spread` goes.
+    #[test]
+    fn the_shaders_have_the_same_field() {
+        let source = include_str!("shaders/clouds_common.wgsl");
+        let [a, b, c, d] = FIELD.map(|v| format!("{v:?}"));
+        let own = format!("const CLOUD_FIELD: vec4<f32> = vec4<f32>({a}, {b}, {c}, {d});");
+        assert!(source.contains(&own), "{own}");
+    }
+
+    /// The mean and spread of all its texels.
     #[test]
     fn the_field_is_the_volumes_own() {
         let side = TEXELS as usize;
@@ -506,8 +513,7 @@ mod tests {
         let mean = sum.map(|v| v / count);
         let spread = [0, 1].map(|c| (square[c] / count - mean[c] * mean[c]).sqrt());
         let own = [mean[0], spread[0], mean[1], spread[1]];
-        // The mips are rounded to eight bits at each of six levels.
-        let near = |i: usize| (own[i] - f64::from(FIELD[i])).abs() < 0.004;
+        let near = |i: usize| (own[i] - f64::from(FIELD[i])).abs() < 1e-4;
         assert!((0..4).all(near), "{own:?} {FIELD:?}");
     }
 
