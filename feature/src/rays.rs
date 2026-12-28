@@ -18,8 +18,8 @@ use crate::atmosphere::{
     ATMOSPHERE_ACTIVE, SKY_FRAME, SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_SNIPPET,
 };
 use crate::clouds::{
-    ATMOSPHERE_CLOUD_DETAIL, ATMOSPHERE_CLOUD_PLANET_WEATHER, ATMOSPHERE_CLOUD_SHAPE,
-    ATMOSPHERE_CLOUD_WEATHER, CLOUDS_SNIPPET,
+    ATMOSPHERE_CLOUD_CHANGES, ATMOSPHERE_CLOUD_DETAIL, ATMOSPHERE_CLOUD_PLANET_WEATHER,
+    ATMOSPHERE_CLOUD_SHAPE, ATMOSPHERE_CLOUD_WEATHER, CLOUDS_SNIPPET,
 };
 
 /// The stream, and what of the sky the tracer reads, published by the
@@ -31,6 +31,7 @@ struct CloudRaysPorts {
     layers: Port<Buffer>,
     /// The planet's weather, the clouds' and their noise: shape and detail.
     volumes: [Port<Texture>; 4],
+    changes: Port<Buffer>,
 }
 
 impl CloudRaysPorts {
@@ -47,6 +48,7 @@ impl CloudRaysPorts {
                 ATMOSPHERE_CLOUD_DETAIL,
             ]
             .map(|volume| io.read(volume.name, volume)),
+            changes: io.read(ATMOSPHERE_CLOUD_CHANGES.name, ATMOSPHERE_CLOUD_CHANGES),
         }
     }
 }
@@ -145,6 +147,7 @@ impl RenderPass for CloudRaysPass {
         // An occlusion stream has none.
         let surfaces = io.stream.surfaces.map(|port| ctx.buffer(port));
         let (frame, layers) = (ctx.buffer(io.frame), ctx.buffer(io.layers));
+        let changes = ctx.buffer(io.changes);
         let [planet, weather, shape, detail] = &io.volumes.map(|port| ctx.view(port));
         let bind = |binding, resource| wgpu::BindGroupEntry { binding, resource };
         let view = wgpu::BindingResource::TextureView;
@@ -161,6 +164,7 @@ impl RenderPass for CloudRaysPass {
             bind(10, view(detail)),
             bind(11, wgpu::BindingResource::Sampler(&self.sampler)),
             bind(12, self.tracer.as_entire_binding()),
+            bind(13, changes.as_entire_binding()),
         ];
         if let Some(surfaces) = &surfaces {
             entries.push(bind(3, surfaces.as_entire_binding()));

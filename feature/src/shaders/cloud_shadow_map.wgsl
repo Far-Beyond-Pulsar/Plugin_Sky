@@ -23,6 +23,7 @@
 @group(0) @binding(7) var sun_transmittance_map: texture_2d<f32>;
 @group(0) @binding(8) var cloud_planet_weather: texture_cube<f32>;
 @group(0) @binding(9) var<storage, read> layers: SkyLayersFrame;
+@group(0) @binding(10) var<storage, read> cloud_changes: CloudChanges;
 
 // Half the near cascade's extent (km) near the ground, at most the layer's
 // radius.

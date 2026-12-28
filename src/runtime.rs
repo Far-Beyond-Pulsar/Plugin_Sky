@@ -1,16 +1,49 @@
 //! What the sky plugin registers for a game (and the editor): every runtime
 //! contribution, grouped by the engine seam it plugs into.
 
+use engine_backend::scene::class_spec::ActorTable;
+use engine_backend::scene::game_hooks::BeforeSaveRegistration;
 use engine_backend::scene::level_rules::LevelSingletonRegistration;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
-use sky_component::{ATMOSPHERE_CLASS, AtmosphereComponent, ONE_GROUND_SKY, over_the_ground};
+use pulsar_class::replication::ReplicatedStateRegistration;
+use pulsar_world_registry::{System, systems::COMPONENTS};
+use sky_component::{
+    ATMOSPHERE_CLASS, AtmosphereComponent, ONE_GROUND_SKY, clouds, over_the_ground,
+};
+
+/// Carries the clouds on, after the scripts changed them.
+const CLOUDS: System = System::new("pulsar.sky.clouds", clouds::step).after(&[COMPONENTS]);
 
 /// Everything the sky plugin registers for a game.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // ── Component classes ───────────────────────────────────────────────────
 
-    p.components()
-        .class::<AtmosphereComponent>(ClassSpec::default());
+    // In play its clouds are the game's too: they are where it says, and it can
+    // take from them.
+    p.components().class::<AtmosphereComponent>(ClassSpec {
+        systems: &[CLOUDS],
+        actor: Some(ActorTable::of_world::<AtmosphereComponent>()),
+        ..ClassSpec::default()
+    });
+    p.add(pulsar_air::clouds::CloudsRegistration {
+        origin: p.origin(),
+        name: "sky.clouds",
+        over: clouds::over,
+        change: clouds::change,
+        rain: clouds::rain,
+    });
+    p.add(BeforeSaveRegistration {
+        origin: p.origin(),
+        name: "sky.clouds",
+        before_save: clouds::before_save,
+    });
+    // Players see the server's clouds.
+    p.add(ReplicatedStateRegistration {
+        origin: p.origin(),
+        name: "sky.clouds",
+        news: clouds::news,
+        hear: clouds::hear,
+    });
 
     // ── Scene ───────────────────────────────────────────────────────────────
 

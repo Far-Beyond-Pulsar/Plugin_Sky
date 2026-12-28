@@ -38,6 +38,10 @@ struct Resolve {
 @group(0) @binding(6) var<storage, read_write> layers: SkyLayersFrame;
 // The same rows as words, to tell whether the one in use changed.
 @group(0) @binding(7) var<storage, read> atmosphere_words: array<u32>;
+// The level's wind (`helio_foliage_api::FoliageWindRow`, zero without one):
+// its direction and speed, its gusts, and in the third's z the mark that it is
+// one.
+@group(0) @binding(8) var<storage, read> level_wind: array<vec4<f32>, 3>;
 
 @group(1) @binding(0) var transmittance_out: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(1) var transmittance_lut: texture_2d<f32>;
@@ -320,7 +324,8 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     // period, so it never loses precision however long the clock runs.
     // The planet's weather's phase advances by the clock times the
     // evolution's time lapse.
-    let drift = own.cloud_wind * (resolve_input.clock.x * 0.001);
+    let drift = cloud_wind_of(own) * (resolve_input.clock.x * 0.001);
+    layers.cloud_since += vec4<f32>(drift, 0.0);
     let phase = fract(layers.cloud_groups_offset.w + resolve_input.clock.x * max(own.cloud_evolution, 0.0) / WEATHER_PERIOD_S);
     layers.cloud_groups_offset = vec4<f32>(fract(layers.cloud_groups_offset.xyz - drift / max(own.cloud_weather_scale, 1e-3)), phase);
     let meso = drift / max(own.cloud_mesoscale_scale, 1e-3);
@@ -329,6 +334,16 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     layers.cloud_shape_offset = vec4<f32>(fract(layers.cloud_shape_offset.xyz - drift / max(own.cloud_shape_scale, 1e-3)), 0.0);
     layers.cloud_detail_offset = vec4<f32>(fract(layers.cloud_detail_offset.xyz
         - CLOUD_DETAIL_TURN * (drift / (CLOUD_DETAIL_TILE * max(own.cloud_detail_scale, 1e-3)))), 0.0);
+}
+
+// The ground slows the wind near it. Where clouds are it blows several times
+// as fast as at the height of a tree: a light breeze of 2 m/s carries them at 8.
+const WIND_ALOFT: f32 = 4.0;
+
+// What carries the clouds (m/s): the level's wind, or their own.
+fn cloud_wind_of(own: SkyLayers) -> vec3<f32> {
+    if own.cloud_own_wind != 0u || level_wind[2].z == 0.0 { return own.cloud_wind; }
+    return level_wind[0].xyz * (max(level_wind[0].w, 0.0) * WIND_ALOFT);
 }
 
 // How much of the clouds shows (`SkyLayersFrame::night.y`): only the frame's

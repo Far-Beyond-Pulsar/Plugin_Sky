@@ -1059,17 +1059,20 @@ fn clouds_from_high_up_cover_every_pixel() {
             Some(EARTH_KM),
         );
         // How much a pixel differs from the mean of those over and under it,
-        // in the picture's lower half (ground), as a share of its light.
+        // as a share of it, in the picture's lower half (ground): the median,
+        // because the few breaks an overcast has are the ground, rightly.
+        // (With the fault: 0.008 from 300 km and 0.23 from 2000 km.)
         let side = SIDE as usize;
         let light = |x: usize, y: usize| shown[y * side + x].element_sum();
-        let (mut comb, mut all) = (0.0, 0.0);
+        let mut apart = Vec::new();
         for y in side / 2..side - 1 {
             for x in 0..side {
-                comb += (light(x, y) - 0.5 * (light(x, y - 1) + light(x, y + 1))).abs();
-                all += light(x, y);
+                let around = 0.5 * (light(x, y - 1) + light(x, y + 1));
+                apart.push((light(x, y) - around).abs() / around);
             }
         }
-        let comb = comb / all;
+        apart.sort_by(f32::total_cmp);
+        let comb = apart[apart.len() / 2];
         assert!(
             comb < 0.004,
             "{up_km} km up: {comb} from one row to the next"

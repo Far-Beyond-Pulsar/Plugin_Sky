@@ -6,8 +6,8 @@
 // `atmosphere` snippet and bindings named `cloud_planet_weather`
 // (texture_cube<f32>, `cloud_planet_weather.wgsl`'s map), `cloud_weather`,
 // `cloud_shape`, `cloud_detail` (texture_3d<f32>, the noise
-// `cloud_noise.wgsl` builds) and `cloud_noise_sampler` (linear, repeating,
-// mipmapped). Positions are kilometres relative to the planet's centre,
+// `cloud_noise.wgsl` builds), `cloud_noise_sampler` (linear, repeating,
+// mipmapped) and `cloud_changes` (`CloudChanges`). Positions are kilometres relative to the planet's centre,
 // like the atmosphere's.
 //
 // The cover is the weather at four scales: the planet's (its circulation
@@ -43,6 +43,12 @@ const CLOUD_REGIME_SPAN: f32 = 0.9;
 // rest is fractal noise).
 const CLOUD_MESO_SHARE: f32 = 0.6;
 const CLOUD_CELLS_SHARE: f32 = 0.65;
+// The weather volume's channels over the whole of it: mean and standard
+// deviation of its fractal noise (xy) and of its cells (zw). Not its last mip,
+// which eight bits round a little apart on each card (a half is between two of
+// them), and the cover is steep in the mean: 1% of the sky. `weather.rs` has its
+// twin and holds it to the texels.
+const CLOUD_FIELD: vec4<f32> = vec4<f32>(0.5, 0.0919, 0.5189, 0.1356);
 // The cover's edge, in standard deviations of the local field.
 const CLOUD_EDGE: f32 = 0.55;
 // The cirrus sheet's optical depth at full cover, straight through, and
@@ -75,17 +81,13 @@ struct CloudLayerParams {
     groups_texels: f32,
     meso_texels: f32,
     shape_texels: f32,
-    // The wisps' mip relative to the billows'.
-    detail_lod_bias: f32,
+    detail_texels: f32,
     groups_offset: vec3<f32>,
     meso_offset: vec3<f32>,
     meso_fine_offset: vec3<f32>,
     shape_offset: vec3<f32>,
     detail_offset: vec3<f32>,
     albedo: vec3<f32>,
-    // The local field's channels over the whole volume: mean and standard
-    // deviation of the fractal noise (xy) and of the cells (zw).
-    field: vec4<f32>,
     // The cirrus: its sheet's radius, amount and the jets' axis.
     cirrus_radius: f32,
     cirrus: f32,
@@ -132,16 +134,13 @@ fn cloud_layer_params(p: SkyMedium, layers: SkyLayersFrame) -> CloudLayerParams 
     c.groups_texels = c.inv_groups * CLOUD_WEATHER_TEXELS;
     c.meso_texels = c.inv_meso * CLOUD_WEATHER_TEXELS;
     c.shape_texels = c.inv_shape * CLOUD_SHAPE_TEXELS;
-    c.detail_lod_bias = log2((max(l.cloud_shape_scale, 1e-3) / CLOUD_SHAPE_TEXELS)
-        / (max(l.cloud_detail_scale, 1e-3) / CLOUD_DETAIL_TEXELS));
+    c.detail_texels = c.inv_detail * CLOUD_DETAIL_TEXELS;
     c.groups_offset = layers.cloud_groups_offset.xyz;
     c.meso_offset = layers.cloud_meso_offset.xyz;
     c.meso_fine_offset = layers.cloud_meso_fine_offset.xyz;
     c.shape_offset = layers.cloud_shape_offset.xyz;
     c.detail_offset = layers.cloud_detail_offset.xyz;
     c.albedo = clamp(l.cloud_albedo, vec3<f32>(0.0), vec3<f32>(1.0));
-    // The volume's last mip: one texel, its whole spread.
-    c.field = textureLoad(cloud_weather, vec3<i32>(0), i32(textureNumLevels(cloud_weather)) - 1);
     c.cirrus_radius = p.bottom_radius + max(l.cloud_cirrus_height, l.cloud_top + 0.1);
     c.cirrus = clamp(l.cloud_cirrus, 0.0, 1.0);
     let pole = l.cloud_pole;
@@ -203,13 +202,13 @@ fn cloud_weather_at(c: CloudLayerParams, anchor: vec3<f32>, footprint: f32) -> v
     if !c.covered { return vec2<f32>(0.0, c.kind); }
     let planet = cloud_planet_weather_at(anchor);
     let cells = cloud_cells(planet.a);
-    let meso_lod = cloud_lod(footprint, c.meso_texels);
     // Two mesoscale lookups at incommensurate sizes, turned apart: their
     // sum never repeats.
-    let ma = textureSampleLevel(cloud_weather, cloud_noise_sampler, CLOUD_MESO_TURN_A * (anchor * c.inv_meso) + c.meso_offset, meso_lod);
+    let ma = textureSampleLevel(cloud_weather, cloud_noise_sampler, CLOUD_MESO_TURN_A * (anchor * c.inv_meso) + c.meso_offset,
+        cloud_lod(footprint, c.meso_texels));
     let mb = textureSampleLevel(cloud_weather, cloud_noise_sampler,
         CLOUD_MESO_TURN_B * (anchor * (c.inv_meso * CLOUD_MESO_RATIO)) + c.meso_fine_offset,
-        meso_lod + log2(CLOUD_MESO_RATIO));
+        cloud_lod(footprint, c.meso_texels * CLOUD_MESO_RATIO));
     let a = cloud_meso_field(ma, cells);
     let b = cloud_meso_field(mb, cells);
     let groups = textureSampleLevel(cloud_weather, cloud_noise_sampler, anchor * c.inv_groups + c.groups_offset,
@@ -220,7 +219,7 @@ fn cloud_weather_at(c: CloudLayerParams, anchor: vec3<f32>, footprint: f32) -> v
         + c.groups_share * c.groups_share * groups.g * groups.g;
     // The field's distribution over the whole volume, as `q`'s (the two
     // lookups' spreads add as independent).
-    let f = c.field;
+    let f = CLOUD_FIELD;
     let whole = cloud_meso_field(f, cells);
     let mean = c.meso_share * whole.x + c.groups_share * f.x;
     let spread = c.meso_share * c.meso_share * 0.52 * whole.y + c.groups_share * c.groups_share * f.y * f.y;
@@ -232,7 +231,27 @@ fn cloud_weather_at(c: CloudLayerParams, anchor: vec3<f32>, footprint: f32) -> v
     let s = sqrt(lost + CLOUD_EDGE * CLOUD_EDGE * spread);
     let cover = cloud_logistic(1.6 * (q - mean) / s + (sigma / s) * share);
     let kind = clamp(c.kind + (planet.g - 0.5) * CLOUD_REGIME_SPAN + (groups.r - f.x) * 0.6, 0.0, 1.0);
-    return vec2<f32>(cover, kind);
+    return vec2<f32>(cloud_changed(anchor, cover), kind);
+}
+
+// The weather's `cover` over `anchor`, less what the game took from it and
+// with what it added. In any order: each leaves a share of the clouds and of
+// the clear sky. `clouds::changed` is its CPU twin.
+fn cloud_changed(anchor: vec3<f32>, cover: f32) -> f32 {
+    let count = cloud_changes.count;
+    if count == 0u { return cover; }
+    let away = anchor - cloud_changes.around.xyz;
+    if dot(away, away) >= cloud_changes.around.w { return cover; }
+    var left = 1.0;
+    var clear = 1.0;
+    for (var i = 0u; i < count; i++) {
+        let off = anchor - cloud_changes.list[i].at;
+        let inside = max(1.0 - dot(off, off) * cloud_changes.list[i].inverse_square, 0.0);
+        let amount = cloud_changes.list[i].amount * inside * inside;
+        left *= 1.0 + min(amount, 0.0);
+        clear *= 1.0 - max(amount, 0.0);
+    }
+    return 1.0 - (1.0 - cover * left) * clear;
 }
 
 // E[max(Y, 0)] for Y about `mean` with standard deviation `sigma` (a
@@ -311,7 +330,7 @@ fn cloud_smooth_density(c: CloudLayerParams, x: vec3<f32>, h: f32, weather: vec2
     // The share of the footprint inside a billow.
     let inside = cloud_logistic(mean / max(sigma * 0.5513, 1e-5));
     if !detail { return cloud_clumped(c, d, inside, footprint); }
-    let detail_lod = max(lod + c.detail_lod_bias, 0.0);
+    let detail_lod = cloud_lod(footprint, c.detail_texels);
     let n = textureSampleLevel(cloud_detail, cloud_noise_sampler,
         CLOUD_DETAIL_TURN * (x * c.inv_detail) + c.detail_offset, detail_lod);
     let wisps = n.r * 0.625 + n.g * 0.25 + n.b * 0.125;

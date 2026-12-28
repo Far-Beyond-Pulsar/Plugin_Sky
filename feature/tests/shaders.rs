@@ -84,6 +84,10 @@ fn sky_shaders_validate() {
             include_str!("../src/shaders/cloud_noise.wgsl"),
         ),
         (
+            "cloud_changes",
+            include_str!("../src/shaders/cloud_changes.wgsl"),
+        ),
+        (
             "cloud_planet_weather",
             include_str!("../src/shaders/cloud_planet_weather.wgsl"),
         ),

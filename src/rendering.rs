@@ -23,12 +23,17 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     });
 
     // Wind moves the clouds on the frame clock.
-    p.add(AnimatedContentRegistration {
-        origin: p.origin(),
-        name: "sky.clouds",
-        watch: sky_component::watch_clouds,
-        animated: sky_component::clouds_drift,
-    });
+    for (name, watch) in [
+        ("sky.clouds", sky_component::watch_clouds as fn(&_) -> _),
+        ("sky.clouds_in_the_wind", sky_component::watch_wind),
+    ] {
+        p.add(AnimatedContentRegistration {
+            origin: p.origin(),
+            name,
+            watch,
+            animated: sky_component::clouds_drift,
+        });
+    }
 
     // The atmosphere's tables, the clouds and the sky composite, configured
     // from the project's `sky` settings.

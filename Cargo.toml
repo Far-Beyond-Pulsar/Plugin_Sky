@@ -40,6 +40,10 @@ sky_editor = { workspace = true, optional = true }
 # The engine seams the plugin registers into.
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
 pulsar_world_registry = { workspace = true }
+# How the clouds are asked for water and given some.
+pulsar_air = { workspace = true }
+# Saved with the game, and told to its players.
+pulsar_class = { workspace = true }
 # The editor's extension points.
 ui_level_editor = { workspace = true, optional = true }
 
@@ -53,6 +57,10 @@ helio-pass-sky = { workspace = true }
 helio-scene-join = { workspace = true }
 pulsar_scenedb = { workspace = true }
 serde_json = { workspace = true }
+# The level's wind, which carries the clouds (its root registers it).
+foliage_component = { workspace = true }
+foliage_plugin = { workspace = true }
+helio-foliage-api = { workspace = true }
 pulsar_reflection = { workspace = true }
 bytemuck = { workspace = true }
 wgpu = { workspace = true }

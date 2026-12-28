@@ -26,6 +26,7 @@
 @group(0) @binding(11) var cloud_noise_sampler: sampler;
 // x: this tracer's id.
 @group(0) @binding(12) var<uniform> tracer: vec4<u32>;
+@group(0) @binding(13) var<storage, read> cloud_changes: CloudChanges;
 
 // The cirrus is a sheet with an optical depth: half the thickness it is
 // given here (km), so light can scatter within it.

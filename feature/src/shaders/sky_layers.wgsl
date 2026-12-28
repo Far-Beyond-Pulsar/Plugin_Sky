@@ -66,7 +66,8 @@ struct SkyLayers {
     aerial_extra_density: f32,
     // How far from the eye (km) aerial perspective begins; nearer is clear.
     aerial_start_km: f32,
-    aerial_pad1: f32,
+    // The clouds keep their own wind (`cloud_wind_of`).
+    cloud_own_wind: u32,
     aerial_pad2: f32,
     // One-based scene light-list row (`row + 1`) of the sky's sun (`0` = brightest default).
     sun_light: u32,
@@ -135,6 +136,9 @@ struct SkyLayersFrame {
     // of the clouds shows: 1, but falling to 0 as another planet's air comes
     // to look as large from space, where the two change places. zw unused.
     night: vec4<f32>,
+    // How far the wind has carried the clouds since the game last said where
+    // they are (km); w: when that was, 0 never (`cloud_changes.wgsl`).
+    cloud_since: vec4<f32>,
     // A world direction in the turned night sky (the stars and meteors), and
     // in the panorama, which has its own orientation within that sky.
     // `resolve` builds both once a frame.
@@ -265,6 +269,28 @@ fn sky_layers_with_night(own: SkyLayers, night: SkyLayers) -> SkyLayers {
     out.constellation_reach = night.constellation_reach;
     out.constellation_selectivity = night.constellation_selectivity;
     return out;
+}
+
+// What the game took from the sky's clouds or added to them
+// (`cloud_changes.wgsl`), as `clouds_common.wgsl` reads it.
+const MOST_CLOUD_CHANGES: u32 = 47u;
+
+struct CloudChange {
+    // Its middle, on the sphere of the layer's bottom (km from the planet's
+    // centre).
+    at: vec3<f32>,
+    // 1 / its radius squared.
+    inverse_square: f32,
+    // How much of the clouds in its middle is gone (down to -1), or how much
+    // of the clear sky there they fill (up to 1).
+    amount: f32,
+}
+
+struct CloudChanges {
+    // A sphere round all of them: its middle and its radius squared.
+    around: vec4<f32>,
+    count: u32,
+    list: array<CloudChange, MOST_CLOUD_CHANGES>,
 }
 
 // Whether the frame draws clouds; `planet` is `SkyFrame.planet` (a function

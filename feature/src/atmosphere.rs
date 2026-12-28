@@ -93,8 +93,8 @@ pub const SKY_LAYERS: Contract<Buffer> = Contract::buffer(
     },
 );
 /// Bytes of `SkyLayersFrame`: the row's layers, five wind offsets, the
-/// night, then the night sky's and the panorama's turns.
-pub const SKY_LAYERS_BYTES: u64 = SKY_LAYERS_PARAMS_BYTES + 6 * 16 + 2 * 48;
+/// night, the way since the game's word, then the night sky's and the panorama's turns.
+pub const SKY_LAYERS_BYTES: u64 = SKY_LAYERS_PARAMS_BYTES + 7 * 16 + 2 * 48;
 /// Bytes of the row's layers (`SkyLayers`): what follows the frame's medium
 /// in an [`AtmosphereRow`].
 pub const SKY_LAYERS_PARAMS_BYTES: u64 = 272;
@@ -141,6 +141,8 @@ pub const ATMOSPHERE_ACTIVE: Contract<Value<bool>> =
 pub struct AtmospherePorts {
     atmospheres: Port<Buffer>,
     lights: Port<Buffer>,
+    wind: Port<Buffer>,
+    cloud_state: Port<Buffer>,
     frame: Port<Buffer>,
     layers: Port<Buffer>,
     table: Port<Buffer>,
@@ -162,6 +164,8 @@ impl Ports for AtmospherePorts {
         Self {
             atmospheres: io.scene(ATMOSPHERES),
             lights: io.scene(helio_light_api::DIRECTIONAL_LIGHTS_ROW),
+            wind: io.scene(LEVEL_WIND),
+            cloud_state: io.scene(CLOUD_STATE),
             frame: io.publish("sky_frame", SKY_FRAME),
             layers: io.publish("sky_layers", SKY_LAYERS),
             table: io.publish("sky_table", SKY_TABLE),
@@ -258,6 +262,16 @@ pub const SKY_AIR_BYTES: u64 = 256;
 /// (a SceneDB component stored under this key, or a scene derivation).
 pub const ATMOSPHERES: helio_core::BufferContract<AtmosphereRow> =
     helio_core::BufferContract::new("atmospheres");
+
+/// The buffer the pass reads the level's wind from: one row, zero without a
+/// wind.
+pub const LEVEL_WIND: helio_core::BufferContract<helio_foliage_api::FoliageWindRow> =
+    helio_core::BufferContract::new("sky_wind");
+
+/// The buffer the pass reads the game's word on its clouds from
+/// ([`crate::CloudStateRow`]): none while nothing plays.
+pub const CLOUD_STATE: helio_core::BufferContract<crate::CloudStateRow> =
+    helio_core::BufferContract::new("sky_clouds");
 
 const _: () = assert!(std::mem::size_of::<AtmosphereRow>() == 384);
 
@@ -435,7 +449,7 @@ pub struct AtmospherePass {
     io: AtmospherePorts,
     shared_layout: wgpu::BindGroupLayout,
     shared_group: Option<wgpu::BindGroup>,
-    shared_key: Option<(wgpu::Buffer, wgpu::Buffer, wgpu::Buffer)>,
+    shared_key: Option<[wgpu::Buffer; 4]>,
     resolve: helio_core::shader::DeferredCompute,
     kernels: Vec<Kernel>,
     frame: wgpu::Buffer,
@@ -513,6 +527,7 @@ impl AtmospherePass {
                 },
                 buffer_entry(6, compute, storage(false)),
                 buffer_entry(7, compute, storage(true)),
+                buffer_entry(8, compute, storage(true)),
             ],
         });
         let d2 = wgpu::TextureViewDimension::D2;
@@ -937,7 +952,8 @@ impl RenderPass for AtmospherePass {
             ctx.write_buffer(&self.sun.frame, 0, &[0u8; 16]);
         }
         if active {
-            self.clouds.prepare(ctx);
+            self.clouds
+                .prepare(ctx, ctx.rows(self.io.cloud_state).as_ref());
         }
         self.active = active;
         let origin = ctx.world_origin;
@@ -969,7 +985,8 @@ impl RenderPass for AtmospherePass {
         };
         let atmospheres = rows(self.io.atmospheres);
         let directional = rows(self.io.lights);
-        let key = (atmospheres.clone(), directional.clone(), ctx.camera.clone());
+        let wind = rows(self.io.wind);
+        let key = [&atmospheres, &directional, &wind, ctx.camera].map(Clone::clone);
         if self.shared_key.as_ref() != Some(&key) {
             self.shared_group = Some(ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Atmosphere shared"),
@@ -1006,6 +1023,10 @@ impl RenderPass for AtmospherePass {
                     wgpu::BindGroupEntry {
                         binding: 7,
                         resource: atmospheres.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: wind.as_entire_binding(),
                     },
                 ],
             }));

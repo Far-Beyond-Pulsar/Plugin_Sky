@@ -176,7 +176,33 @@ pub struct AtmosphereComponent {
     /// How far the wisps erode the edges.
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Clouds")]
     pub cloud_erosion: f32,
-    /// The wind carrying the clouds (world metres per second).
+    /// Drift with the level's wind (World Settings), at the speed it has up
+    /// there: four times that near the ground. Off, or in a level without a
+    /// wind: with the clouds' own (below).
+    #[property(category = "Clouds")]
+    pub cloud_use_global_wind: bool,
+    /// Grams of water in a cubic metre of cloud: what a cloud gives when it is
+    /// collected and what it takes to make one. A real one has about 0.3.
+    #[property(min = 0.0, max = 1000.0, step = 0.1, category = "Clouds")]
+    pub cloud_water_g_per_m3: f32,
+    /// Minutes until the clouds are again as if the game had not taken from
+    /// them or added to them. 0: they stay changed.
+    #[property(min = 0.0, max = 100000.0, step = 1.0, category = "Clouds")]
+    pub changed_clouds_minutes: f32,
+    /// Millimetres of rain an hour under clouds without gaps. 0: it never
+    /// rains. A shower has 10, a downpour 50. Clouds that were thinned rain
+    /// less, or not at all.
+    #[property(min = 0.0, max = 100000.0, step = 1.0, category = "Clouds")]
+    pub rain_mm_per_hour: f32,
+    /// How much of the sky the clouds over a place hide when it begins to rain
+    /// there: 0 none of it, 1 all of it.
+    #[property(min = 0.0, max = 1.0, step = 0.05, category = "Clouds")]
+    pub rain_cloud_cover: f32,
+    /// The clouds of a saved game ([`crate::clouds::before_save`]). No level
+    /// has them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub clouds_kept: Vec<f64>,
+    /// The clouds' own wind (world metres per second).
     #[property(category = "Clouds")]
     pub cloud_wind: [f32; 3],
     /// Share of light the clouds scatter rather than absorb.
@@ -397,6 +423,12 @@ impl AtmosphereComponent {
             cloud_shape_km: row.cloud_shape_scale,
             cloud_detail_km: row.cloud_detail_scale,
             cloud_erosion: row.cloud_erosion,
+            cloud_use_global_wind: row.cloud_own_wind == 0,
+            cloud_water_g_per_m3: 0.3,
+            changed_clouds_minutes: 20.0,
+            rain_mm_per_hour: 0.0,
+            rain_cloud_cover: 0.7,
+            clouds_kept: Vec::new(),
             cloud_wind: row.cloud_wind,
             cloud_albedo: row.cloud_albedo,
             cloud_voxels: row.cloud_voxel_size > 0.0,
@@ -611,6 +643,7 @@ impl AtmosphereComponent {
             sky_texture_roll: self.sky_texture_roll_deg.to_radians(),
             aerial_extra_density: self.aerial_perspective_density.max(0.0) - 1.0,
             aerial_start_km: self.aerial_haze_start_m.max(0.0) * 0.001,
+            cloud_own_wind: u32::from(!self.cloud_use_global_wind),
             sun_light: self.sun_light,
             clouds_unshaded_sun: u32::from(!self.clouds_shade_the_sun),
             miss_ground_black: u32::from(self.below_horizon == BelowHorizon::Black),
@@ -790,9 +823,12 @@ mod tests {
             cloud_bottom_km: 1.0,
             cloud_top_km: 3.0,
             cloud_wind: [5.0, 0.0, -2.0],
+            cloud_use_global_wind: false,
             ..Default::default()
         };
         let row = clouds.to_row();
+        assert_eq!(row.cloud_own_wind, 1);
+        assert!(!AtmosphereComponent::from_row(&row).cloud_use_global_wind);
         assert_eq!(row.clouds_enabled, 1);
         assert_eq!(
             (row.cloud_bottom, row.cloud_top, row.cloud_coverage),

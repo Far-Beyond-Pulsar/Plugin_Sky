@@ -39,6 +39,7 @@ impl Feature for SkyFeature {
         registrar.swappable::<AtmosphereCompositePass>();
         registrar.consumes(ATMOSPHERES);
         registrar.consumes(helio_light_api::DIRECTIONAL_LIGHTS_ROW);
+        registrar.consumes(crate::atmosphere::LEVEL_WIND);
         registrar.medium_tracer(crate::rays::tracer());
         registrar.node(
             NodeDescriptor::new(
