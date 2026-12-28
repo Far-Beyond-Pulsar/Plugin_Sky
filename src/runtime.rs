@@ -30,6 +30,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         name: "sky.clouds",
         over: clouds::over,
         change: clouds::change,
+        rain: clouds::rain,
     });
     p.add(BeforeSaveRegistration {
         origin: p.origin(),

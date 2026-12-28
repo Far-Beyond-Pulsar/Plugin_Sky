@@ -76,7 +76,11 @@ struct Sky {
     row: AtmosphereRow,
     /// World metres.
     centre: DVec3,
+    /// m³ in a m³ of cloud.
     water: f64,
+    /// m/s under clouds without gaps, and the cover that it begins with.
+    rain: f64,
+    rain_from: f64,
 }
 
 impl Sky {
@@ -100,6 +104,8 @@ impl Sky {
             row,
             centre,
             water: f64::from(sky.cloud_water_g_per_m3.max(0.0)) * 1e-6,
+            rain: f64::from(sky.rain_mm_per_hour.max(0.0)) * 0.001 / 3600.0,
+            rain_from: f64::from(sky.rain_cloud_cover.clamp(0.0, 1.0)),
         })
     }
 
@@ -276,6 +282,23 @@ fn seen(world: &World, sky: &Sky, place: DVec3, radius: f64) -> Option<Clouds> {
     Some(sky.around(clouds, place, radius.max(NARROWEST)).clouds())
 }
 
+/// What rains on a place, in metres a second, for `pulsar_air`.
+pub fn rain(world: &World, place: DVec3) -> f64 {
+    let Some(sky) = Sky::over(world, place).filter(|sky| sky.rain > 0.0) else {
+        return 0.0;
+    };
+    // Over the clouds it does not rain.
+    if place.distance(sky.centre) * 0.001 > sky.shell() {
+        return 0.0;
+    }
+    let Some(clouds) = world.get::<CloudsInPlay>(sky.instance) else {
+        return 0.0;
+    };
+    let (cover, _) = sky.at(&clouds.carried, clouds.changes.iter(), sky.point(place));
+    let past = (cover - sky.rain_from) / (1.0 - sky.rain_from).max(1e-3);
+    sky.rain * past.clamp(0.0, 1.0)
+}
+
 /// Gives them water or takes some, for `pulsar_air`.
 pub fn change(world: &mut World, place: DVec3, radius: f64, water: f64) -> f64 {
     Sky::over(world, place).map_or(0.0, |sky| moved(world, &sky, place, radius, water))
@@ -445,6 +468,13 @@ impl AtmosphereComponent {
         Ok(clouds.map_or(0.0, |clouds| clouds.held * 1000.0))
     }
 
+    /// How much rains on `point` now, in millimetres an hour.
+    #[world_method(pure, category = "Clouds")]
+    fn rain_at(world: &World, entity: Entity, point: Vec3) -> Result<f64, String> {
+        asked(world, entity, point)?;
+        Ok(rain(world, point.as_dvec3()) * 3600.0 * 1000.0)
+    }
+
     /// Takes up to `litres` out of the clouds `radius` metres around the place
     /// over `point`: they thin there. Returns the litres they gave.
     #[world_method(category = "Clouds")]
@@ -603,6 +633,22 @@ mod tests {
         let is = over(&world, clear, 800.0).unwrap();
         assert!(is.cover > 0.4 && is.held > was.held, "{is:?}");
         assert_eq!(change(&mut world, clear, 800.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn it_rains_under_thick_clouds_and_not_where_they_were_taken() {
+        let (mut world, instance) = sky_in_play();
+        let place = under_a_cloud(&world);
+        assert_eq!(rain(&world, place), 0.0, "it never does by itself");
+        world
+            .get_mut::<AtmosphereComponent>(instance)
+            .unwrap()
+            .rain_mm_per_hour = 36.0;
+        let heavy = rain(&world, place);
+        assert!(heavy > 0.5e-5 && heavy <= 1.0001e-5, "{heavy} m/s");
+        assert_eq!(rain(&world, place + DVec3::Y * 20_000.0), 0.0, "over them");
+        change(&mut world, place, 500.0, -1e9);
+        assert_eq!(rain(&world, place), 0.0);
     }
 
     #[test]

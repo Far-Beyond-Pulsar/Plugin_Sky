@@ -189,6 +189,15 @@ pub struct AtmosphereComponent {
     /// them or added to them. 0: they stay changed.
     #[property(min = 0.0, max = 100000.0, step = 1.0, category = "Clouds")]
     pub changed_clouds_minutes: f32,
+    /// Millimetres of rain an hour under clouds without gaps. 0: it never
+    /// rains. A shower has 10, a downpour 50. Clouds that were thinned rain
+    /// less, or not at all.
+    #[property(min = 0.0, max = 100000.0, step = 1.0, category = "Clouds")]
+    pub rain_mm_per_hour: f32,
+    /// How much of the sky the clouds over a place hide when it begins to rain
+    /// there: 0 none of it, 1 all of it.
+    #[property(min = 0.0, max = 1.0, step = 0.05, category = "Clouds")]
+    pub rain_cloud_cover: f32,
     /// The clouds of a saved game ([`crate::clouds::before_save`]). No level
     /// has them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -417,6 +426,8 @@ impl AtmosphereComponent {
             cloud_use_global_wind: row.cloud_own_wind == 0,
             cloud_water_g_per_m3: 0.3,
             changed_clouds_minutes: 20.0,
+            rain_mm_per_hour: 0.0,
+            rain_cloud_cover: 0.7,
             clouds_kept: Vec::new(),
             cloud_wind: row.cloud_wind,
             cloud_albedo: row.cloud_albedo,
