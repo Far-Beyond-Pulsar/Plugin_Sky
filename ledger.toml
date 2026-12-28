@@ -84,6 +84,16 @@ target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
 test = "plugins/vendor/sky/tests/scene_rows.rs (atmospheres_follow_their_owner_and_their_enabled_state)"
 status = "verified"
 
+[[buffer]]
+key = "sky_wind"
+producers = ["GlobalWindSourceRow"]
+consumers = ["helio-pass-sky"]
+owner = "the sky plugin's row join (helio_pass_sky::scene_rows; execution output, one row)"
+disposition = "keep: the join packs the level's enabled wind into one row, zero without one; the atmosphere pass carries the clouds with it unless they keep their own"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/sky/tests/scene_rows.rs (the_levels_wind_carries_the_clouds)"
+status = "verified"
+
 # ── Render pass crates ──────────────────────────────────────────
 
 [[pass]]

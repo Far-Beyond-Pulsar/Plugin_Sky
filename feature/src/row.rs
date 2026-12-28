@@ -156,7 +156,9 @@ pub struct AtmosphereRow {
     /// How far from the eye (km) aerial perspective begins; nearer surfaces
     /// are seen clear.
     pub aerial_start_km: f32,
-    pub aerial_pad1: f32,
+    /// Non-zero: the clouds keep `cloud_wind`. Zero: the level's wind, where
+    /// there is one, carries them.
+    pub cloud_own_wind: u32,
     pub aerial_pad2: f32,
     /// One-based scene light-list row (`row + 1`) of the directional light
     /// this atmosphere uses as its sky/cloud sun (`0` = brightest default).

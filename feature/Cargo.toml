@@ -11,6 +11,7 @@ default = ["gpu"]
 # server's components take their values from.
 gpu = [
     "dep:helio-light-api",
+    "dep:helio-foliage-api",
     "dep:helio-scene-join",
     "dep:helio-frame-api",
     "dep:helio-tasks",
@@ -29,6 +30,8 @@ host-rows = ["gpu", "dep:helio-components", "dep:pulsar_scenedb_derive"]
 
 [dependencies]
 helio-light-api = { workspace = true, optional = true }
+# The level's wind rows, which carry the clouds.
+helio-foliage-api = { workspace = true, optional = true }
 helio-components = { workspace = true, optional = true }
 pulsar_scenedb_derive = { workspace = true, optional = true }
 helio-scene-join = { workspace = true, optional = true }
@@ -52,6 +55,7 @@ half = "2"
 # The tests author atmospheres as host rows.
 helio-pass-sky = { path = ".", features = ["host-rows"] }
 helio-components = { workspace = true }
+helio-foliage-api = { workspace = true }
 pollster = "=0.4.0"
 naga = { version = "31", features = ["wgsl-in"] }
 # The sky radiance test (`tests/sky_radiance_gpu.rs`): its camera.

@@ -40,7 +40,7 @@ pub struct AtmosphereSourceRow {
     #[gpu]
     pub night: [f32; 16],
     /// The aerial perspective density less one, its start distance in km,
-    /// then padding.
+    /// whether the clouds keep their own wind (a `u32`), then padding.
     #[gpu]
     pub air: [f32; 4],
     /// The sun (a `u32`: `row + 1`, `0` = brightest), then how the night sky
@@ -101,7 +101,8 @@ pub fn register_columns(store: &mut SceneGpuStore, device: &std::sync::Arc<wgpu:
     AtmosphereSourceRow::register_gpu_columns_growable(store, 4, device);
 }
 
-/// The sky's row join: places a planet's atmosphere at its owner
+/// The sky's row join: places a planet's atmosphere at its owner, and has the
+/// level's wind carry the clouds
 /// (`helio_pass_sky::scene_rows`).
 pub fn derivation(
     device: &wgpu::Device,
@@ -124,13 +125,18 @@ pub fn render_features() -> helio_feature_api::FeatureSet {
 /// edit, only an animated-content registration keeps a realtime viewport
 /// drawing them.
 pub fn clouds_drift(world: &pulsar_scenedb::World) -> bool {
+    let wind = pulsar_air::wind(world);
+    let blows = |sky: &AtmosphereComponent| match wind {
+        Some(wind) if sky.cloud_use_global_wind => wind.velocity != Default::default(),
+        _ => sky.cloud_wind != [0.0; 3],
+    };
     world
         .query::<&AtmosphereComponent>()
         .any(|(instance, sky)| {
             sky.enabled
                 && sky.clouds_enabled
                 && sky.cloud_coverage > 0.0
-                && (sky.cloud_wind != [0.0; 3] || sky.cloud_evolution > 0.0)
+                && (blows(sky) || sky.cloud_evolution > 0.0)
                 && pulsar_scene_model::attachments::is_enabled(world, instance)
         })
 }
@@ -138,6 +144,11 @@ pub fn clouds_drift(world: &pulsar_scenedb::World) -> bool {
 /// The changes that can change [`clouds_drift`]'s answer.
 pub fn watch_clouds(world: &pulsar_scenedb::World) -> pulsar_scenedb::ChangeCursor {
     world.open_change_cursor::<AtmosphereComponent>()
+}
+
+/// Those of the level's wind, which can change it too.
+pub fn watch_wind(world: &pulsar_scenedb::World) -> pulsar_scenedb::ChangeCursor {
+    pulsar_air::watch(world).unwrap_or_else(|| watch_clouds(world))
 }
 
 #[cfg(test)]

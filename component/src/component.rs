@@ -176,7 +176,12 @@ pub struct AtmosphereComponent {
     /// How far the wisps erode the edges.
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Clouds")]
     pub cloud_erosion: f32,
-    /// The wind carrying the clouds (world metres per second).
+    /// Drift with the level's wind (World Settings), at the speed it has up
+    /// there: four times that near the ground. Off, or in a level without a
+    /// wind: with the clouds' own (below).
+    #[property(category = "Clouds")]
+    pub cloud_use_global_wind: bool,
+    /// The clouds' own wind (world metres per second).
     #[property(category = "Clouds")]
     pub cloud_wind: [f32; 3],
     /// Share of light the clouds scatter rather than absorb.
@@ -397,6 +402,7 @@ impl AtmosphereComponent {
             cloud_shape_km: row.cloud_shape_scale,
             cloud_detail_km: row.cloud_detail_scale,
             cloud_erosion: row.cloud_erosion,
+            cloud_use_global_wind: row.cloud_own_wind == 0,
             cloud_wind: row.cloud_wind,
             cloud_albedo: row.cloud_albedo,
             cloud_voxels: row.cloud_voxel_size > 0.0,
@@ -611,6 +617,7 @@ impl AtmosphereComponent {
             sky_texture_roll: self.sky_texture_roll_deg.to_radians(),
             aerial_extra_density: self.aerial_perspective_density.max(0.0) - 1.0,
             aerial_start_km: self.aerial_haze_start_m.max(0.0) * 0.001,
+            cloud_own_wind: u32::from(!self.cloud_use_global_wind),
             sun_light: self.sun_light,
             clouds_unshaded_sun: u32::from(!self.clouds_shade_the_sun),
             miss_ground_black: u32::from(self.below_horizon == BelowHorizon::Black),
@@ -790,9 +797,12 @@ mod tests {
             cloud_bottom_km: 1.0,
             cloud_top_km: 3.0,
             cloud_wind: [5.0, 0.0, -2.0],
+            cloud_use_global_wind: false,
             ..Default::default()
         };
         let row = clouds.to_row();
+        assert_eq!(row.cloud_own_wind, 1);
+        assert!(!AtmosphereComponent::from_row(&row).cloud_use_global_wind);
         assert_eq!(row.clouds_enabled, 1);
         assert_eq!(
             (row.cloud_bottom, row.cloud_top, row.cloud_coverage),

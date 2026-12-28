@@ -106,6 +106,7 @@ pub fn sky_for_air(
         cloud_shape_km: sky.cloud_shape_km,
         cloud_detail_km: sky.cloud_detail_km,
         cloud_erosion: sky.cloud_erosion,
+        cloud_use_global_wind: sky.cloud_use_global_wind,
         cloud_wind: sky.cloud_wind,
         cloud_albedo: sky.cloud_albedo,
         cloud_voxels: sky.cloud_voxels,

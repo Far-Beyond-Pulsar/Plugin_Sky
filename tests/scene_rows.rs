@@ -6,6 +6,8 @@
 
 // The plugin as a game links it: its root, with every registration.
 use sky_plugin as _;
+// The level's wind registers its class and its rows through its root.
+use foliage_plugin as _;
 
 use std::sync::Arc;
 
@@ -232,4 +234,69 @@ fn atmospheres_follow_their_owner_and_their_enabled_state() {
             .enabled,
         0
     );
+}
+
+/// The level's wind reaches the sky's passes, and the clouds say whether they
+/// keep their own.
+#[test]
+fn the_levels_wind_carries_the_clouds() {
+    use foliage_component::WindComponent;
+    use sky_component::{AtmosphereComponent, clouds_drift};
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let mut scene = SceneDb::new();
+    let mut sky = |name: &str, cloud_use_global_wind: bool| {
+        let object = place(&mut scene, name, at([0.0; 3]));
+        let sky = AtmosphereComponent {
+            clouds_enabled: true,
+            cloud_coverage: 0.5,
+            cloud_use_global_wind,
+            cloud_wind: [0.0, 0.0, 7.0],
+            ..Default::default()
+        };
+        pulsar_world_registry::attach_value(&mut scene.world, object, sky).unwrap()
+    };
+    let (joins, keeps) = (sky("joins", true), sky("keeps", false));
+
+    engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
+    let mut join = Join {
+        join: engine_backend::scene::environment_join(&device),
+        device,
+        queue,
+    };
+    // The clouds' own flag, and the wind's velocity where the level has one.
+    let mut wind_of = |scene: &mut SceneDb| {
+        let out = join.run(scene);
+        for (sky, own) in [(joins, 0), (keeps, 1)] {
+            let row: AtmosphereRow = join.row(&out, "atmospheres", sky);
+            assert_eq!((row.cloud_own_wind, row.cloud_wind), (own, [0.0, 0.0, 7.0]));
+        }
+        let rows: Vec<helio_foliage_api::FoliageWindRow> = join.read(&out, "sky_wind");
+        assert_eq!(rows.len(), 1);
+        (rows[0]._pad[0] == 1.0).then_some(rows[0].direction_speed)
+    };
+    assert_eq!(wind_of(&mut scene), None, "a level without a wind");
+
+    let object = place(&mut scene, "wind", at([0.0; 3]));
+    let wind = WindComponent {
+        direction: [2.0, 0.0, 0.0],
+        speed: 3.0,
+        ..Default::default()
+    };
+    let wind = pulsar_world_registry::attach_value(&mut scene.world, object, wind).unwrap();
+    assert_eq!(wind_of(&mut scene), Some([1.0, 0.0, 0.0, 3.0]));
+
+    // A calm wind stills the clouds that join it.
+    scene.world.get_mut::<WindComponent>(wind).unwrap().speed = 0.0;
+    assert_eq!(wind_of(&mut scene), Some([1.0, 0.0, 0.0, 0.0]));
+    assert!(clouds_drift(&scene.world), "the others drift");
+    attachments::set_enabled(&mut scene.world, keeps, false);
+    assert!(!clouds_drift(&scene.world), "nothing moves");
+
+    scene.world.get_mut::<WindComponent>(wind).unwrap().enabled = false;
+    attachments::set_enabled(&mut scene.world, keeps, true);
+    assert_eq!(wind_of(&mut scene), None, "their own again");
+    assert!(clouds_drift(&scene.world));
 }
