@@ -2,6 +2,7 @@
 //! device, a sun, and [`Frames`] of a graph over one atmosphere's rows.
 #![allow(dead_code)] // Each test binary uses its own part.
 
+pub mod cloud_truth;
 pub mod quadrature;
 
 use std::sync::Arc;
@@ -28,7 +29,11 @@ pub fn gpu() -> Option<&'static Gpu> {
     GPU.get_or_init(|| {
         let instance = wgpu::Instance::new(helio_core::wgpu_instance_descriptor());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+        // For the passes' times, where the device has them.
+        let timestamps =
+            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: adapter.features() & timestamps,
             required_limits: adapter.limits(),
             ..Default::default()
         }))
@@ -263,6 +268,13 @@ fn fs(@builtin(position) at: vec4<f32>) -> @builtin(frag_depth) f32 {
 }
 "#;
 
+fn lights(suns: &[DirectionalLight]) -> DirectionalLights {
+    let mut lights = DirectionalLights::zeroed();
+    lights.lights[..suns.len()].copy_from_slice(suns);
+    lights.count = [suns.len() as u32, 0, 0, 0];
+    lights
+}
+
 /// A graph of the atmosphere's pass and a test's own after it, over one
 /// atmosphere row, seen from `eye_m` metres over the origin.
 pub struct Frames {
@@ -301,9 +313,7 @@ impl Frames {
         suns: &[DirectionalLight],
         add: impl FnOnce(&mut RenderGraph),
     ) -> Self {
-        let mut lights = DirectionalLights::zeroed();
-        lights.lights[..suns.len()].copy_from_slice(suns);
-        lights.count = [suns.len() as u32, 0, 0, 0];
+        let lights = lights(suns);
         let camera = camera(view, glam::Vec3::Y * eye_m);
         let mut graph = RenderGraph::new(&gpu.device, &gpu.queue);
         let maps = sun_transmittance::Maps::new(&gpu.device, Vec::new());
@@ -465,6 +475,14 @@ impl Frames {
             .flat_map(|row| bytemuck::cast_slice::<u8, [half::f16; 4]>(&row[..side as usize * 8]))
             .map(|pixel| pixel.map(|v| v.to_f32()))
             .collect()
+    }
+
+    /// Another sky under other `suns` for the next frames.
+    pub fn under(&mut self, row: AtmosphereRow, suns: &[DirectionalLight]) {
+        let gpu = self.input.gpu;
+        self.atmospheres = storage(gpu, "atmospheres", bytemuck::bytes_of(&row));
+        self.directional = storage(gpu, "directional", bytemuck::bytes_of(&lights(suns)));
+        self.rewrite_rows();
     }
 
     /// The next frames each come `delta` seconds after the one before.

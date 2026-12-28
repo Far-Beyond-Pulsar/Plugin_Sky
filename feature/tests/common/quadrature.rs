@@ -92,9 +92,8 @@ pub struct Quadrature {
     sky: SkyPorts,
     pipeline: wgpu::ComputePipeline,
     sampler: wgpu::Sampler,
-    rays: wgpu::Buffer,
-    ways: u32,
-    rows: u32,
+    rays: Option<wgpu::Buffer>,
+    groups: [u32; 2],
     /// Per way its rows: a part of its depths each.
     pub depth: wgpu::Buffer,
     pub ran: Arc<AtomicBool>,
@@ -112,8 +111,9 @@ impl Quadrature {
         rows: u32,
     ) -> Self {
         let kernel =
-            format!("const EACH: u32 = {each}u;\nconst POINTS: u32 = {POINTS}u;\n{QUADRATURE}");
-        Self::of(device, rays, &kernel, ways, rows)
+            format!("const EACH: u32 = {each}u;\nconst POINTS: u32 = {POINTS}u;\nconst ROWS: u32 = {rows}u;\n{QUADRATURE}");
+        let cells = u64::from(rows) * u64::from(ways);
+        Self::of(device, Some(rays), &kernel, &[], [rows / 64, ways], cells)
     }
 
     /// The weather over 64 times `ways` points instead, the rays' origins (km
@@ -123,14 +123,32 @@ impl Quadrature {
         let unused = &[4, 9, 10];
         Self {
             unused,
-            ..Self::of(device, points, WEATHER, ways, 64)
+            ..Self::of(
+                device,
+                Some(points),
+                &format!("const ROWS: u32 = 64u;\n{WEATHER}"),
+                &[],
+                [1, ways],
+                64 * u64::from(ways),
+            )
         }
     }
 
-    fn of(device: &wgpu::Device, rays: &wgpu::Buffer, kernel: &str, ways: u32, rows: u32) -> Self {
+    /// Another `kernel` (its entry `quadrature`, built with `snippets` too)
+    /// over the sky, dispatched in `groups`, that writes `cells` of `depth`.
+    /// Without `rays` it is one that reads neither them nor the camera.
+    pub fn of(
+        device: &wgpu::Device,
+        rays: Option<&wgpu::Buffer>,
+        kernel: &str,
+        snippets: &[helio_core::shader::ShaderSnippet],
+        groups: [u32; 2],
+        cells: u64,
+    ) -> Self {
+        let markers: String = snippets.iter().map(|s| format!("{}\n", s.marker)).collect();
         let source = format!(
-            "{}\n@group(0) @binding(14) var<storage, read_write> depth: array<vec4<f32>>;\n\
-             const ROWS: u32 = {rows}u;\n{kernel}",
+            "{markers}{}\n@group(0) @binding(14) var<storage, read_write> depth: array<vec4<f32>>;\n\
+             {kernel}",
             include_str!("../../src/shaders/cloud_rays.wgsl")
         );
         let module = helio_core::shader::module_with(
@@ -138,20 +156,24 @@ impl Quadrature {
             "Cloud quadrature",
             &source,
             &[
-                helio_frame_api::sampling::HASH_SNIPPET,
-                stream::SNIPPET,
-                helio_frame_api::gbuffer::SURFACE_SNIPPET,
-                stream::SURFACE_SNIPPET,
-                stream::MEDIUM_SNIPPET,
-                stream::MEDIUM_TRACK_SNIPPET,
-                SKY_SNIPPET,
-                SKY_LAYERS_SNIPPET,
-                CLOUDS_SNIPPET,
-            ],
+                snippets,
+                &[
+                    helio_frame_api::sampling::HASH_SNIPPET,
+                    stream::SNIPPET,
+                    helio_frame_api::gbuffer::SURFACE_SNIPPET,
+                    stream::SURFACE_SNIPPET,
+                    stream::MEDIUM_SNIPPET,
+                    stream::MEDIUM_TRACK_SNIPPET,
+                    SKY_SNIPPET,
+                    SKY_LAYERS_SNIPPET,
+                    CLOUDS_SNIPPET,
+                ],
+            ]
+            .concat(),
         );
         let depth = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Cloud quadrature"),
-            size: u64::from(rows) * u64::from(ways) * 16,
+            size: cells * 16,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -176,12 +198,11 @@ impl Quadrature {
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
                 ..Default::default()
             }),
-            rays: rays.clone(),
-            ways,
-            rows,
+            rays: rays.cloned(),
+            groups,
             depth,
             ran: Arc::new(AtomicBool::new(false)),
-            unused: &[],
+            unused: if rays.is_some() { &[] } else { &[4] },
         }
     }
 }
@@ -200,7 +221,6 @@ impl RenderPass for Quadrature {
         let [frame, layers, changes] = self.sky.buffers.map(|port| ctx.buffer(port));
         let textures = self.sky.volumes.map(|port| ctx.view(port));
         let mut entries = vec![
-            (1, self.rays.as_entire_binding()),
             (4, ctx.camera.as_entire_binding()),
             (5, frame.as_entire_binding()),
             (6, layers.as_entire_binding()),
@@ -208,6 +228,9 @@ impl RenderPass for Quadrature {
             (13, changes.as_entire_binding()),
             (14, self.depth.as_entire_binding()),
         ];
+        if let Some(rays) = &self.rays {
+            entries.push((1, rays.as_entire_binding()));
+        }
         for (binding, view) in (7..).zip(&textures) {
             entries.push((binding, wgpu::BindingResource::TextureView(view)));
         }
@@ -225,7 +248,7 @@ impl RenderPass for Quadrature {
         let mut pass = cmds.begin_compute_pass(&Default::default());
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, Some(&group), &[]);
-        pass.dispatch_workgroups(self.rows / 64, self.ways, 1);
+        pass.dispatch_workgroups(self.groups[0], self.groups[1], 1);
         self.ran.store(true, Ordering::Release);
         Ok(())
     }

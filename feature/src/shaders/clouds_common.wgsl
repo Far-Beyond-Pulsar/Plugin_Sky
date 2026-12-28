@@ -436,14 +436,18 @@ const CLOUD_FORWARD: f32 = 0.8;
 const CLOUD_BACK: f32 = -0.3;
 const CLOUD_BACK_SHARE: f32 = 0.3;
 
+// The phase function, its lobes as narrow as `narrow` (1: the droplets' own).
+fn cloud_phase(cos_theta: f32, narrow: f32) -> f32 {
+    return mix(cloud_hg(cos_theta, CLOUD_FORWARD * narrow), cloud_hg(cos_theta, CLOUD_BACK * narrow), CLOUD_BACK_SHARE);
+}
+
 fn cloud_sun_scattering(cos_theta: f32, od: f32) -> f32 {
     var total = 0.0;
     var a = 1.0;
     var b = 1.0;
     var c = 1.0;
     for (var k = 0u; k < CLOUD_OCTAVES; k++) {
-        let phase = mix(cloud_hg(cos_theta, CLOUD_FORWARD * c), cloud_hg(cos_theta, CLOUD_BACK * c), CLOUD_BACK_SHARE);
-        total += a * phase * exp(-od * b);
+        total += a * cloud_phase(cos_theta, c) * exp(-od * b);
         a *= 0.6;
         b *= 0.3;
         c *= 0.5;

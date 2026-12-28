@@ -52,12 +52,14 @@ half = { version = "2", optional = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-half = "2"
+half = { version = "2", features = ["bytemuck"] }
 # The tests author atmospheres as host rows.
 helio-pass-sky = { path = ".", features = ["host-rows"] }
 helio-components = { workspace = true }
 helio-foliage-api = { workspace = true }
 pollster = "=0.4.0"
+# Fits the clouds' light networks, and holds them to the truth.
+helio-network-fit = { workspace = true }
 naga = { version = "31", features = ["wgsl-in"] }
 
 [lints]

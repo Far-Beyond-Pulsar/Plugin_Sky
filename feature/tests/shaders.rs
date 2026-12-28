@@ -2,7 +2,7 @@
 //! validates (naga), so a WGSL mistake fails here rather than on a device.
 use helio_frame_api::lighting::sun_transmittance::SNIPPET as SUN_TRANSMITTANCE_SNIPPET;
 use helio_pass_sky::atmosphere::{SKY_LAYERS_SNIPPET, SKY_SNIPPET, SKY_TABLE_SNIPPET};
-use helio_pass_sky::clouds::CLOUDS_SNIPPET;
+use helio_pass_sky::clouds::{CLOUDS_SNIPPET, CLOUD_LIGHT_SNIPPETS};
 
 fn validate(label: &str, source: &str) -> naga::Module {
     let module = naga::front::wgsl::parse_str(source)
@@ -55,6 +55,9 @@ fn the_lut_kernels_validate_with_their_pass_snippets() {
 #[test]
 fn sky_shaders_validate() {
     let snippets = [
+        CLOUD_LIGHT_SNIPPETS[0],
+        CLOUD_LIGHT_SNIPPETS[1],
+        CLOUD_LIGHT_SNIPPETS[2],
         SKY_SNIPPET,
         SKY_LAYERS_SNIPPET,
         CLOUDS_SNIPPET,

@@ -61,6 +61,44 @@ table). Both tables are rebuilt only when the atmosphere's rows change. The
 contract that a miss's sky equals the drawn sky over the whole sphere is
 `feature/tests/sky_radiance_gpu.rs`.
 
+## How the clouds are lit
+
+Light turns hundreds of times inside a thick cloud before it reaches the eye, and most of a cloud's brightness comes
+from that. The project setting **Cloud Lighting** (`cloud_lighting` in the `sky` group) chooses how the march finds
+that light:
+
+- **Approximate** (`octaves`, the default) adds a few scaled copies of the light scattered once. It is the usual
+  method, and it leaves thick clouds too dark, above all under a low sun.
+- **Path Traced Fit** (`network`) asks two small networks, one for the sun and one for the light of the sky and the
+  ground. They were fitted to clouds that were path traced through the plugin's own cloud density.
+
+The table gives how far a picture of the clouds is from the path traced one, as a share of its light. The clouds are
+seen from the ground and lit by the sun alone, in a sky that the networks never saw. The path traced picture has about
+6% of noise of its own.
+
+| Sun above the horizon | Approximate | Path Traced Fit |
+|---|---|---|
+| 55 degrees | 66% | 19% |
+| 25 degrees | 82% | 23% |
+| 9 degrees | 94% | 24.5% |
+
+`feature/src/shaders/cloud_light.wgsl` holds what the networks are asked, for the march and for their training alike.
+The networks are the generated files `cloud_sun_network.wgsl` (185 numbers) and `cloud_sky_network.wgsl` (82 numbers)
+beside it. Helio's `helio-network-fit` trains and writes them ("A small network in a shader" in Helio's
+`docs/custom-render-pass.md`). A change to the clouds' density, to their phase function or to `cloud_light.wgsl` makes
+the networks wrong, so fit them again after one. On a computer without a graphics card this takes about 25 minutes:
+
+```bash
+just test-crate helio-pass-sky --test cloud_light_gpu -- --ignored
+```
+
+`feature/tests/cloud_light_gpu.rs` holds the networks to the path traced light at points of the clouds, and
+`feature/tests/cloud_trace_gpu.rs` holds the whole picture to it.
+
+The networks were fitted to one layer of clouds at the droplets' own colour, from 0.95 to 0.9999 of the light kept at
+each turn. The default clouds keep 0.99, which is darker than real droplets (about 0.9999). A cloud layer's `albedo`
+changes that.
+
 ## Rays that cross the clouds
 
 The clouds are a medium on the frame's ray streams (`feature/src/rays.rs`,

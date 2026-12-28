@@ -15,8 +15,10 @@
 //! repeats; every scale's noise keeps the spread its mips hide, so the
 //! share of sky it covers holds at any distance. They are lit by the sun
 //! through the air (the atmosphere's transmittance), with multiple
-//! scattering by octaves (Wrenninge, as Hillaire 2016), and by the sky's
-//! light from the atmosphere's sky table.
+//! scattering by octaves (Wrenninge, as Hillaire 2016) or by networks fitted
+//! to path traced clouds ([`CloudLighting`](crate::CloudLighting),
+//! `shaders/cloud_light.wgsl`), and by the sky's light from the atmosphere's
+//! sky table.
 //!
 //! [`AtmospherePass`](crate::AtmospherePass) builds the noise once, the
 //! planet's weather when the rows change (refreshing a sixteenth of it each
@@ -44,7 +46,7 @@
 //! ([`ATMOSPHERE_CLOUDS`], [`ATMOSPHERE_CLOUD_DEPTH`]). The atmosphere
 //! composite puts them behind geometry, with the air in front of them.
 
-use crate::CloudQuality;
+use crate::CloudDrawing;
 use bytemuck::{Pod, Zeroable};
 use helio_core::graph::ports::{
     Access, Buffer, Contract, Extent, Io, Opt, Port, PortDecl, Ports, Texture, TextureType, Value,
@@ -73,6 +75,16 @@ pub const CLOUDS_MARKER: &str = "//!use atmosphere_clouds";
 /// The clouds' density and phase (`shaders/clouds_common.wgsl`).
 pub const CLOUDS_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(CLOUDS_MARKER, "shaders/clouds_common.wgsl");
+
+/// How light reaches the clouds and scatters in them
+/// (`shaders/cloud_light.wgsl`), and the networks it asks: the light of a sun
+/// and of the sky scattered more than once, fitted to path traced clouds
+/// (`tests/cloud_light_gpu.rs` makes both files). A shader takes all three.
+pub const CLOUD_LIGHT_SNIPPETS: [helio_core::shader::ShaderSnippet; 3] = [
+    helio_core::wgsl_snippet!("//!use cloud_light", "shaders/cloud_light.wgsl"),
+    helio_core::wgsl_snippet!("//!use cloud_sun_network", "shaders/cloud_sun_network.wgsl"),
+    helio_core::wgsl_snippet!("//!use cloud_sky_network", "shaders/cloud_sky_network.wgsl"),
+];
 
 /// Graph keys of the clouds seen from the camera (half resolution): colour
 /// (`Rgba16Float`: radiance, opacity: one minus the transmittance) and depth
@@ -540,6 +552,7 @@ pub(crate) struct LightTables<'a> {
 
 /// The clouds' march, with its passes (`shaders/cloud_trace.wgsl`).
 fn trace_module(device: &wgpu::Device) -> wgpu::ShaderModule {
+    let [light, sun_network, sky_network] = CLOUD_LIGHT_SNIPPETS;
     helio_core::shader::module_with(
         device,
         "Cloud trace",
@@ -548,6 +561,9 @@ fn trace_module(device: &wgpu::Device) -> wgpu::ShaderModule {
             SKY_SNIPPET,
             SKY_LAYERS_SNIPPET,
             CLOUDS_SNIPPET,
+            light,
+            sun_network,
+            sky_network,
             SKY_TABLE_SNIPPET,
             sun_transmittance::SNIPPET,
             sampling::HASH_SNIPPET,
@@ -586,7 +602,7 @@ impl CloudVolumes {
         plan: &wgpu::Buffer,
         sun: &sun_transmittance::Maps,
         tables: LightTables<'_>,
-        quality: CloudQuality,
+        drawing: CloudDrawing,
     ) -> Self {
         let noise = helio_core::shader::module_with(
             device,
@@ -819,7 +835,7 @@ impl CloudVolumes {
                     &shadow_module,
                     &shadow_layout,
                     "cloud_shadow_resolve",
-                    &quality.shadow_constants(),
+                    &drawing.quality.shadow_constants(),
                 ),
                 group: shadow_group.clone(),
                 groups: [1, 1, 1],
@@ -831,7 +847,7 @@ impl CloudVolumes {
                     &shadow_module,
                     &shadow_layout,
                     "cloud_shadow_kernel",
-                    &quality.shadow_constants(),
+                    &drawing.quality.shadow_constants(),
                 ),
                 group: shadow_group,
                 groups: [(2 * HIGH_SIDE).div_ceil(8), HIGH_SIDE.div_ceil(8), 1],
@@ -873,7 +889,7 @@ impl CloudVolumes {
                     &trace_module(device),
                     &light_layout,
                     "sky_capture_trace",
-                    &quality.trace_constants(),
+                    &drawing.trace_constants(),
                 ),
                 group: bind_group(
                     device,
@@ -1128,11 +1144,11 @@ pub struct CloudTracePass {
 
 impl CloudTracePass {
     pub fn new(device: &wgpu::Device) -> Self {
-        Self::with_quality(device, CloudQuality::default())
+        Self::drawing(device, CloudDrawing::default())
     }
 
-    /// The pass marching the clouds as finely as `quality`.
-    pub fn with_quality(device: &wgpu::Device, quality: CloudQuality) -> Self {
+    /// The pass marching and lighting the clouds as `drawing` says.
+    pub fn drawing(device: &wgpu::Device, drawing: CloudDrawing) -> Self {
         let module = trace_module(device);
         let d2 = wgpu::TextureViewDimension::D2;
         let d3 = wgpu::TextureViewDimension::D3;
@@ -1208,7 +1224,7 @@ impl CloudTracePass {
                 buffer(27, read_only),
             ],
         });
-        let steps = quality.trace_constants();
+        let steps = drawing.trace_constants();
         let visibility = compute_pipeline_with(
             device,
             &module,
