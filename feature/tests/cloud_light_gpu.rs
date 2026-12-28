@@ -103,7 +103,10 @@ fn fit_the_networks() {
         for point in &points {
             for (albedo, light) in ALBEDOS.iter().zip(&point.light) {
                 let (sun_asked, sky_asked) = point.asked(*albedo);
-                sun.push(index, &sun_asked, &light[..1], 1.0);
+                // A sun this low goes this many times the layer's thickness
+                // through it: low suns are the hardest, and few of the skies.
+                let way = 1.0 / sun_asked[9].abs().max(0.15);
+                sun.push(index, &sun_asked, &light[..1], way);
                 above.push(index, &sky_asked, &light[1..], 1.0);
             }
         }
@@ -146,6 +149,7 @@ fn fit_the_networks() {
             "Made by `just test-crate helio-pass-sky --test cloud_light_gpu -- --ignored`.",
         );
         let path = format!("{}/src/shaders/{name}.wgsl", env!("CARGO_MANIFEST_DIR"));
+        #[allow(clippy::disallowed_methods)] // this repository's source, not a project
         std::fs::write(path, shader).expect("writing the network's shader");
     }
 }

@@ -74,13 +74,16 @@ that light:
 
 The table gives how far a picture of the clouds is from the path traced one, as a share of its light. The clouds are
 seen from the ground and lit by the sun alone, in a sky that the networks never saw. The path traced picture has about
-6% of noise of its own.
+4% of noise of its own.
 
 | Sun above the horizon | Approximate | Path Traced Fit |
 |---|---|---|
-| 55 degrees | 66% | 19% |
-| 25 degrees | 82% | 23% |
-| 9 degrees | 94% | 24.5% |
+| 55 degrees | 65% | 18% |
+| 25 degrees | 82% | 19% |
+| 9 degrees | 94% | 23% |
+
+Most of what the networks add to the cost of a frame is the weather, which has to be looked up at each step on the way
+to the sun. The march holds it for a stretch of the view ray (`CLOUD_SUN_HOLD` in `cloud_trace.wgsl`).
 
 `feature/src/shaders/cloud_light.wgsl` holds what the networks are asked, for the march and for their training alike.
 The networks are the generated files `cloud_sun_network.wgsl` (185 numbers) and `cloud_sky_network.wgsl` (82 numbers)

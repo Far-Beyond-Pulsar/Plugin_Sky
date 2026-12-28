@@ -248,7 +248,7 @@ fn clouds_are_as_thick_and_as_far_as_their_density_says() {
     Frames::seeing(gpu, row, EYE, view, &[], |graph| {
         graph.add_pass(Box::new(sum))
     })
-    .until(|| ran.load(Ordering::Acquire));
+    .until(|| ran.load(Ordering::Acquire) > 0);
     let exact = read(gpu, &depth);
 
     let mut off = Vec::new();
@@ -297,24 +297,31 @@ fn the_side_of_a_cloud_shows_no_steps() {
         pitch: -0.25,
     };
     let row = AtmosphereRow::earth().with_clouds(clouds);
-    let drawn = seen(row, 5000.0, view, &[sun(35.0, 30.0, [20.0; 3])], white);
-    // On the nearest cloud, which ends beyond them.
-    let (across, down) = (1..50u32, 142..164u32);
-    let at = |x: u32, y: u32| drawn[(y * view.side / 2 + x) as usize][0];
-    let mut bent = [0.0; 2];
-    for y in down {
-        for x in across.clone() {
-            assert!(at(x, y)[3] > 0.95, "no cloud at {x}, {y}");
-            let green = |x, y| at(x, y)[1];
-            let bend = |a: f32, b: f32| (a - 2.0 * green(x, y) + b).abs();
-            bent[0] += bend(green(x, y - 1), green(x, y + 1));
-            bent[1] += bend(green(x - 1, y), green(x + 1, y));
+    let suns = [sun(35.0, 30.0, [20.0; 3])];
+    for lighting in [CloudLighting::Octaves, CloudLighting::Network] {
+        let drawing = CloudDrawing {
+            lighting,
+            ..Default::default()
+        };
+        let drawn = drawn_as(drawing, SETTLED, row, 5000.0, view, &suns, white);
+        // On the nearest cloud, which ends beyond them.
+        let (across, down) = (1..50u32, 142..164u32);
+        let at = |x: u32, y: u32| drawn[(y * view.side / 2 + x) as usize][0];
+        let mut bent = [0.0; 2];
+        for y in down {
+            for x in across.clone() {
+                assert!(at(x, y)[3] > 0.95, "no cloud at {x}, {y}");
+                let green = |x, y| at(x, y)[1];
+                let bend = |a: f32, b: f32| (a - 2.0 * green(x, y) + b).abs();
+                bent[0] += bend(green(x, y - 1), green(x, y + 1));
+                bent[1] += bend(green(x - 1, y), green(x + 1, y));
+            }
         }
+        let stripes = bent[0] / bent[1];
+        println!("{lighting:?}: {stripes} times as rough down as across");
+        // 1.4 as it is, 2.5 with the weather held for three steps.
+        assert!(stripes < 2.0, "{lighting:?}: {stripes}");
     }
-    let stripes = bent[0] / bent[1];
-    println!("{stripes} times as rough down as across");
-    // 1.4 as it is, 2.5 with the weather held for three steps.
-    assert!(stripes < 2.0, "{stripes}");
 }
 
 /// Under a high, a middle and a low sun, the clouds a view shows are within a quarter of the light
@@ -349,12 +356,15 @@ fn the_networks_draw_the_clouds_as_path_traced() {
     let side = view.side / 2;
     for elevation in [55.0, 25.0, 9.0] {
         let suns = [sun(elevation, 40.0, [10.0; 3])];
-        let traced = view_truth(gpu, &ways(gpu, view, EYE, 1e6), side * side / 64, 512);
+        let traced = view_truth(gpu, &ways(gpu, view, EYE, 1e6), side * side / 64, 16);
         let (light, ran) = (traced.depth.clone(), traced.ran.clone());
-        Frames::seeing(gpu, row, EYE, view, &suns, |graph| {
+        let mut frames = Frames::seeing(gpu, row, EYE, view, &suns, |graph| {
             graph.add_pass(Box::new(traced));
-        })
-        .until(|| ran.load(Ordering::Acquire));
+        });
+        frames.until(|| ran.load(Ordering::Acquire) > 0);
+        for _ in 1..1024 / 16 {
+            frames.frame(|_| ());
+        }
         let traced = read(gpu, &light);
         let [octaves, network] = [CloudLighting::Octaves, CloudLighting::Network].map(|lighting| {
             let drawing = CloudDrawing {

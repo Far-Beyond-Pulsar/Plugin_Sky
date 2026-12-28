@@ -55,29 +55,68 @@ const CLOUD_SUN_BLUR: f32 = 0.25;
 // How much of the way is near the point (layer thicknesses).
 const CLOUD_SUN_NEAR: f32 = 0.14;
 
-// The optical depth towards a light for the networks: x all of it, y the near
-// part. Under a low light the way leaves the cloud it started in, so each step
-// looks its own weather up. `h`: the point's height in the layer;
-// `sun_height`: the light's sine over the horizon there.
-fn cloud_sun_depth(c: CloudLayerParams, x: vec3<f32>, h: f32, footprint: f32, toward_light: vec3<f32>, sun_height: f32) -> vec2<f32> {
+// The weather at each step: under a low light the way soon leaves the cloud it
+// started in.
+alias CloudSunWeather = array<vec2<f32>, CLOUD_SUN_STEPS>;
+
+// The steps from a point towards a light: `way` km in `count` of them.
+struct CloudSunSteps {
+    way: f32,
+    count: u32,
+    coarse: bool,
+}
+
+// `h`: the point's height in the layer; `sun_height`: the light's sine over
+// the horizon there.
+fn cloud_sun_steps(c: CloudLayerParams, h: f32, footprint: f32, sun_height: f32) -> CloudSunSteps {
     let coarse = footprint * c.inv_thickness > CLOUD_LIGHT_COARSE;
-    let count = select(CLOUD_SUN_STEPS, CLOUD_SUN_COARSE_STEPS, coarse);
     let way = select(h, 1.0 - h, sun_height > 0.0) / (c.inv_thickness * max(abs(sun_height), CLOUD_SUN_SLANT));
+    return CloudSunSteps(way, select(CLOUD_SUN_STEPS, CLOUD_SUN_COARSE_STEPS, coarse), coarse);
+}
+
+// How far along the way step `j` ends (from 1; 0: the point).
+fn cloud_sun_step_end(steps: CloudSunSteps, j: u32) -> f32 {
+    let part = f32(j) / f32(steps.count);
+    return steps.way * part * part * select(part, 1.0, steps.coarse);
+}
+
+// The weather on the way: first the point's own, for the first step, which is
+// short. It changes over kilometres, so points a short way apart may share it.
+fn cloud_sun_weather(c: CloudLayerParams, x: vec3<f32>, steps: CloudSunSteps, footprint: f32, toward_light: vec3<f32>) -> CloudSunWeather {
+    var weather: CloudSunWeather;
+    var travelled = 0.0;
+    for (var j = 0u; j < steps.count; j++) {
+        let to = cloud_sun_step_end(steps, j + 1u);
+        let p = x + toward_light * select(0.5 * (travelled + to), 0.0, j == 0u);
+        weather[j] = cloud_weather_at(c, p * (c.inner / length(p)), max(footprint, (to - travelled) * CLOUD_SUN_BLUR));
+        travelled = to;
+    }
+    return weather;
+}
+
+// The optical depth towards a light for the networks: x all of it, y the near
+// part. `own`: the weather at the point; `weather`: `cloud_sun_weather` of it, or
+// of one near it: what sets the two apart there fades over a layer's thickness,
+// about a cloud's width.
+fn cloud_sun_depth(
+    c: CloudLayerParams, x: vec3<f32>, steps: CloudSunSteps, own: vec2<f32>, weather: CloudSunWeather, footprint: f32, toward_light: vec3<f32>,
+) -> vec2<f32> {
     let near = CLOUD_SUN_NEAR / c.inv_thickness;
+    var on_way = weather;
+    let apart = own - weather[0];
     var travelled = 0.0;
     var od = vec2<f32>(0.0);
-    for (var j = 1u; j <= count; j++) {
-        let part = f32(j) / f32(count);
-        let to = way * part * part * select(part, 1.0, coarse);
+    for (var j = 1u; j <= steps.count; j++) {
+        let to = cloud_sun_step_end(steps, j);
         let step = to - travelled;
-        let p = x + toward_light * (travelled + 0.5 * step);
+        let middle = travelled + 0.5 * step;
+        let p = x + toward_light * middle;
+        let over = clamp(on_way[j - 1u] + apart * max(1.0 - middle * c.inv_thickness, 0.0), vec2<f32>(0.0), vec2<f32>(1.0));
         let share = clamp((near - travelled) / step, 0.0, 1.0);
         let wisps = travelled * c.inv_thickness < CLOUD_LIGHT_WISPS;
         travelled = to;
-        let wide = max(footprint, step * CLOUD_SUN_BLUR);
-        let weather = cloud_weather_at(c, p * (c.inner / length(p)), wide);
         let height = clamp(cloud_height(c, p), 0.0, 1.0);
-        let depth = cloud_density_under(c, p, height, weather, wide, wisps) * step;
+        let depth = cloud_density_under(c, p, height, over, max(footprint, step * CLOUD_SUN_BLUR), wisps) * step;
         od += depth * vec2<f32>(1.0, share);
     }
     return od * c.extinction;
@@ -120,13 +159,12 @@ fn cloud_sky_inputs(c: CloudLayerParams, p: CloudLightPoint, view_height: f32) -
 }
 
 // Light scattered towards the eye at `p`, per unit of scattering and of a
-// light's irradiance: once on its way (by the depth towards the light), and more than once (`cloud_sun_network`). `cos_theta`: between the
-// way to the light and the view ray; `sun_height`: the light's sine over the
-// horizon there.
+// light's irradiance: once on its way (by `od`, `cloud_sun_depth`), and more
+// than once (`cloud_sun_network`). `cos_theta`: between the way to the light
+// and the view ray; `sun_height`: the light's sine over the horizon there.
 fn cloud_sun_scattering_fitted(
-    c: CloudLayerParams, x: vec3<f32>, p: CloudLightPoint, footprint: f32, cos_theta: f32, toward_light: vec3<f32>, sun_height: f32,
+    c: CloudLayerParams, p: CloudLightPoint, od: vec2<f32>, cos_theta: f32, sun_height: f32,
 ) -> f32 {
-    let od = cloud_sun_depth(c, x, p.h, footprint, toward_light, sun_height);
     return cloud_phase(cos_theta, 1.0) * exp(-od.x)
         + cloud_sun_network(cloud_sun_inputs(c, p, od, cos_theta, sun_height)).x;
 }

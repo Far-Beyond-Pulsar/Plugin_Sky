@@ -46,9 +46,12 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
     if seen.x <= 0.0 { return; }
     let up = normalize(p);
     let at = CloudLightPoint(seen.x, seen.y, seen.zw);
-    let od = cloud_sun_depth(clouds, p, seen.y, footprint, toward_sun, dot(up, toward_sun));
+    let sun_height = dot(up, toward_sun);
+    let way = cloud_sun_steps(clouds, seen.y, footprint, sun_height);
+    let on_way = cloud_sun_weather(clouds, p, way, footprint, toward_sun);
+    let od = cloud_sun_depth(clouds, p, way, seen.zw, on_way, footprint, toward_sun);
     let cos_theta = dot(view, toward_sun);
-    let sun = cloud_sun_inputs(clouds, at, od, cos_theta, dot(up, toward_sun));
+    let sun = cloud_sun_inputs(clouds, at, od, cos_theta, sun_height);
     let sky = cloud_sky_inputs(clouds, at, dot(up, view));
     for (var k = 0u; k < 3u; k++) { depth[row + k] = sun[k]; }
     for (var k = 0u; k < 2u; k++) { depth[row + 3u + k] = sky[k]; }

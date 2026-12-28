@@ -1,6 +1,6 @@
 // The clouds along rays from the eye (after `cloud_paths.wgsl`), lit by the
 // first sun alone, no air about them: x and y their radiance by either half of
-// TRUTH_PATHS paths, z their opacity.
+// the paths, z their opacity, w how often TRUTH_PATHS paths were added to it.
 @compute @workgroup_size(64)
 fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
     clouds = cloud_layer_params(sky_frame.params, layers);
@@ -8,7 +8,8 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
     let ray = rays[at];
     let toward_sun = sky_frame.directional_lights[0].xyz;
     let energy = sky_frame.directional_lights[1].x;
-    draws = frame_hash(at ^ frame_hash(bitcast<u32>(toward_sun.x)));
+    let before = depth[at];
+    draws = frame_hash(at ^ frame_hash(bitcast<u32>(toward_sun.x) ^ frame_hash(u32(before.w))));
     let eye = from_planet(ray.origin);
     let start = eye + ray.dir * max(cloud_layer_segment(clouds, eye, ray.dir).x, 0.0);
     var halves = vec2<f32>(0.0);
@@ -21,5 +22,6 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
         halves[path & 1u] += cloud_phase(dot(ray.dir, toward_sun), 1.0) * light.lit + light.sun.x;
     }
     let each = 1.0 / f32(TRUTH_PATHS);
-    depth[at] = vec4<f32>(halves * 2.0 * each * energy * clouds.albedo.x, met * each, 0.0);
+    let these = vec3<f32>(halves * 2.0 * each * energy * clouds.albedo.x, met * each);
+    depth[at] = vec4<f32>(mix(before.xyz, these, 1.0 / (before.w + 1.0)), before.w + 1.0);
 }

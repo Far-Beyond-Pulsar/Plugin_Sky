@@ -46,7 +46,7 @@ fn drawn(sky: AtmosphereRow, places: &[DVec3], rows: &[CloudStateRow]) -> Vec<[f
         frames.say_of_clouds(rows);
     }
     frames.every(0.0);
-    frames.until(|| ran.load(Ordering::Acquire));
+    frames.until(|| ran.load(Ordering::Acquire) > 0);
     // The planet's weather is made a part a frame.
     for _ in 0..30 {
         frames.frame(|_| ());

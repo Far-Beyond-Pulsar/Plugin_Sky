@@ -128,7 +128,7 @@ impl CloudTruth {
         let mut frames = Frames::new(gpu, row(&sky(0)), 2.0, &[light(&sky(0))], |graph| {
             graph.add_pass(Box::new(traced));
         });
-        frames.until(|| ran.load(std::sync::atomic::Ordering::Acquire));
+        frames.until(|| ran.load(std::sync::atomic::Ordering::Acquire) > 0);
         Some(Self {
             gpu,
             frames,
@@ -164,8 +164,10 @@ impl CloudTruth {
 }
 
 /// The clouds along 64 times `groups` of `rays` lit by the first sun alone,
-/// with no air about them: each two halves of `paths` paths' radiance, and the
-/// clouds' opacity. A pass for a graph of the atmosphere's.
+/// with no air about them: each two halves of its paths' radiance, and the
+/// clouds' opacity. A pass for a graph of the atmosphere's: every frame adds
+/// `paths` paths, few enough that a graphics driver does not take the card for
+/// hung.
 pub fn view_truth(gpu: &Gpu, rays: &wgpu::Buffer, groups: u32, paths: u32) -> Quadrature {
     let kernel = format!(
         "const TRUTH_PATHS: u32 = {paths}u;\n{}\n{}",

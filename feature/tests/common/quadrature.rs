@@ -1,7 +1,7 @@
 //! The clouds' own density summed along rays: what every way of drawing or
 //! tracing them is held to.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Texture};
@@ -96,7 +96,8 @@ pub struct Quadrature {
     groups: [u32; 2],
     /// Per way its rows: a part of its depths each.
     pub depth: wgpu::Buffer,
-    pub ran: Arc<AtomicBool>,
+    /// Times it ran.
+    pub ran: Arc<AtomicU32>,
     /// The bindings the kernel leaves out.
     unused: &'static [u32],
 }
@@ -201,7 +202,7 @@ impl Quadrature {
             rays: rays.cloned(),
             groups,
             depth,
-            ran: Arc::new(AtomicBool::new(false)),
+            ran: Arc::new(AtomicU32::new(0)),
             unused: if rays.is_some() { &[] } else { &[4] },
         }
     }
@@ -249,7 +250,7 @@ impl RenderPass for Quadrature {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, Some(&group), &[]);
         pass.dispatch_workgroups(self.groups[0], self.groups[1], 1);
-        self.ran.store(true, Ordering::Release);
+        self.ran.fetch_add(1, Ordering::Release);
         Ok(())
     }
 }

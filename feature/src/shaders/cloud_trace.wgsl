@@ -93,6 +93,13 @@ const CLOUD_MAX_SPAN_THICKNESSES: f32 = 40.0;
 // Light scattered more than once in the clouds by the networks fitted to it
 // (`cloud_light.wgsl`), not by octaves.
 override CLOUD_FITTED_LIGHT: bool = false;
+// The weather on the way to a light is looked up once for each stretch of a
+// view ray this long (layer thicknesses), from its middle: a place that the
+// jitter does not move. For how many lights it is held: a sun and a moon. The
+// last place is for every light after them, looked up at each step.
+const CLOUD_SUN_HOLD: f32 = 0.2;
+const CLOUD_HELD_SUNS: u32 = 3u;
+var<private> sun_weather: array<CloudSunWeather, CLOUD_HELD_SUNS>;
 // Steps at least, where the noise under a pixel is resolved by fewer.
 const CLOUD_FEWEST_STEPS: f32 = 6.0;
 // Empty space: where the weather covers less than this share of the sky
@@ -162,7 +169,7 @@ fn geometry_limit(depth: f32, ray_len: f32) -> f32 {
 // or additional sun illuminates the cloud volume with its own direction and
 // color/intensity.
 fn cloud_directional_radiance(
-    c: CloudLayerParams, x: vec3<f32>, at: CloudLightPoint, footprint: f32, view_ray: vec3<f32>,
+    c: CloudLayerParams, x: vec3<f32>, at: CloudLightPoint, footprint: f32, view_ray: vec3<f32>, held_at: vec3<f32>, renew: bool,
 ) -> vec3<f32> {
     var direct = vec3<f32>(0.0);
     let r = length(x);
@@ -175,7 +182,16 @@ fn cloud_directional_radiance(
         let cos_theta = dot(view_ray, toward_light);
         var scattered: f32;
         if CLOUD_FITTED_LIGHT {
-            scattered = cloud_sun_scattering_fitted(c, x, at, footprint, cos_theta, toward_light, dot(x / r, toward_light));
+            let sun_height = dot(x / r, toward_light);
+            let way = cloud_sun_steps(c, at.h, footprint, sun_height);
+            let held = min(i, CLOUD_HELD_SUNS - 1u);
+            if renew || i >= CLOUD_HELD_SUNS - 1u {
+                let h = clamp(cloud_height(c, held_at), 0.0, 1.0);
+                let held_way = cloud_sun_steps(c, h, footprint, sun_height);
+                sun_weather[held] = cloud_sun_weather(c, held_at, held_way, footprint, toward_light);
+            }
+            let od = cloud_sun_depth(c, x, way, at.weather, sun_weather[held], footprint, toward_light);
+            scattered = cloud_sun_scattering_fitted(c, at, od, cos_theta, sun_height);
         } else {
             scattered = cloud_sun_scattering(cos_theta, light_optical_depth(c, x, at.weather, footprint, toward_light));
         }
@@ -290,6 +306,8 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
     var weather_ahead = vec2<f32>(0.0);
     // Where along the ray `weather_ahead` is.
     var weather_t = -1.0;
+    // The stretch of the ray `sun_weather` is of.
+    var sun_stretch = -1.0;
     for (var i = 0.0; i < steps; i += 1.0) {
         let t = t0 + (i + jitter) * dt;
         let x = cloud_point(c, eye + d * t);
@@ -323,7 +341,11 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
         let sigma = sample.x * c.extinction;
         let h = sample.y;
         let at = CloudLightPoint(sample.x, h, sample.zw);
-        let direct = cloud_directional_radiance(c, x, at, footprint, d);
+        let stretch = floor(t / (CLOUD_SUN_HOLD * thickness));
+        let renew = stretch != sun_stretch;
+        sun_stretch = stretch;
+        let held_at = cloud_point(c, eye + d * ((stretch + 0.5) * CLOUD_SUN_HOLD * thickness));
+        let direct = cloud_directional_radiance(c, x, at, footprint, d, held_at, renew);
         // The sky's light above and the ground's below, as evenly spread.
         var sky: vec2<f32>;
         if CLOUD_FITTED_LIGHT {

@@ -103,7 +103,7 @@ fn trace(clouds: CloudLayer, class: RayClass, ways: &[Way]) -> Vec<Met> {
         graph.add_pass(Box::new(tracer));
         graph.add_pass(Box::new(sum));
     });
-    frames.until(|| ran.load(Ordering::Acquire));
+    frames.until(|| ran.load(Ordering::Acquire) > 0);
     // The tracer's pipeline may come later than the sum's.
     frames.until(|| read(gpu, &hits).iter().any(|hit| hit[0] != 0.0));
 
