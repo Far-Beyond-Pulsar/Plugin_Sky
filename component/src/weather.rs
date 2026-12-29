@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use editor_task_queue::{ServiceDescription, ServiceHandle, TaskContext, ThreadRole};
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 use helio_pass_sky::weather_map::{Borders, Region, WeatherMap};
 use parking_lot::{Condvar, Mutex};
 use pulsar_class::replication::has_authority;
@@ -27,7 +27,7 @@ use pulsar_component_lifecycle::SessionScope;
 use pulsar_scene_model::attachments;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::SystemContext;
-use weather_sim::{Ground, Source, Weather, World as Planet, cell_at};
+use weather_sim::{Ground, Source, Weather, World as Planet, around};
 
 use crate::{AtmosphereComponent, ClimateComponent, climate};
 
@@ -132,14 +132,81 @@ impl Asked {
     }
 }
 
+/// The weather near the ground of a planet, where its height is 0.
+#[derive(Clone, Copy, Debug, Default)]
+struct Near {
+    /// K.
+    warmth: f32,
+    /// m/s, in the world's axes.
+    wind: Vec3,
+    /// kg/m² an hour that fall under each share of the sky that is hidden, as
+    /// rain or snow. Dust that settles is no rain.
+    wet: f32,
+    /// Under which warmth what falls is snow, K.
+    freezes: f32,
+    /// kg/m² of dust in the air, and what settles of it an hour.
+    dust: f32,
+    settles: f32,
+}
+
+impl Near {
+    fn of(weather: &Weather, cell: usize, sky: &weather_sim::Sky) -> Self {
+        let mut near = Self {
+            wind: DVec3::from_array(sky.wind[0]).as_vec3(),
+            warmth: (sky.warmth + weather.planet.lapse() * weather.ground(cell).height.max(0.0))
+                as f32,
+            ..Self::default()
+        };
+        let (mut wet, mut freezes) = (0.0, 0.0);
+        for (substance, deck) in weather.climate.substances.iter().zip(&sky.decks) {
+            if let Source::Rises(_) = substance.source {
+                wet += deck.falls;
+                freezes += deck.falls * substance.freezes;
+            } else {
+                near.dust += deck.amount as f32;
+                near.settles += deck.falls as f32;
+            }
+        }
+        near.freezes = (freezes / wet.max(1.0e-12)) as f32;
+        near.wet = (wet / sky.cover.max(0.1)) as f32;
+        near
+    }
+
+    /// So much of it, for a mean.
+    fn part(self, part: f32) -> Self {
+        Self {
+            warmth: self.warmth * part,
+            wind: self.wind * part,
+            wet: self.wet * part,
+            // What rains more has more to say on it.
+            freezes: self.freezes * self.wet * part,
+            dust: self.dust * part,
+            settles: self.settles * part,
+        }
+    }
+
+    fn mean(parts: impl Iterator<Item = (Self, f32)>) -> Self {
+        let mut all = Self::default();
+        for (near, part) in parts {
+            let near = near.part(part);
+            all.warmth += near.warmth;
+            all.wind += near.wind;
+            all.wet += near.wet;
+            all.freezes += near.freezes;
+            all.dust += near.dust;
+            all.settles += near.settles;
+        }
+        all.freezes /= all.wet.max(1.0e-12);
+        all
+    }
+}
+
 /// The weather at one time.
 struct Moment {
     /// Seconds since it began.
     at: f64,
     regions: Vec<Region>,
-    /// mm an hour under each share of the sky that is hidden, by cell. Dust that
-    /// settles is no rain.
-    rain: Vec<f32>,
+    near: Vec<Near>,
     /// To begin there again ([`Weather::read`]).
     state: Arc<[u8]>,
 }
@@ -166,19 +233,10 @@ impl Moment {
         Self {
             at: weather.seconds,
             regions: skies.iter().map(region).collect(),
-            rain: skies
+            near: skies
                 .iter()
-                .map(|sky| {
-                    let wet = |i: &usize| {
-                        let substance = weather.climate.substances.get(*i);
-                        substance.is_some_and(|s| matches!(s.source, Source::Rises(_)))
-                    };
-                    let falls: f64 = (0..sky.decks.len())
-                        .filter(wet)
-                        .map(|i| sky.decks[i].falls)
-                        .sum();
-                    (falls / sky.cover.max(0.1)) as f32
-                })
+                .enumerate()
+                .map(|(cell, sky)| Near::of(weather, cell, sky))
                 .collect(),
             state: weather.write().into(),
         }
@@ -190,6 +248,8 @@ struct Span {
     from: Arc<Moment>,
     to: Arc<Moment>,
     map: WeatherMap,
+    /// K that the air is colder with each metre up.
+    lapse: f32,
 }
 
 impl Span {
@@ -211,12 +271,34 @@ impl Seen {
         (&self.span.map, self.later)
     }
 
-    /// mm of rain an hour towards `up` from the planet's centre, where the
-    /// clouds hide `cover` of the sky.
-    pub fn rain(&self, up: DVec3, cover: f64) -> f64 {
-        let cell = cell_at(SIDE, up.to_array());
-        let (from, to) = (self.span.from.rain[cell], self.span.to.rain[cell]);
-        f64::from(from + (to - from) * self.later) * cover
+    /// The weather `height` metres over the planet's ground towards `up` from its
+    /// centre, where the clouds hide `cover` of the sky.
+    pub fn near(&self, up: DVec3, height: f64, cover: f64) -> pulsar_air::weather::Weather {
+        let (from, to) = (&self.span.from.near, &self.span.to.near);
+        let near = Near::mean(
+            around(SIDE, up.to_array())
+                .into_iter()
+                .flat_map(|(cell, part)| {
+                    let part = part as f32;
+                    [
+                        (from[cell], part * (1.0 - self.later)),
+                        (to[cell], part * self.later),
+                    ]
+                }),
+        );
+        let warmth = near.warmth - self.span.lapse * height as f32;
+        let snows = (0.5 * (near.freezes - warmth) + 0.5).clamp(0.0, 1.0);
+        // kg/m² of water are mm, and those of all else are taken as water.
+        let falls = near.wet * cover as f32 * 0.001 / 3600.0;
+        pulsar_air::weather::Weather {
+            warmth: warmth.max(0.0),
+            wind: near.wind,
+            rain: falls * (1.0 - snows),
+            snow: falls * snows,
+            dust: near.dust,
+            settles: near.settles / 3600.0,
+            cover: cover as f32,
+        }
     }
 }
 
@@ -321,6 +403,7 @@ fn run(shared: &Shared, ctx: &TaskContext) {
             map: WeatherMap::new(&borders, &from.regions, &last.regions),
             from,
             to: last.clone(),
+            lapse: weather.planet.lapse() as f32,
         };
         if let Some(inbox) = shared.skies.lock().get_mut(&sky)
             && inbox.made == made
@@ -666,6 +749,54 @@ mod tests {
         go_on(&mut world, &mut scope, 0.05);
         assert_eq!(covers(&world), painted);
         assert_eq!(scope.resource_count(), 0, "its thread is gone");
+    }
+
+    /// It is cold at the poles and up high, the wind goes along the ground, and
+    /// what falls is the clouds' rain.
+    #[test]
+    fn a_place_has_its_weather() {
+        let ((mut world, sky), mut session) = (level(), scope(SessionKind::Standalone));
+        let mut all = Vec::new();
+        clouds::weather_at(&world, &places(), &mut all);
+        assert!(all.iter().all(Option::is_none), "not before there is one");
+        until(&mut world, &mut session, 0.0, |world| is_there(world, sky));
+        let (places, radius) = (places(), 6.36e6);
+        all.clear();
+        clouds::weather_at(&world, &places, &mut all);
+        let centre = DVec3::Y * -radius;
+        let pole = Vec3::from_array(AtmosphereComponent::default().cloud_pole).normalize();
+        let (mut poles, mut equator) = (Vec::new(), Vec::new());
+        for (place, near) in places.iter().zip(&all) {
+            let near = near.expect("weather all over");
+            let up = (*place - centre).normalize();
+            let falls = clouds::rain(&world, *place) as f32;
+            assert!((near.rain + near.snow - falls).abs() <= 1e-3 * falls);
+            assert!(near.wind.dot(up.as_vec3()).abs() < 1.0, "{}", near.wind);
+            assert!(near.wind.length() < 40.0, "{}", near.wind);
+            assert_eq!((near.dust, near.settles), (0.0, 0.0));
+            assert!(near.snow == 0.0 || near.warmth < 274.5, "{near:?}");
+            let latitude = up.as_vec3().dot(pole).abs();
+            if latitude > 0.9 {
+                poles.push(near.warmth);
+            } else if latitude < 0.2 {
+                equator.push(near.warmth);
+            }
+        }
+        let mean = |of: &[f32]| of.iter().sum::<f32>() / of.len() as f32;
+        let colder = mean(&equator) - mean(&poles);
+        assert!(colder > 15.0, "{colder}");
+        // Up a mountain of 4 km, and over the clouds.
+        let up = |i: usize, m: f64| places[i] + (places[i] - centre).normalize() * m;
+        let mut high = Vec::new();
+        clouds::weather_at(
+            &world,
+            &[places[150], up(150, 4000.0), up(150, 3.0e4)],
+            &mut high,
+        );
+        let [ground, mountain, above] = [0, 1, 2].map(|i| high[i].unwrap());
+        let colder = ground.warmth - mountain.warmth;
+        assert!((20.0..32.0).contains(&colder), "{colder}");
+        assert_eq!((above.rain, above.snow, above.cover), (0.0, 0.0, 0.0));
     }
 
     /// A climate beside the sky is the weather's: another kind of planet has other

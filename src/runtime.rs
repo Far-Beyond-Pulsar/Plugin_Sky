@@ -39,6 +39,11 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         change: clouds::change,
         rain: clouds::rain,
     });
+    p.add(pulsar_air::weather::WeatherRegistration {
+        origin: p.origin(),
+        name: "sky.weather",
+        at: clouds::weather_at,
+    });
     p.add(BeforeSaveRegistration {
         origin: p.origin(),
         name: "sky.clouds",

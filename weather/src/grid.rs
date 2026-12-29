@@ -86,6 +86,26 @@ pub fn cell_at(side: usize, towards: V3) -> usize {
     (face * side + index(v)) * side + index(u)
 }
 
+/// The four cells round `towards`, of a planet with `side` cells along a face,
+/// and how much of each there is there: what is between them goes over from one
+/// to the next.
+pub fn around(side: usize, towards: V3) -> [(usize, f64); 4] {
+    let (face, u, v) = place(towards);
+    let n = side as f64;
+    let before = |t: f64| {
+        let at = (t + 1.0) * 0.5 * n - 0.5;
+        (at.floor(), at - at.floor())
+    };
+    let ((x, right), (y, down)) = (before(u), before(v));
+    [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(i, j)| {
+        // Past the edge it is a cell of the next face.
+        let middle = |first: f64, later: f64| 2.0 * (first + later + 0.5) / n - 1.0;
+        let cell = cell_at(side, direction(face, middle(x, i), middle(y, j)));
+        let part = |share: f64, later: f64| if later > 0.0 { share } else { 1.0 - share };
+        (cell, part(right, i) * part(down, j))
+    })
+}
+
 fn single(v: V3) -> [f32; 3] {
     v.map(|x| x as f32)
 }
@@ -239,6 +259,32 @@ fn slope_weights(up: V3, away: [V3; 4]) -> [V3; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_between_cells_is_smooth() {
+        const SIDE: usize = 24;
+        let grid = Grid::new(SIDE, 1.0);
+        let field = |[x, y, z]: V3| x * y - 0.5 * z;
+        let mut last = None;
+        // Round the planet, over the edges of four faces and near two corners.
+        for i in 0..20_000 {
+            let a = f64::from(i) * std::f64::consts::TAU / 20_000.0;
+            let up = crate::math::unit([a.cos(), 0.68 * (2.0 * a).sin(), a.sin()]);
+            let round = around(SIDE, up);
+            let parts: f64 = round.iter().map(|(_, part)| part).sum();
+            assert!((parts - 1.0).abs() < 1e-12);
+            let is: f64 = round
+                .iter()
+                .map(|(c, part)| part * field(grid.up(*c)))
+                .sum();
+            // A cell is 0.065 across.
+            assert!((is - field(up)).abs() < 0.02, "{is} at {up:?}");
+            // 1/3000 of the way round changes the field by less than 0.001.
+            let step = last.map_or(0.0, |last: f64| (is - last).abs());
+            assert!(step < 0.012, "it jumps by {step} at {up:?}");
+            last = Some(is);
+        }
+    }
 
     #[test]
     fn the_cells_cover_the_planet_once() {

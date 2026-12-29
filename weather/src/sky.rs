@@ -1,7 +1,7 @@
 //! What the clouds over a cell are like, from the air in it.
 
 use crate::math::V3;
-use crate::physics::{SUBSTANCES, Substance};
+use crate::physics::{Ground, SUBSTANCES, Substance};
 use crate::weather::Weather;
 
 /// The sky over a place.
@@ -51,6 +51,11 @@ impl Substance {
 }
 
 impl Weather {
+    /// What lies under `cell`.
+    pub fn ground(&self, cell: usize) -> &Ground {
+        &self.ground[cell]
+    }
+
     /// The sky over the middle of `cell`.
     pub fn sky(&self, cell: usize) -> Sky {
         let (climate, air, ground) = (&self.climate, &self.air[cell], &self.ground[cell]);
@@ -61,9 +66,7 @@ impl Weather {
         let unstable = 0.065 * (colder - climate.colder_at(climate.top_at(below)));
         // How much of its own heat what condenses has to give: 1 on a warm sea.
         let warm = (-0.065 * colder).exp();
-        // Air gets colder with height, two thirds as much as dry air would.
-        let lapse = 0.66 * self.planet.gravity / self.planet.heat;
-        let warmth = self.planet.warmest - colder - lapse * ground.height.max(0.0);
+        let warmth = self.planet.warmest - colder - self.planet.lapse() * ground.height.max(0.0);
 
         let mut sky = Sky {
             warmth,

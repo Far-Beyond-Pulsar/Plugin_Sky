@@ -20,7 +20,7 @@ mod storms;
 mod weather;
 mod worlds;
 
-pub use grid::{Grid, cell_at, direction, place};
+pub use grid::{Grid, around, cell_at, direction, place};
 pub use physics::{Amounts, Climate, Deck, Ground, SUBSTANCES, Source, Stream, Substance, Sun};
 pub use sky::{Clouds, Sky};
 pub use storms::{Dice, Storm};
