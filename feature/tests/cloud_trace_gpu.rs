@@ -313,12 +313,10 @@ fn the_side_of_a_cloud_shows_no_steps() {
         eprintln!("no GPU adapter; skipping");
         return;
     }
-    // The voxel planet's clouds, from over them.
+    // From over them. No storms, which would bring other clouds here with every
+    // change to the weather.
     let clouds = CloudLayer {
-        weather: PlanetWeather {
-            seed: 2,
-            ..PlanetWeather::earth()
-        },
+        weather: PlanetWeather::calm(),
         ..CloudLayer::cumulus()
     };
     let view = View {
@@ -329,8 +327,8 @@ fn the_side_of_a_cloud_shows_no_steps() {
     let row = AtmosphereRow::earth().with_clouds(clouds);
     let suns = [sun(35.0, 30.0, [20.0; 3])];
     let drawn = seen(row, 5000.0, view, &suns, white);
-    // On the nearest cloud, which ends beyond them.
-    let (across, down) = (150..199u32, 205..227u32);
+    // On the round end of the nearest cloud.
+    let (across, down) = (182..222u32, 188..228u32);
     let at = |x: u32, y: u32| drawn[(y * view.side / 2 + x) as usize][0];
     let mut bent = [0.0; 2];
     for y in down {
@@ -344,8 +342,8 @@ fn the_side_of_a_cloud_shows_no_steps() {
     }
     let stripes = bent[0] / bent[1];
     println!("{stripes} times as rough down as across");
-    // 1.4 as it is, 2.5 with the weather held for three steps.
-    assert!(stripes < 2.0, "{stripes}");
+    // 1.1 as it is, 1.8 with the weather held for three steps.
+    assert!(stripes < 1.4, "{stripes}");
 }
 
 /// How far the clouds of `row` lit by `sun` alone are from the same path traced, as a share of
