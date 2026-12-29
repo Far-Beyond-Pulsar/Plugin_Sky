@@ -1,6 +1,7 @@
 //! What makes the weather: the sun heats the tropics, the ground slows the
 //! wind, water rises from the sea, becomes cloud and falls as rain.
 
+use crate::grid::Grid;
 use crate::math::{add, dot, scale, sub};
 use crate::weather::{Air, Planet};
 
@@ -47,10 +48,10 @@ impl Default for Climate {
             low_at_poles: 7500.0,
             warming_days: 12.0,
             ground_days: 3.0,
-            aloft_days: 40.0,
+            aloft_days: 12.0,
             holds: 50.0,
             colder: 0.009,
-            filling_days: 4.0,
+            filling_days: 2.0,
             clouds_from: 0.55,
             raining_hours: 4.0,
             no_rain_below: 0.15,
@@ -61,13 +62,42 @@ impl Default for Climate {
     }
 }
 
-/// What the ground is under a cell.
+impl Climate {
+    /// How high the lower air's top is pulled to where the sine of the latitude
+    /// is `sine`, m.
+    pub(crate) fn top_at(&self, sine: f64) -> f64 {
+        self.low_at_equator + (self.low_at_poles - self.low_at_equator) * sine * sine
+    }
+}
+
+/// The ground under a cell.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Exchange {
-    /// Metres over the sea.
+pub struct Ground {
+    /// Metres over the sea, its mean in the cell.
     pub height: f64,
     /// How much water there is to rise from it: 1 the sea, 0 bare rock.
     pub wet: f64,
+}
+
+impl Ground {
+    pub const SEA: Self = Self {
+        height: 0.0,
+        wet: 1.0,
+    };
+
+    /// How high it stands in the way of the lower air, m. The highest leave
+    /// some of that over them.
+    pub(crate) fn in_the_way(&self) -> f64 {
+        const HIGHEST: f64 = 1200.0;
+        HIGHEST * (1.0 - (-self.height.max(0.0) / HIGHEST).exp())
+    }
+}
+
+/// mm an hour.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Now {
+    pub rain: f64,
+    pub grows: f64,
 }
 
 /// What one step moved in a cell, mm.
@@ -75,40 +105,32 @@ pub struct Exchange {
 pub(crate) struct Moved {
     pub risen: f64,
     pub rained: f64,
+    /// Below 0 what dissolved.
+    pub condensed: f64,
 }
 
-/// The most vapour the lower air can hold (mm) when it is `low` metres thick:
-/// thick lower air is cold air.
-pub(crate) fn holds(climate: &Climate, low: f64) -> f64 {
-    let colder = climate.colder * (low - climate.low_at_equator);
+/// The most vapour the lower air can hold over `ground` (mm) when its top is
+/// `top` metres over the sea: the higher that is, the colder it is.
+pub(crate) fn holds(climate: &Climate, ground: &Ground, top: f64) -> f64 {
+    // Most vapour is near the sea: this far up there is a third of it left.
+    const VAPOUR_HEIGHT: f64 = 2200.0;
+    let colder = climate.colder * (top - climate.low_at_equator);
     // 6.5% for each degree.
-    climate.holds * (-0.065 * colder).exp()
-}
-
-/// The share of the sky that clouds hide where the lower air is so full
-/// (Sundqvist's: a coarse cell is not the same everywhere).
-pub(crate) fn hidden(climate: &Climate, full: f64) -> f64 {
-    let left = (1.0 - full.min(1.0)) / (1.0 - climate.clouds_from);
-    1.0 - left.clamp(0.0, 1.0).sqrt()
+    climate.holds * (-0.065 * colder - ground.height.max(0.0) / VAPOUR_HEIGHT).exp()
 }
 
 /// `seconds` of it in one cell.
 pub(crate) fn step(
     climate: &Climate,
-    planet: &Planet,
-    ground: &Exchange,
-    up: [f64; 3],
+    ground: &Ground,
+    sine: f64,
     air: &mut Air,
     seconds: f64,
 ) -> Moved {
-    let sine = dot(planet.axis, up);
-    let towards =
-        climate.low_at_equator + (climate.low_at_poles - climate.low_at_equator) * sine * sine;
+    let towards = climate.top_at(sine);
     let part = |time: f64| 1.0 - (-seconds / time).exp();
-    rise(
-        air,
-        (air.thick[0] - towards) * part(climate.warming_days * DAY),
-    );
+    let top = air.thick[0] + ground.in_the_way();
+    rise(air, (top - towards) * part(climate.warming_days * DAY));
     // A layer that is nearly gone mixes with the other within hours.
     let mixes = |thick: f64| (THIN - thick).max(0.0) * part(3.0 * 3600.0);
     rise(air, mixes(air.thick[1]) - mixes(air.thick[0]));
@@ -117,17 +139,18 @@ pub(crate) fn step(
     air.flow[1] = scale(air.flow[1], 1.0 - part(climate.aloft_days * DAY));
 
     let mut moved = Moved::default();
-    let most = holds(climate, air.thick[0]);
+    let top = air.thick[0] + ground.in_the_way();
+    let most = holds(climate, ground, top);
     let wind = dot(air.flow[0], air.flow[0]).sqrt() / air.thick[0];
     // Some rises in still air too.
     let fills = part(climate.filling_days * DAY * 10.0 / (wind + 2.0));
     // The sea fills the air as if it was as warm as the sea, or as itself.
-    let sea = holds(climate, towards).min(most);
+    let sea = holds(climate, ground, towards).min(most);
     moved.risen = (sea - air.vapour).max(0.0) * fills * ground.wet;
     air.vapour += moved.risen;
 
-    // More than the air holds becomes cloud, and warms it; a cloud in dry air
-    // is vapour again, and cools it.
+    // More than the air holds becomes cloud; a cloud in dry air is vapour
+    // again. What that does to the air, `warm` sees to.
     let over = air.vapour - most;
     let condenses = if over > 0.0 {
         over * part(3600.0)
@@ -139,12 +162,39 @@ pub(crate) fn step(
     };
     air.vapour -= condenses;
     air.cloud += condenses;
-    rise(air, condenses * planet.lifted_by_water());
+    moved.condensed = condenses;
 
     moved.rained =
         (air.cloud - climate.no_rain_below).max(0.0) * part(climate.raining_hours * 3600.0);
     air.cloud -= moved.rained;
     moved
+}
+
+/// The heat of the water that `condensed` in each cell lifts air into the upper
+/// layer, below 0 the cold of what dissolved lets it sink. Rising air spreads
+/// over the cells around: one alone would draw in all the water near it.
+pub(crate) fn warm(
+    grid: &Grid,
+    planet: &Planet,
+    condensed: &mut Vec<f64>,
+    spread: &mut Vec<f64>,
+    air: &mut [Air],
+) {
+    for _ in 0..2 {
+        spread.clear();
+        spread.extend(grid.neighbours.iter().enumerate().map(|(cell, next)| {
+            0.5 * condensed[cell]
+                + 0.125
+                    * next
+                        .iter()
+                        .map(|next| condensed[*next as usize])
+                        .sum::<f64>()
+        }));
+        std::mem::swap(condensed, spread);
+    }
+    for (air, condensed) in air.iter_mut().zip(condensed) {
+        rise(air, *condensed * planet.lifted_by_water());
+    }
 }
 
 /// Moves `metres` of air from the lower layer to the upper one with its wind.

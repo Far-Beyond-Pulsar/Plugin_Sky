@@ -37,14 +37,35 @@ A wind in balance with its pressure (the second test of Williamson and others, 1
 
 - **Warmth.** The sun and the night sky pull the lower layer to a thickness by latitude: thin (warm) at the equator,
   thick (cold) at the poles. The winds that hold that slope are the jets.
-- **The ground** stops the lower wind within days.
+- **The ground** stops the lower wind within days. Land gives less water than the sea. Mountains stand in the lower
+  air's way, up to 1200 m of it, and the air over high ground holds less vapour: so it rains where the wind comes up
+  to them, and less behind them.
 - **Water** rises from the sea by wind and dryness. What is over the most that the air holds becomes cloud, and its
-  heat lifts air into the upper layer, which draws in more: this is what makes rain gather in bands and fronts.
+  heat lifts air into the upper layer, which draws in more: this is what makes rain gather in bands and fronts. The
+  lift spreads over the cells around, otherwise one cell draws in all the water near it and stays a point of rain.
   Cloud over a small amount rains out in hours. In dry air it is vapour again.
 - **Storms.** Lows and highs grow out of the jets on a real planet. In this model they do too, but at 0.12 a day at
   this size of cells, which is too slow against the ground's friction. So they are started, as models of the upper
   air do (Vallis and others, 2004): a push that turns the air about a place for two to five days and goes along with
   it. It moves no air together and makes no cloud. Fronts and rain are what the air does with it.
+
+## What comes of it
+
+40 days of an Earth with two continents, 48 cells a side, the last 12 days (`examples/climate.rs`):
+
+| Latitude | Wind below, from the west | Wind above | Cover |
+|---|---|---|---|
+| 65 north | -9 m/s | -12 m/s | 0.50 |
+| 45 north | 0 | 20 | 0.33 |
+| 25 north | -3 | 11 | 0.11 |
+| Equator | -4 | -16 | 0.60 |
+| 25 south | -5 | 7 | 0.20 |
+| 45 south | 0 | 23 | 0.32 |
+| 65 south | -9 | -9 | 0.59 |
+
+Trade winds, jets, clear subtropics and cloudy storm tracks are where Earth has them. What is not like Earth: it
+rains 1.0 mm a day (Earth about 2.7), the upper wind at the equator blows from the east at 16 m/s, and the wind near
+the ground under the jets is weak (Earth has about 5 m/s from the west there).
 
 ## What it leaves out
 

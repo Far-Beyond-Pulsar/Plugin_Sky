@@ -13,10 +13,12 @@ mod flow;
 mod grid;
 mod math;
 mod physics;
+mod sky;
 mod storms;
 mod weather;
 
 pub use grid::Grid;
-pub use physics::{Climate, Exchange};
+pub use physics::{Climate, Ground};
+pub use sky::Sky;
 pub use storms::{Dice, Storm};
 pub use weather::{Air, Planet, Weather};

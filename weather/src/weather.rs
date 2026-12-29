@@ -1,7 +1,7 @@
 use crate::flow::{Room, rates};
 use crate::grid::Grid;
-use crate::math::{V3, scale};
-use crate::physics::{self, Climate, Exchange};
+use crate::math::{V3, dot, scale};
+use crate::physics::{self, Climate, Ground, Now};
 use crate::storms::{self, Dice, Storm};
 
 /// The air over one cell: a lower, cooler layer with the water, and an upper,
@@ -75,60 +75,64 @@ pub struct Weather {
     pub grid: Grid,
     pub planet: Planet,
     pub climate: Climate,
-    pub ground: Vec<Exchange>,
+    pub(crate) ground: Vec<Ground>,
     pub air: Vec<Air>,
     /// Since it began: mm that rose and that rained, in each cell.
     pub risen: Vec<f64>,
     pub rained: Vec<f64>,
+    /// In the last step: mm an hour of rain, and of vapour that became cloud,
+    /// below 0 where clouds dissolved.
+    pub(crate) now: Vec<Now>,
     pub storms: Vec<Storm>,
     pub dice: Dice,
     heights: Vec<f64>,
+    /// Memory for a step, kept between steps.
+    condensed: Vec<f64>,
+    spread: Vec<f64>,
     room: Room,
     begun: Vec<Air>,
 }
 
 impl Weather {
-    /// Still air as the climate has it, over an open sea. A little uneven, as
-    /// `seed` says: weather begins with what is not the same everywhere.
-    pub fn new(side: usize, planet: Planet, climate: Climate, seed: u32) -> Self {
+    /// Still air as the climate has it over the `ground` in each direction from
+    /// the planet's centre. A little uneven, as `seed` says: weather begins with
+    /// what is not the same everywhere.
+    pub fn new(
+        side: usize,
+        planet: Planet,
+        climate: Climate,
+        seed: u64,
+        ground: impl Fn(V3) -> Ground,
+    ) -> Self {
         let grid = Grid::new(side, planet.radius);
-        let ground = vec![
-            Exchange {
-                height: 0.0,
-                wet: 1.0
-            };
-            grid.cells()
-        ];
-        let mut state = seed;
-        let mut random = || {
-            state = state.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
-            f64::from((state >> 9) ^ (state >> 20)) / f64::from(u32::MAX >> 9) - 0.5
+        let ground: Vec<Ground> = grid.up.iter().map(|up| ground(*up)).collect();
+        let mut dice = Dice(seed);
+        let begins = |(up, ground): (&V3, &Ground)| {
+            let sine = dot(planet.axis, *up);
+            let top = climate.top_at(sine) + 400.0 * (dice.roll() - 0.5);
+            let low = top - ground.in_the_way();
+            Air {
+                thick: [low, planet.air - top],
+                vapour: 0.7 * physics::holds(&climate, ground, top),
+                ..Air::default()
+            }
         };
-        let air = (0..grid.cells())
-            .map(|cell| {
-                let sine = crate::math::dot(planet.axis, grid.up[cell]);
-                let low = climate.low_at_equator
-                    + (climate.low_at_poles - climate.low_at_equator) * sine * sine
-                    + 400.0 * random();
-                Air {
-                    thick: [low, planet.air - low],
-                    vapour: 0.7 * physics::holds(&climate, low),
-                    ..Air::default()
-                }
-            })
-            .collect::<Vec<_>>();
+        let air = grid.up.iter().zip(&ground).map(begins).collect();
         let cells = grid.cells();
         Self {
-            grid,
             planet,
             climate,
-            ground,
             air,
             risen: vec![0.0; cells],
             rained: vec![0.0; cells],
+            now: vec![Now::default(); cells],
             storms: Vec::new(),
-            dice: Dice(u64::from(seed)),
-            heights: Vec::new(),
+            heights: ground.iter().map(Ground::in_the_way).collect(),
+            ground,
+            grid,
+            dice,
+            condensed: Vec::new(),
+            spread: Vec::new(),
             room: Room::default(),
             begun: Vec::new(),
         }
@@ -152,26 +156,30 @@ impl Weather {
             &mut self.air,
             seconds,
         );
+        self.condensed.clear();
         for (cell, air) in self.air.iter_mut().enumerate() {
-            let up = self.grid.up[cell];
-            let moved = physics::step(
-                &self.climate,
-                &self.planet,
-                &self.ground[cell],
-                up,
-                air,
-                seconds,
-            );
+            let sine = dot(self.planet.axis, self.grid.up[cell]);
+            let moved = physics::step(&self.climate, &self.ground[cell], sine, air, seconds);
+            self.condensed.push(moved.condensed);
             self.risen[cell] += moved.risen;
             self.rained[cell] += moved.rained;
+            let an_hour = 3600.0 / seconds;
+            self.now[cell] = Now {
+                rain: moved.rained * an_hour,
+                grows: moved.condensed * an_hour,
+            };
         }
+        physics::warm(
+            &self.grid,
+            &self.planet,
+            &mut self.condensed,
+            &mut self.spread,
+            &mut self.air,
+        );
     }
 
     /// Only the winds and what they carry (three stages, third order in time).
     pub fn flow(&mut self, seconds: f64) {
-        self.heights.clear();
-        self.heights
-            .extend(self.ground.iter().map(|ground| ground.height));
         self.begun.clone_from(&self.air);
         for part in [0.0, 0.75, 1.0 / 3.0] {
             rates(
@@ -195,12 +203,5 @@ impl Weather {
                 air.cloud = mix(air.cloud, rate.cloud, begun.cloud);
             }
         }
-    }
-
-    /// How much of the sky over `cell` clouds hide, 0 to 1.
-    pub fn cover(&self, cell: usize) -> f64 {
-        let air = &self.air[cell];
-        let full = air.vapour / physics::holds(&self.climate, air.thick[0]);
-        physics::hidden(&self.climate, full).max(1.0 - (-air.cloud / 0.1).exp())
     }
 }
