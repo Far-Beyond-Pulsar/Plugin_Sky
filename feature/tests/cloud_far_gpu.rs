@@ -46,6 +46,24 @@ fn clouds_hide_as_much_from_far_away() {
         return;
     };
     let cumulus = CloudLayer::cumulus();
+    let kernel = format!("const GROUPS: u32 = {GROUPS}u;\nconst ACROSS: f32 = 200.0;\n{HIDES}");
+    let mut pass = Quadrature::of(
+        &gpu.device,
+        None,
+        &kernel,
+        &CLOUD_LIGHT_SNIPPETS,
+        [1, GROUPS],
+        u64::from(GROUPS) * 64,
+    );
+    // The camera and the light grid.
+    pass.unused = &[4, 15, 16, 17];
+    let (depth, ran) = (pass.depth.clone(), pass.ran.clone());
+    let suns = [sun(50.0, 40.0, [2.0; 3])];
+    let sky = |layer| AtmosphereRow::earth().with_clouds(layer);
+    let mut frames = Frames::seeing(gpu, sky(cumulus), 2.0, View::default(), &suns, |graph| {
+        graph.add_pass(Box::new(pass));
+    });
+    frames.until(|| ran.load(Ordering::Acquire) > 0);
     let mut worst = 0.0f32;
     for (name, layer) in [
         ("cumulus", cumulus),
@@ -81,35 +99,16 @@ fn clouds_hide_as_much_from_far_away() {
         ),
     ] {
         for coverage in [0.05, 0.3, 0.5, 0.8, 0.95] {
-            let row = AtmosphereRow::earth().with_clouds(CloudLayer {
+            let layer = CloudLayer {
                 coverage,
                 weather: PlanetWeather::calm(),
                 ..layer
-            });
-            let kernel =
-                format!("const GROUPS: u32 = {GROUPS}u;\nconst ACROSS: f32 = 200.0;\n{HIDES}");
-            let mut pass = Quadrature::of(
-                &gpu.device,
-                None,
-                &kernel,
-                &CLOUD_LIGHT_SNIPPETS,
-                [1, GROUPS],
-                u64::from(GROUPS) * 64,
-            );
-            // The camera and the light grid.
-            pass.unused = &[4, 15, 16, 17];
-            let (depth, ran) = (pass.depth.clone(), pass.ran.clone());
-            Frames::seeing(
-                gpu,
-                row,
-                2.0,
-                View::default(),
-                &[sun(50.0, 40.0, [2.0; 3])],
-                |graph| {
-                    graph.add_pass(Box::new(pass));
-                },
-            )
-            .until(|| ran.load(Ordering::Acquire) > 1);
+            };
+            frames.under(sky(layer), &suns);
+            // The weather of a sky is made in the frame its row comes, and read by the next.
+            for _ in 0..2 {
+                frames.frame(|_| ());
+            }
             let columns = read(gpu, &depth);
             let mean = |k: usize| columns.iter().map(|c| c[k]).sum::<f32>() / columns.len() as f32;
             let [close, near, far, space] = [0, 1, 2, 3].map(mean);

@@ -89,7 +89,7 @@ hydrosulphide and water of a gas giant.
   ground with (`cloud_decks_under`).
 - **Where two overlap**, what gets through both is exact, and the nearer one's light is taken whole before the other's.
 
-`decks_shade_each_other_as_path_traced` in `feature/tests/cloud_trace_gpu.rs` holds six skies to path traced ones: they
+The tests of `decks_drawn_as_path_traced` in `feature/tests/cloud_trace_gpu.rs` hold six skies to path traced ones: they
 are 10% to 22% off. Rain, what a game takes from the clouds and the weather it asks for are those of the layer alone.
 
 ## The light under clouds

@@ -20,6 +20,13 @@ use common::{gpu, read, sun, white, Frames, Gpu, Noise, View};
 const SETTLED: u32 = 64;
 /// Metres the eye is up.
 const EYE: f32 = 2.0;
+/// Up at clouds from the ground, and down at them from over them.
+const UP: View = View {
+    side: 64,
+    fov_y: 0.8,
+    pitch: 0.75,
+};
+const DOWN: View = View { pitch: -0.9, ..UP };
 
 const COPY: &str = r#"
 @group(0) @binding(0) var colour: texture_2d<f32>;
@@ -377,69 +384,61 @@ fn no_air() -> AtmosphereRow {
     }
 }
 
-/// Under a high, a middle and a low sun, white clouds and brown ones, the clouds a view shows are
-/// within a quarter of the light path traced through them.
-#[test]
-fn the_networks_draw_the_clouds_as_path_traced() {
+/// Under a sun `elevation` degrees up, a field of clouds (`shape_km`) of droplets that keep `albedo`
+/// of their light is drawn within a quarter of the light path traced through it.
+fn drawn_as_path_traced(elevation: f32, albedo: f32, shape_km: f32) {
     let Some(gpu) = gpu() else {
         eprintln!("no GPU adapter; skipping");
         return;
     };
-    let view = View {
-        side: 96,
-        fov_y: 0.8,
-        pitch: 0.75,
-    };
-    let clouds = CloudLayer {
+    let row = no_air().with_clouds(CloudLayer {
         coverage: 0.6,
         weather: PlanetWeather::calm(),
+        albedo: [albedo; 3],
+        shape_km,
         ..CloudLayer::cumulus()
-    };
-    // The sun's height, how much light the droplets keep, and a field of clouds.
-    for (elevation, albedo, shape_km) in [
-        (55.0, 0.9999, 6.0),
-        (25.0, 0.9999, 5.93),
-        (9.0, 0.9999, 6.0),
-        (25.0, 0.96, 6.05),
-    ] {
-        let row = no_air().with_clouds(CloudLayer {
-            albedo: [albedo; 3],
-            shape_km,
-            ..clouds
-        });
-        let sun = sun(elevation, 40.0, [10.0; 3]);
-        let [off, noise] = off_the_paths(gpu, row, EYE, view, sun, 1024);
-        let which = format!("sun {elevation} degrees up, {albedo} kept");
-        println!("{which}: off by {off:.3}, the paths by {noise:.3}");
-        assert!(off < 0.25, "{which}: off by {off}");
-    }
+    });
+    let sun = sun(elevation, 40.0, [10.0; 3]);
+    let [off, noise] = off_the_paths(gpu, row, EYE, UP, sun, 512);
+    println!("off by {off:.3}, the paths by {noise:.3}");
+    assert!(off < 0.25, "off by {off}");
 }
 
-/// Decks of clouds over each other shade and light each other as they do path traced, from the
-/// ground and from over them, and where they overlap.
+// A test each: path traced on a processor, a view takes a minute or more.
+
 #[test]
-fn decks_shade_each_other_as_path_traced() {
-    let Some(gpu) = gpu() else {
-        eprintln!("no GPU adapter; skipping");
-        return;
-    };
-    let up = View {
-        side: 64,
-        fov_y: 0.8,
-        pitch: 0.75,
-    };
-    let down = View { pitch: -0.9, ..up };
-    let low = CloudLayer {
+fn clouds_under_a_high_sun_are_drawn_as_path_traced() {
+    drawn_as_path_traced(55.0, 0.9999, 6.0);
+}
+
+#[test]
+fn clouds_under_a_middle_sun_are_drawn_as_path_traced() {
+    drawn_as_path_traced(25.0, 0.9999, 5.93);
+}
+
+#[test]
+fn clouds_under_a_low_sun_are_drawn_as_path_traced() {
+    drawn_as_path_traced(9.0, 0.9999, 6.0);
+}
+
+#[test]
+fn brown_clouds_are_drawn_as_path_traced() {
+    drawn_as_path_traced(25.0, 0.96, 6.05);
+}
+
+/// Half a sky of clouds of white droplets, 1.5 to 4 km up.
+fn low_deck() -> CloudLayer {
+    CloudLayer {
         coverage: 0.5,
         weather: PlanetWeather::calm(),
         albedo: [0.9999; 3],
         ..CloudLayer::cumulus()
-    };
-    let none = CloudLayer {
-        coverage: 0.0,
-        ..low
-    };
-    let deck = |bottom, top, coverage, extinction, albedo| CloudDeck {
+    }
+}
+
+/// Another deck, between two heights (km).
+fn deck(bottom: f32, top: f32, coverage: f32, extinction: f32, albedo: f32) -> CloudDeck {
+    CloudDeck {
         bottom,
         top,
         coverage,
@@ -449,49 +448,74 @@ fn decks_shade_each_other_as_path_traced() {
         shape_scale: 5.0,
         erosion: 0.4,
         pad: [0.0; 2],
+    }
+}
+
+/// Decks of clouds over each other shade and light each other as they do path traced, under a sun
+/// `elevation` degrees up.
+fn decks_drawn_as_path_traced(
+    layer: CloudLayer,
+    decks: &[CloudDeck],
+    eye: f32,
+    view: View,
+    elevation: f32,
+) {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let row = no_air().with_clouds(layer).with_cloud_decks(decks);
+    let sun = sun(elevation, 40.0, [10.0; 3]);
+    let [off, noise] = off_the_paths(gpu, row, eye, view, sun, 256);
+    println!("off by {off:.3}, the paths by {noise:.3}");
+    assert!(off < 0.25, "off by {off}");
+}
+
+#[test]
+fn a_deck_that_is_no_layer_is_drawn_as_path_traced() {
+    let none = CloudLayer {
+        coverage: 0.0,
+        ..low_deck()
     };
     let high = deck(5.5, 7.0, 0.5, 12.0, 0.9999);
-    for (name, layer, decks, eye, view, elevation) in [
-        ("one that is no layer", none, vec![high], EYE, up, 40.0),
-        ("two, from the ground", low, vec![high], EYE, up, 55.0),
-        (
-            "two, from the ground, a low sun",
-            low,
-            vec![high],
-            EYE,
-            up,
-            20.0,
-        ),
-        ("two, from over them", low, vec![high], 12_000.0, down, 40.0),
-        (
-            "two that overlap",
-            low,
-            vec![deck(2.5, 6.0, 0.5, 12.0, 0.9999)],
-            12_000.0,
-            down,
-            40.0,
-        ),
-        (
-            "three, of three colours, from over them",
-            CloudLayer {
-                albedo: [0.96; 3],
-                ..low
-            },
-            vec![
-                deck(5.0, 6.5, 0.6, 20.0, 0.99),
-                deck(8.0, 9.5, 0.4, 6.0, 0.9999),
-            ],
-            14_000.0,
-            down,
-            40.0,
-        ),
-    ] {
-        let row = no_air().with_clouds(layer).with_cloud_decks(&decks);
-        let sun = sun(elevation, 40.0, [10.0; 3]);
-        let [off, noise] = off_the_paths(gpu, row, eye, view, sun, 512);
-        println!("{name}: off by {off:.3}, the paths by {noise:.3}");
-        assert!(off < 0.25, "{name}: off by {off}");
-    }
+    decks_drawn_as_path_traced(none, &[high], EYE, UP, 40.0);
+}
+
+#[test]
+fn two_decks_from_the_ground_are_drawn_as_path_traced() {
+    let high = deck(5.5, 7.0, 0.5, 12.0, 0.9999);
+    decks_drawn_as_path_traced(low_deck(), &[high], EYE, UP, 55.0);
+}
+
+#[test]
+fn two_decks_under_a_low_sun_are_drawn_as_path_traced() {
+    let high = deck(5.5, 7.0, 0.5, 12.0, 0.9999);
+    decks_drawn_as_path_traced(low_deck(), &[high], EYE, UP, 20.0);
+}
+
+#[test]
+fn two_decks_from_over_them_are_drawn_as_path_traced() {
+    let high = deck(5.5, 7.0, 0.5, 12.0, 0.9999);
+    decks_drawn_as_path_traced(low_deck(), &[high], 12_000.0, DOWN, 40.0);
+}
+
+#[test]
+fn two_decks_that_overlap_are_drawn_as_path_traced() {
+    let high = deck(2.5, 6.0, 0.5, 12.0, 0.9999);
+    decks_drawn_as_path_traced(low_deck(), &[high], 12_000.0, DOWN, 40.0);
+}
+
+#[test]
+fn three_decks_of_three_colours_are_drawn_as_path_traced() {
+    let low = CloudLayer {
+        albedo: [0.96; 3],
+        ..low_deck()
+    };
+    let decks = [
+        deck(5.0, 6.5, 0.6, 20.0, 0.99),
+        deck(8.0, 9.5, 0.4, 6.0, 0.9999),
+    ];
+    decks_drawn_as_path_traced(low, &decks, 14_000.0, DOWN, 40.0);
 }
 
 /// Air that keeps some of one colour keeps it from the clouds behind it too: seen through the whole
