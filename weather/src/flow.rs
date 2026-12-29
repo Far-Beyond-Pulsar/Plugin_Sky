@@ -9,16 +9,19 @@
 
 use crate::grid::Grid;
 use crate::math::{V3, add, cross, dot, level, scale};
+use crate::physics::SUBSTANCES;
 use crate::weather::{Air, Planet};
 
 /// What is carried to the sides, in one row so that the machine works on all of
 /// it at once: each layer's pressure, thickness and wind (three numbers), then
-/// the vapour and the cloud in the lower one (mm per metre of air).
+/// the vapour and the cloud of each substance in the lower one (kg/m³).
 type Row = [f32; 16];
 const PRESSURE: usize = 0;
 const THICK: usize = 2;
-const WIND: [usize; 2] = [4, 8];
-const WATER: [usize; 2] = [12, 13];
+const WIND: [usize; 2] = [4, 7];
+const VAPOUR: usize = 10;
+const CLOUD: usize = VAPOUR + SUBSTANCES;
+const _: () = assert!(CLOUD + SUBSTANCES == 16);
 
 /// Memory for a step, kept between steps.
 #[derive(Default)]
@@ -29,33 +32,27 @@ pub(crate) struct Room {
     pub rate: Vec<Air>,
 }
 
-fn row(planet: &Planet, ground: f64, air: &Air) -> Row {
+fn row(planet: &Planet, gravity_between: f64, ground: f64, air: &Air) -> Row {
     let [low, high] = air.thick;
-    let both = planet.gravity_of_all * (low + high + ground - planet.air);
+    let both = planet.gravity_of_all() * (low + high + ground - planet.air);
     let [a, b] = [
         scale(air.flow[0], 1.0 / low),
         scale(air.flow[1], 1.0 / high),
     ];
-    let water = [air.vapour / low, air.cloud / low];
-    [
-        both - planet.gravity_between * high,
-        both,
-        low,
-        high,
-        a[0],
-        a[1],
-        a[2],
-        0.0,
-        b[0],
-        b[1],
-        b[2],
-        0.0,
-        water[0],
-        water[1],
-        0.0,
-        0.0,
-    ]
-    .map(|v| v as f32)
+    let mut row = [0.0; 16];
+    row[PRESSURE] = (both - gravity_between * high) as f32;
+    row[PRESSURE + 1] = both as f32;
+    row[THICK] = low as f32;
+    row[THICK + 1] = high as f32;
+    for k in 0..3 {
+        row[WIND[0] + k] = a[k] as f32;
+        row[WIND[1] + k] = b[k] as f32;
+    }
+    for i in 0..SUBSTANCES {
+        row[VAPOUR + i] = (air.vapour[i] / low) as f32;
+        row[CLOUD + i] = (air.cloud[i] / low) as f32;
+    }
+    row
 }
 
 /// The slopes of all values over a cell.
@@ -86,10 +83,11 @@ fn carried(here: &Row, slopes: &[Row; 3], from: [f32; 3]) -> Row {
 pub(crate) fn rates(grid: &Grid, planet: &Planet, ground: &[f64], air: &[Air], room: &mut Room) {
     let cells = grid.cells();
     room.values.clear();
+    let between = planet.gravity_between();
     room.values.extend(
         air.iter()
             .zip(ground)
-            .map(|(air, ground)| row(planet, *ground, air)),
+            .map(|(air, ground)| row(planet, between, *ground, air)),
     );
     let values = &room.values;
     room.slopes.clear();
@@ -114,7 +112,7 @@ pub(crate) fn rates(grid: &Grid, planet: &Planet, ground: &[f64], air: &[Air], r
         let mut at_b = carried(vb, &slopes[b], edge.from_b);
         // No more and no less than the two cells have, and at most twice what
         // the cell itself has: a cell can not give more than it holds.
-        for i in [THICK, THICK + 1, WATER[0], WATER[1]] {
+        for i in [THICK, THICK + 1].into_iter().chain(VAPOUR..16) {
             let (least, most) = (va[i].min(vb[i]), va[i].max(vb[i]));
             at_a[i] = at_a[i].max(least).min(most.min(2.0 * va[i]));
             at_b[i] = at_b[i].max(least).min(most.min(2.0 * vb[i]));
@@ -143,12 +141,14 @@ pub(crate) fn rates(grid: &Grid, planet: &Planet, ground: &[f64], air: &[Air], r
                 rate[b].flow[l][k] += carried + f64::from(push_b * normal[k]);
             }
             if l == 0 {
-                let vapour = air * f64::from(from[WATER[0]]);
-                let cloud = air * f64::from(from[WATER[1]]);
-                rate[a].vapour -= vapour;
-                rate[b].vapour += vapour;
-                rate[a].cloud -= cloud;
-                rate[b].cloud += cloud;
+                for i in 0..SUBSTANCES {
+                    let vapour = air * f64::from(from[VAPOUR + i]);
+                    let cloud = air * f64::from(from[CLOUD + i]);
+                    rate[a].vapour[i] -= vapour;
+                    rate[b].vapour[i] += vapour;
+                    rate[a].cloud[i] -= cloud;
+                    rate[b].cloud[i] += cloud;
+                }
             }
         }
     }
@@ -162,7 +162,9 @@ pub(crate) fn rates(grid: &Grid, planet: &Planet, ground: &[f64], air: &[Air], r
             // The wind stays level as it goes round the planet.
             rate.flow[l] = level(add(scale(rate.flow[l], part), aside), up);
         }
-        rate.vapour *= part;
-        rate.cloud *= part;
+        for i in 0..SUBSTANCES {
+            rate.vapour[i] *= part;
+            rate.cloud[i] *= part;
+        }
     }
 }

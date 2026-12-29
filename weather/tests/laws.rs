@@ -1,6 +1,8 @@
 //! What must hold in any weather, and what is known without a computer.
 
-use weather_sim::{Climate, Ground, Planet, Weather};
+use weather_sim::{
+    Air, Climate, Dice, Ground, Planet, SUBSTANCES, Source, Stream, Substance, Sun, Weather, World,
+};
 
 fn whole(weather: &Weather, of: impl Fn(usize) -> f64) -> f64 {
     (0..weather.grid.cells())
@@ -16,7 +18,11 @@ fn a_continent(up: [f64; 3]) -> Ground {
         return Ground::SEA;
     }
     let height = if east < 15.0 { 2500.0 } else { 300.0 };
-    Ground { height, wet: 0.1 }
+    Ground {
+        height,
+        wet: 0.1,
+        loose: 0.0,
+    }
 }
 
 #[test]
@@ -25,7 +31,7 @@ fn neither_air_nor_water_is_made_or_lost() {
     let air = |w: &Weather| whole(w, |cell| w.air[cell].thick[0] + w.air[cell].thick[1]);
     let water = |w: &Weather| {
         whole(w, |cell| {
-            w.air[cell].vapour + w.air[cell].cloud + w.rained[cell] - w.risen[cell]
+            w.air[cell].vapour[0] + w.air[cell].cloud[0] + w.fallen[cell][0] - w.risen[cell][0]
         })
     };
     let (air_before, water_before) = (air(&weather), water(&weather));
@@ -33,14 +39,14 @@ fn neither_air_nor_water_is_made_or_lost() {
     for _ in 0..300 {
         weather.step(seconds);
     }
-    assert!(whole(&weather, |cell| weather.rained[cell]) > 0.0);
+    assert!(whole(&weather, |cell| weather.fallen[cell][0]) > 0.0);
     assert!((air(&weather) / air_before - 1.0).abs() < 1e-10);
     assert!((water(&weather) / water_before - 1.0).abs() < 1e-10);
     assert!(
         weather
             .air
             .iter()
-            .all(|air| air.vapour >= 0.0 && air.cloud >= 0.0)
+            .all(|air| air.vapour[0] >= 0.0 && air.cloud[0] >= 0.0)
     );
 }
 
@@ -87,7 +93,7 @@ fn it_rains_on_mountains_more_than_behind_them() {
             let east = up[0].atan2(up[2]).to_degrees();
             if (0.0..60.0).contains(&east) && (0.6..0.85).contains(&up[1].abs()) {
                 let behind = usize::from(east >= 15.0);
-                mm[behind] += weather.rained[cell] * weather.grid.area(cell);
+                mm[behind] += weather.fallen[cell][0] * weather.grid.area(cell);
                 area[behind] += weather.grid.area(cell);
             }
         }
@@ -116,7 +122,7 @@ fn a_wind_in_balance_blows_on() {
             let up = weather.grid.up(cell);
             // Both layers blow alike, so all of the slope is in the lower one.
             let less = (radius * turning * fast + 0.5 * fast * fast) * up[1] * up[1]
-                / planet.gravity_of_all;
+                / planet.gravity_of_all();
             let thick = [6500.0 - less, 5000.0];
             let air = &mut weather.air[cell];
             air.thick = thick;
@@ -254,17 +260,16 @@ fn weather_goes_on_in_smaller_cells() {
         cover(&fine),
         cover(&rough)
     );
-    let before = speed(&fine);
-    let seconds = fine.longest_step();
-    let day = fine.seconds + 86_400.0;
-    while fine.seconds < day {
-        fine.step(seconds);
-    }
-    assert!(
-        (speed(&fine) / before - 1.0).abs() < 0.15,
-        "{before} {}",
-        speed(&fine)
-    );
+    // A day later it blows as hard as it does in the large cells.
+    let day = |weather: &mut Weather| {
+        let (seconds, end) = (weather.longest_step(), weather.seconds + 86_400.0);
+        while weather.seconds < end {
+            weather.step(seconds);
+        }
+        speed(weather)
+    };
+    let (large, small) = (day(&mut rough), day(&mut fine));
+    assert!((small / large - 1.0).abs() < 0.15, "{large} {small}");
 }
 
 #[test]
@@ -273,13 +278,16 @@ fn no_climate_breaks_it() {
     let climates = [
         Climate {
             storminess: 1.0,
-            filling_days: 1.0,
-            holds: 90.0,
+            substances: vec![Substance {
+                source: Source::Rises(1.0),
+                holds: 90.0,
+                ..Substance::water()
+            }],
             ..earth.clone()
         },
         Climate {
-            low_at_equator: 1000.0,
-            low_at_poles: 9500.0,
+            low_at_warmest: 1000.0,
+            low_at_coldest: 9500.0,
             storminess: 1.0,
             ..earth.clone()
         },
@@ -304,5 +312,146 @@ fn no_climate_breaks_it() {
             .map(|air| speed(air.wind(0)).max(speed(air.wind(1))))
             .fold(0.0, f64::max);
         assert!(fastest < 200.0, "{fastest} m/s in {climate:?}");
+    }
+}
+
+/// Every planet that has a name, and any that an author may write: the wind is
+/// one, the air and what it carries only move, and the clouds hide from none to
+/// all of the sky.
+fn goes_on(world: World, steps: usize) {
+    let ground = world.ground;
+    let told = format!("{world:?}");
+    let mut weather = Weather::new(8, world.planet, world.climate, 21, |_| ground);
+    let carried = |w: &Weather, i: usize| {
+        whole(w, |cell| {
+            let air = &w.air[cell];
+            air.vapour[i] + air.cloud[i] + w.fallen[cell][i] - w.risen[cell][i]
+        })
+    };
+    let begun: Vec<f64> = (0..SUBSTANCES).map(|i| carried(&weather, i)).collect();
+    let seconds = weather.longest_step();
+    // No wind is much faster than what drives it: the waves, and what lies below.
+    let below = weather.climate.below.equator.abs() + weather.climate.below.belts.abs();
+    let waves = (weather.planet.gravity_of_all() * weather.planet.air).sqrt();
+    let fast = 100.0 + 2.0 * (waves + below);
+    for step in 0..steps {
+        weather.step(seconds);
+        let holds = |air: &Air| {
+            let slow = |wind: [f64; 3]| wind.iter().all(|v| v.abs() < fast);
+            air.thick.iter().all(|thick| *thick > 0.0) && slow(air.wind(0)) && slow(air.wind(1))
+        };
+        assert!(
+            weather.air.iter().all(holds),
+            "breaks in step {step} of {seconds} s: {told}"
+        );
+    }
+    for (i, begun) in begun.into_iter().enumerate() {
+        let (now, moved) = (
+            carried(&weather, i),
+            whole(&weather, |cell| weather.risen[cell][i]),
+        );
+        assert!(
+            (now - begun).abs() <= 1.0e-9 * (begun + moved),
+            "{begun} is {now} in {told}"
+        );
+    }
+    for cell in 0..weather.grid.cells() {
+        let sky = weather.sky(cell);
+        assert!((0.0..=1.0).contains(&sky.cover), "{sky:?} in {told}");
+        assert!((0.0..=1.0).contains(&sky.high), "{sky:?} in {told}");
+        assert!(sky.warmth.is_finite(), "{sky:?} in {told}");
+        for deck in sky.decks {
+            assert!(deck.amount >= 0.0 && deck.falls >= 0.0, "{sky:?} in {told}");
+            assert!(deck.top >= deck.base, "{sky:?} in {told}");
+        }
+    }
+}
+
+#[test]
+fn every_kind_of_planet_goes_on() {
+    for world in [
+        World::earth(),
+        World::desert(),
+        World::methane(),
+        World::acid(),
+        World::gas_giant(),
+        World::one_face(),
+    ] {
+        assert_eq!(world.clone().sound(), world, "it is as it was written");
+        goes_on(world, 600);
+    }
+}
+
+#[test]
+fn any_planet_an_author_writes_goes_on() {
+    let mut dice = Dice(3);
+    for _ in 0..60 {
+        // From a hundredth of Earth's to a hundred times it, and now and then
+        // what is no number at all.
+        let mut times = |v: f64| match dice.roll() {
+            r if r < 0.02 => f64::NAN,
+            r if r < 0.04 => f64::INFINITY,
+            r if r < 0.06 => -v,
+            _ => v * 10f64.powf(4.0 * dice.roll() - 2.0),
+        };
+        let earth = World::earth();
+        let (planet, climate) = (earth.planet, earth.climate);
+        let mut substance = |water: Substance| Substance {
+            holds: times(water.holds),
+            each_degree: times(water.each_degree),
+            heat: times(water.heat),
+            falling_hours: times(water.falling_hours),
+            stays_below: times(water.stays_below),
+            hides: times(water.hides),
+            ..water
+        };
+        let substances = vec![
+            substance(Substance::water()),
+            substance(Substance::dust()),
+            substance(Substance::water()),
+            substance(Substance::water()),
+        ];
+        let world = World {
+            planet: Planet {
+                radius: times(planet.radius),
+                turning: times(planet.turning),
+                axis: [times(0.1), times(1.0), 0.0],
+                air: times(planet.air),
+                gravity: times(planet.gravity),
+                weight: times(planet.weight),
+                heat: times(planet.heat),
+                warmest: times(planet.warmest),
+                warmer: times(planet.warmer),
+            },
+            climate: Climate {
+                sun: if times(1.0) > 3.0 {
+                    Sun::Stays([times(1.0), times(1.0), 0.0])
+                } else {
+                    Sun::Turns(times(0.3))
+                },
+                low_at_warmest: times(climate.low_at_warmest),
+                low_at_coldest: times(climate.low_at_coldest),
+                warming_days: times(climate.warming_days),
+                ground_days: times(climate.ground_days),
+                aloft_days: times(climate.aloft_days),
+                below: Stream {
+                    equator: times(50.0),
+                    reach: times(0.2),
+                    belts: times(20.0),
+                    pairs: times(3.0),
+                },
+                colder: times(climate.colder),
+                substances,
+                storminess: 1.0,
+                storm_size: times(climate.storm_size),
+                storm_push: times(climate.storm_push),
+                storm_days: times(climate.storm_days),
+            },
+            ground: Ground {
+                loose: 1.0,
+                ..earth.ground
+            },
+        };
+        goes_on(world.sound(), 400);
     }
 }

@@ -42,8 +42,9 @@ impl Dice {
 }
 
 const DAY: f64 = 86_400.0;
-/// Days a storm is pushed for: the shortest, and how much longer the longest.
-const LIFE: [f64; 2] = [2.0, 3.0];
+/// How long a storm is pushed, of the climate's mean: the shortest, and how much
+/// longer the longest.
+const LIFE: [f64; 2] = [0.57, 0.86];
 
 /// How many there are at once on the whole planet.
 fn at_once(climate: &Climate, planet: &Planet) -> f64 {
@@ -71,7 +72,7 @@ pub(crate) fn step(
         storm.at = unit(add(storm.at, scale(wind, seconds / planet.radius)));
         storm.age < storm.life
     });
-    let mean_life = (LIFE[0] + 0.5 * LIFE[1]) * DAY;
+    let mean_life = climate.storm_days * DAY;
     if climate.storminess > 0.0 && dice.roll() < at_once(climate, planet) * seconds / mean_life {
         let height = 2.0 * dice.roll() - 1.0;
         let angle = std::f64::consts::TAU * dice.roll();
@@ -79,7 +80,8 @@ pub(crate) fn step(
         let at = [across * angle.cos(), height, across * angle.sin()];
         // Most where the cold and the warm air meet and the planet turns them.
         let sine = dot(planet.axis, at);
-        let likely = 4.0 * sine * sine * (1.0 - sine * sine);
+        let shade = climate.shade(planet, at).clamp(0.0, 1.0);
+        let likely = 4.0 * sine.abs().min(1.0) * shade.sqrt() * (1.0 - shade);
         if dice.roll() < likely {
             let low = dice.roll() < 0.6;
             let strength =
@@ -87,7 +89,7 @@ pub(crate) fn step(
             storms.push(Storm {
                 at,
                 age: 0.0,
-                life: (LIFE[0] + LIFE[1] * dice.roll()) * DAY,
+                life: (LIFE[0] + LIFE[1] * dice.roll()) * climate.storm_days * DAY,
                 radius: climate.storm_size
                     * (0.2 + 0.15 * dice.roll())
                     * if low { 1.0 } else { 1.4 },

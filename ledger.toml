@@ -133,7 +133,7 @@ status = "verified"
 [[pass]]
 crate = "helio-pass-sky"
 in_default_graph = false
-reads = ["atmospheres", "directional_lights", "sky_clouds", "sky_wind", "wind_sources"]
+reads = ["atmospheres", "directional_lights", "sky_clouds", "sky_weather_cells", "sky_weather_cells::handles", "sky_wind", "wind_sources"]
 owner = "helio-presets (mapping); helio-pass-sky (algorithm)"
 disposition = "runs in the editor graph. The sky is the level's one AtmosphereComponent (#1057), read through the environment join (atmospheres), with the sun from the scene join's lights; without one the sky is the graph's black background. The procedural SkyPass and its sky_components rows are retired"
 target_contract = "Phase 6; 03-gpu-reflection-and-rendering.md"

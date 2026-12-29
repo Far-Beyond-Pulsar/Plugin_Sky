@@ -1,8 +1,12 @@
 use crate::flow::{Room, rates};
 use crate::grid::Grid;
 use crate::math::{V3, dot, scale};
-use crate::physics::{self, Climate, Ground, Now};
+use crate::physics::{self, Amounts, Climate, Ground, Now, SUBSTANCES};
 use crate::storms::{self, Dice, Storm};
+
+/// Of a cell, how far waves with the wind behind them may go in one part of a
+/// step.
+const MOST_CROSSED: f64 = 0.9;
 
 /// The air over one cell: a lower, cooler layer with the water, and an upper,
 /// warmer one.
@@ -12,9 +16,9 @@ pub struct Air {
     pub thick: [f64; 2],
     /// The wind of each times how thick it is, m²/s.
     pub flow: [V3; 2],
-    /// mm of water, as vapour and as cloud.
-    pub vapour: f64,
-    pub cloud: f64,
+    /// kg/m² of each of the climate's substances, as vapour and as cloud.
+    pub vapour: Amounts,
+    pub cloud: Amounts,
 }
 
 impl Air {
@@ -33,13 +37,15 @@ pub struct Planet {
     pub axis: V3,
     /// How thick both layers are together, m.
     pub air: f64,
-    /// m/s² for waves of the whole air. Less than the planet's own gravity:
-    /// they only have to be faster than the wind, and a slower wave allows
-    /// longer steps.
-    pub gravity_of_all: f64,
-    /// m/s² for waves between the two layers: gravity times how much warmer
-    /// the upper air is, as a share.
-    pub gravity_between: f64,
+    /// m/s².
+    pub gravity: f64,
+    /// kg/m³ of the lower air, and J that warm a kg of it by a degree.
+    pub weight: f64,
+    pub heat: f64,
+    /// K near the ground where it is warmest, and how much warmer the upper air
+    /// is than the lower, both brought to one height.
+    pub warmest: f64,
+    pub warmer: f64,
 }
 
 impl Planet {
@@ -49,24 +55,41 @@ impl Planet {
             turning: 7.292e-5,
             axis: [0.0, 1.0, 0.0],
             air: 10_000.0,
-            gravity_of_all: 3.0,
-            gravity_between: 1.5,
+            gravity: 9.81,
+            weight: 1.0,
+            heat: 1004.0,
+            warmest: 300.0,
+            warmer: 46.0,
         }
+    }
+
+    /// m/s² for waves between the two layers.
+    pub fn gravity_between(&self) -> f64 {
+        self.gravity * self.warmer / self.warmest
+    }
+
+    /// K that air gets colder with each metre up: two thirds as much as dry air
+    /// would.
+    pub fn lapse(&self) -> f64 {
+        0.66 * self.gravity / self.heat
+    }
+
+    /// m/s² for waves of the whole air. Less than the planet's own gravity: they
+    /// only have to be faster than the wind, and a slower wave allows longer
+    /// steps. Were it no more than [`Self::gravity_between`], the two layers
+    /// would be no fluid that can lie still.
+    pub fn gravity_of_all(&self) -> f64 {
+        2.0 * self.gravity_between()
     }
 
     /// m/s, of the fastest waves.
     pub(crate) fn wave_speed(&self) -> f64 {
-        (self.gravity_of_all * self.air).sqrt()
+        (self.gravity_of_all() * self.air).sqrt()
     }
 
-    /// Metres of air that the heat of one mm of condensing water lifts into
-    /// the warmer layer.
-    pub(crate) fn lifted_by_water(&self) -> f64 {
-        const HEAT_OF_WATER: f64 = 2.5e6;
-        const HEAT_OF_AIR: f64 = 1004.0;
-        let warmer = self.gravity_between / 9.81 * 300.0;
-        // 1 mm is 1 kg/m², and so is about 1 m of air.
-        HEAT_OF_WATER / (HEAT_OF_AIR * warmer)
+    /// Metres of air that a J/m² lifts into the warmer layer.
+    pub(crate) fn lifted(&self) -> f64 {
+        1.0 / (self.heat * self.weight * self.warmer)
     }
 }
 
@@ -79,24 +102,24 @@ pub struct Weather {
     pub air: Vec<Air>,
     /// Since it began.
     pub seconds: f64,
-    /// Since it began: mm that rose and that rained, in each cell.
-    pub risen: Vec<f64>,
-    pub rained: Vec<f64>,
-    /// In the last step: mm an hour of rain, and of vapour that became cloud,
-    /// below 0 where clouds dissolved.
+    /// Since it began: what rose and what fell in each cell.
+    pub risen: Vec<Amounts>,
+    pub fallen: Vec<Amounts>,
+    /// In the last step: what fell, and the vapour that became cloud, below 0
+    /// where clouds dissolved.
     pub(crate) now: Vec<Now>,
     pub storms: Vec<Storm>,
     pub dice: Dice,
     pub(crate) heights: Vec<f64>,
     /// Memory for a step, kept between steps.
-    condensed: Vec<f64>,
+    heat: Vec<f64>,
     spread: Vec<f64>,
     room: Room,
     begun: Vec<Air>,
 }
 
 impl Weather {
-    /// Still air as the climate has it over the `ground` in each direction from
+    /// Air as the climate has it, as still as what lies below, over the `ground` in each direction from
     /// the planet's centre. A little uneven, as `seed` says: weather begins with
     /// what is not the same everywhere.
     pub fn new(
@@ -110,12 +133,20 @@ impl Weather {
         let ground: Vec<Ground> = grid.up.iter().map(|up| ground(*up)).collect();
         let mut dice = Dice(seed);
         let begins = |(up, ground): (&V3, &Ground)| {
-            let sine = dot(planet.axis, *up);
-            let top = climate.top_at(sine) + 400.0 * (dice.roll() - 0.5);
+            let top = climate.top_at(climate.shade(&planet, *up))
+                + 0.04 * planet.air * (dice.roll() - 0.5);
             let low = top - ground.in_the_way();
+            let mut vapour = [0.0; SUBSTANCES];
+            for (i, substance) in climate.carried() {
+                vapour[i] = 0.7 * substance.most(ground, climate.colder_at(top));
+            }
+            // Both layers go along with what lies below.
+            let thick = [low, planet.air - top];
+            let below = climate.below.over(&planet, *up);
             Air {
-                thick: [low, planet.air - top],
-                vapour: 0.7 * physics::holds(&climate, ground, top),
+                thick,
+                flow: thick.map(|thick| scale(below, thick)),
+                vapour,
                 ..Air::default()
             }
         };
@@ -126,31 +157,57 @@ impl Weather {
             climate,
             air,
             seconds: 0.0,
-            risen: vec![0.0; cells],
-            rained: vec![0.0; cells],
+            risen: vec![[0.0; SUBSTANCES]; cells],
+            fallen: vec![[0.0; SUBSTANCES]; cells],
             now: vec![Now::default(); cells],
             storms: Vec::new(),
             heights: ground.iter().map(Ground::in_the_way).collect(),
             ground,
             grid,
             dice,
-            condensed: Vec::new(),
+            heat: Vec::new(),
             spread: Vec::new(),
             room: Room::default(),
             begun: Vec::new(),
         }
     }
 
+    /// m/s, of a wind that is strong for this planet.
+    fn strong(&self) -> f64 {
+        80.0 + self.climate.below.equator.abs() + self.climate.below.belts.abs()
+    }
+
     /// The longest step it can take, s.
     pub fn longest_step(&self) -> f64 {
         // The waves with a strong wind behind them cross less than a cell.
-        0.8 * self.grid.shortest / (self.planet.wave_speed() + 80.0)
+        let crossed = 0.8 * self.grid.shortest / (self.planet.wave_speed() + self.strong());
+        // And the planet turns the wind by less than half a radian.
+        crossed.min(0.25 / self.planet.turning.abs().max(1.0e-9))
+    }
+
+    /// In how many parts the winds go through a step: more than one only in
+    /// storms that outrun it.
+    fn parts(&self, seconds: f64) -> u32 {
+        let speed = |air: &Air| {
+            let square = |flow: V3| dot(flow, flow);
+            let fastest = (0..2)
+                .map(|l| square(air.flow[l]) / (air.thick[l] * air.thick[l]))
+                .fold(0.0, f64::max);
+            let waves = self.planet.gravity_of_all() * (air.thick[0] + air.thick[1]);
+            fastest.sqrt() + waves.max(0.0).sqrt()
+        };
+        let fastest = self.air.iter().map(speed).fold(0.0, f64::max);
+        let crossed = seconds * fastest / self.grid.shortest;
+        ((crossed / MOST_CROSSED).ceil() as u32).clamp(1, 8)
     }
 
     /// `seconds` later. No longer than [`Self::longest_step`].
     pub fn step(&mut self, seconds: f64) {
         self.seconds += seconds;
-        self.flow(seconds);
+        let parts = self.parts(seconds);
+        for _ in 0..parts {
+            self.flow(seconds / f64::from(parts));
+        }
         storms::step(
             &self.grid,
             &self.planet,
@@ -160,23 +217,33 @@ impl Weather {
             &mut self.air,
             seconds,
         );
-        self.condensed.clear();
+        self.heat.clear();
+        let fastest = self.strong() + self.planet.wave_speed();
         for (cell, air) in self.air.iter_mut().enumerate() {
-            let sine = dot(self.planet.axis, self.grid.up[cell]);
-            let moved = physics::step(&self.climate, &self.ground[cell], sine, air, seconds);
-            self.condensed.push(moved.condensed);
-            self.risen[cell] += moved.risen;
-            self.rained[cell] += moved.rained;
+            physics::mend(air, fastest);
+            let moved = physics::step(
+                &self.planet,
+                &self.climate,
+                &self.ground[cell],
+                self.grid.up[cell],
+                air,
+                seconds,
+            );
+            self.heat.push(moved.heat);
             let an_hour = 3600.0 / seconds;
+            for i in 0..SUBSTANCES {
+                self.risen[cell][i] += moved.risen[i];
+                self.fallen[cell][i] += moved.fallen[i];
+            }
             self.now[cell] = Now {
-                rain: moved.rained * an_hour,
-                grows: moved.condensed * an_hour,
+                falls: moved.fallen.map(|v| v * an_hour),
+                grows: moved.condensed.map(|v| v * an_hour),
             };
         }
         physics::warm(
             &self.grid,
             &self.planet,
-            &mut self.condensed,
+            &mut self.heat,
             &mut self.spread,
             &mut self.air,
         );
@@ -203,8 +270,10 @@ impl Weather {
                         air.flow[l][k] = mix(air.flow[l][k], rate.flow[l][k], begun.flow[l][k]);
                     }
                 }
-                air.vapour = mix(air.vapour, rate.vapour, begun.vapour);
-                air.cloud = mix(air.cloud, rate.cloud, begun.cloud);
+                for i in 0..SUBSTANCES {
+                    air.vapour[i] = mix(air.vapour[i], rate.vapour[i], begun.vapour[i]);
+                    air.cloud[i] = mix(air.cloud[i], rate.cloud[i], begun.cloud[i]);
+                }
             }
         }
     }

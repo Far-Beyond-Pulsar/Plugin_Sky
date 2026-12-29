@@ -35,7 +35,7 @@ fn main() {
         took * 1000.0
     );
     let rained: f64 = (0..weather.grid.cells())
-        .map(|c| weather.rained[c] * weather.grid.area(c))
+        .map(|c| weather.fallen[c][0] * weather.grid.area(c))
         .sum();
     let whole: f64 = (0..weather.grid.cells())
         .map(|c| weather.grid.area(c))
@@ -62,7 +62,7 @@ fn main() {
             continue;
         }
         let b = ((up[0].atan2(up[2]).to_degrees() + 180.0) / 10.0) as usize;
-        by[b.min(35)][0] += weather.rained[c] / days;
+        by[b.min(35)][0] += weather.fallen[c][0] / days;
         by[b.min(35)][1] += 1.0;
     }
     eprintln!(
@@ -96,6 +96,7 @@ fn ground(up: [f64; 3]) -> Ground {
     Ground {
         height: 200.0 + ridge,
         wet: 0.3,
+        loose: 0.0,
     }
 }
 
@@ -119,7 +120,7 @@ fn gather(weather: &Weather, mean: &mut [[f64; 8]]) {
             dot(low, north),
             e * e,
             weather.sky(cell).cover,
-            air.vapour,
+            air.vapour[0],
             1.0,
         ]) {
             *m += v;
@@ -141,7 +142,7 @@ fn draw(weather: &Weather) -> Vec<u8> {
                     let up = [lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos()];
                     let cell = weather.grid.at(up);
                     let cover = weather.sky(cell).cover;
-                    let rain = (weather.air[cell].cloud / 4.0).min(1.0);
+                    let rain = (weather.air[cell].cloud[0] / 4.0).min(1.0);
                     let cloud = [
                         250.0 - 130.0 * rain,
                         250.0 - 110.0 * rain,
