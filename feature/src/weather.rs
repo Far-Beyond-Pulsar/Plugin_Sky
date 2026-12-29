@@ -10,10 +10,13 @@ use std::f32::consts::PI;
 
 use glam::{DMat3, DVec3, Mat3, Quat, Vec3, Vec3Swizzles};
 
-use crate::clouds::PLANET_WEATHER_SIDE;
 use crate::volume::{volume, FIELD};
 use crate::weather_map::WeatherMap;
 use crate::AtmosphereRow;
+
+/// Texels along each side of each face of the planet's weather: about 20 km
+/// on Earth, finer than its finest scale.
+pub(crate) const PLANET_WEATHER_SIDE: u32 = 512;
 
 const CLOUD_WEATHER_CONTRAST: f32 = 2.0;
 const CLOUD_SHARE_LIMIT: f32 = 2.6;
