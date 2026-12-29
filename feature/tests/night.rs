@@ -95,10 +95,10 @@ fn the_night_fills_clouds_cool_and_boosts_the_moon_by_its_stops() {
 
 #[test]
 fn the_clouds_read_the_night_where_the_wgsl_has_it() {
-    assert!(
-        COMMON.contains("c.night_fill = CLOUD_NIGHT_TINT * max(l.night_cloud_light, 0.0) * dark;")
-    );
-    assert!(COMMON.contains("c.moon_gain = exp2(max(l.cloud_moon_boost, 0.0) * dark);"));
+    assert!(COMMON.contains(
+        "c.night_fill = CLOUD_NIGHT_TINT * max(layers.params.night_cloud_light, 0.0) * dark;"
+    ));
+    assert!(COMMON.contains("c.moon_gain = exp2(max(layers.params.cloud_moon_boost, 0.0) * dark);"));
     // Both the volume and the cirrus add the fill and boost the celestial lights.
     assert_eq!(TRACE.matches("c.night_fill").count(), 2);
     assert_eq!(TRACE.matches("sky_is_celestial(").count(), 2);
