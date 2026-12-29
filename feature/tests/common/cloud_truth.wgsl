@@ -13,7 +13,7 @@ const TRUTH_NEAR: f32 = 6.0;
 
 @compute @workgroup_size(64)
 fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
-    clouds = cloud_layer_params(sky_frame.params, layers);
+    clouds = cloud_layer_params(sky_frame.params);
     truth_sky();
     truth_keeps[0] = CLOUD_ALBEDOS;
     let point = id.y * 64u + id.x;

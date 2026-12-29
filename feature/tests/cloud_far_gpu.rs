@@ -28,7 +28,7 @@ fn hides(u: vec3<f32>, footprint: f32) -> f32 {
 
 @compute @workgroup_size(64)
 fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
-    clouds = cloud_layer_params(sky_frame.params, layers);
+    clouds = cloud_layer_params(sky_frame.params);
     let at = id.y * 64u + id.x;
     let seed = frame_hash(at + 77u);
     let up = normalize(sky_frame.eye.xyz);

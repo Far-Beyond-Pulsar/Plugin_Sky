@@ -19,6 +19,8 @@ use common::{gpu, read, sun, Frames};
 const SLAB: &str = r#"//!use frame_sky
 //!use sky_layers
 @group(0) @binding(0) var<storage, read_write> out: array<vec4<f32>>;
+// The snippet's functions name it; none that reads it runs here.
+@group(0) @binding(1) var<storage, read> layers: SkyLayersFrame;
 const PATHS: u32 = 2048u;
 const LANES: u32 = 64u;
 var<workgroup> let_through: array<f32, LANES>;

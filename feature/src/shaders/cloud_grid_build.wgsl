@@ -75,8 +75,8 @@ fn ring_cell(wanted: f32, has: f32) -> f32 {
 @compute @workgroup_size(1)
 fn cloud_grid_resolve() {
     args = vec4<u32>(0u);
-    let c = cloud_layer_params(frame.params, layers);
-    let decks = select(0u, sky_decks(layers), sky_has_clouds(frame.planet, layers));
+    let c = cloud_layer_params(frame.params);
+    let decks = select(0u, sky_decks(), sky_has_clouds(frame.planet));
     if decks == 0u {
         cloud_light_grid.up.w = 0.0;
         return;
@@ -84,7 +84,7 @@ fn cloud_grid_resolve() {
     let eye = frame.eye.xyz;
     let r = length(eye);
     let u = eye / r;
-    let top = cloud_decks_span(frame.params, layers).y;
+    let top = cloud_decks_span(frame.params).y;
     var all = plan.rebuilt != 0u || cloud_light_grid.up.w != c.map_radius;
     if all || dot(u, cloud_light_grid.up.xyz) < CLOUD_GRID_ROAM {
         let east = normalize(cross(u, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(u.z) > 0.9)));
@@ -194,11 +194,11 @@ fn cell_place(ring: u32, at: vec2<u32>) -> vec2<f32> {
 fn level_deck(level: u32) -> CloudLayerParams {
     let at = f32(level % u32(CLOUD_GRID_LEVELS));
     for (var k = 0u; k < CLOUD_MORE_DECKS; k++) {
-        if !cloud_deck_on(layers, k) { continue; }
-        let c = cloud_deck_params(frame.params, layers, k);
+        if !cloud_deck_on(k) { continue; }
+        let c = cloud_deck_params(frame.params, k);
         if at < c.grid_first + c.grid_levels { return c; }
     }
-    return cloud_deck_params(frame.params, layers, CLOUD_MORE_DECKS);
+    return cloud_deck_params(frame.params, CLOUD_MORE_DECKS);
 }
 
 // The height of level `level` in deck `c`.
@@ -290,8 +290,8 @@ fn depth_of_others(c: CloudLayerParams, x: vec3<f32>, toward: vec3<f32>) -> f32 
     var depth = 0.0;
     if !c.among { return depth; }
     for (var k = 0u; k <= CLOUD_MORE_DECKS; k++) {
-        if k == c.deck || !cloud_deck_on(layers, k) { continue; }
-        let other = cloud_deck_params(frame.params, layers, k);
+        if k == c.deck || !cloud_deck_on(k) { continue; }
+        let other = cloud_deck_params(frame.params, k);
         let way = cloud_layer_segment(other, x, toward);
         let long = min(way.y - way.x, 1.0 / (other.inv_thickness * CLOUD_GRID_SLANT));
         if long <= 0.0 { continue; }

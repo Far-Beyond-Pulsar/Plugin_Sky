@@ -4,7 +4,9 @@
 // carried the clouds. The sky's resolve kernel writes them with the frame's
 // medium from the same atmosphere row (`AtmosphereRow`: the medium, then
 // these); only the sky's passes read them (`helio_pass_sky::SKY_LAYERS`,
-// `//!use sky_layers`).
+// `//!use sky_layers`), from a binding named `layers`. The functions here read
+// that binding and take no copy of it: a decks' table that a function gets by
+// value and reads by index is copied to slow memory for each pixel.
 
 // One more deck of clouds (`helio_pass_sky::CloudDeck`), over or under the cloud
 // layer: another substance that condenses at another height. Its weather and
@@ -348,23 +350,25 @@ fn cloud_lets_sun_through(albedo: vec3<f32>, along: f32, mu_s: f32) -> vec3<f32>
 
 // Whether the frame draws clouds; `planet` is `SkyFrame.planet` (a function
 // taking the whole frame by value fails to link on Adreno drivers).
-fn sky_has_clouds(planet: vec4<f32>, layers: SkyLayersFrame) -> bool {
+fn sky_has_clouds(planet: vec4<f32>) -> bool {
     return planet.w > 0.5 && layers.params.clouds_enabled != 0u
-        && (layers.params.cloud_cirrus > 0.0 || sky_decks(layers) > 0u);
+        && (layers.params.cloud_cirrus > 0.0 || sky_decks() > 0u);
 }
 
 // Whether the sky has deck `deck`: 0 the cloud layer, then `SkyLayers.cloud_decks`.
-fn cloud_deck_on(layers: SkyLayersFrame, deck: u32) -> bool {
-    let own = layers.params;
-    if deck == 0u { return own.cloud_coverage > 0.0 && own.cloud_extinction > 0.0 && own.cloud_top > own.cloud_bottom; }
-    let more = own.cloud_decks[deck - 1u];
+fn cloud_deck_on(deck: u32) -> bool {
+    if deck == 0u {
+        return layers.params.cloud_coverage > 0.0 && layers.params.cloud_extinction > 0.0
+            && layers.params.cloud_top > layers.params.cloud_bottom;
+    }
+    let more = layers.params.cloud_decks[deck - 1u];
     return more.coverage > 0.0 && more.extinction > 0.0 && more.top > more.bottom;
 }
 
 // How many decks of clouds the sky has.
-fn sky_decks(layers: SkyLayersFrame) -> u32 {
+fn sky_decks() -> u32 {
     var count = 0u;
-    for (var k = 0u; k <= CLOUD_MORE_DECKS; k++) { count += u32(cloud_deck_on(layers, k)); }
+    for (var k = 0u; k <= CLOUD_MORE_DECKS; k++) { count += u32(cloud_deck_on(k)); }
     return count;
 }
 
@@ -381,8 +385,8 @@ const CLOUD_MESO_RATIO: f32 = 1.618034;
 // 8^3 of the widest wisps.
 const CLOUD_DETAIL_TILE: f32 = 4.0;
 // The size of a deck's wisps (km): to its billows as the layer's are to its own.
-fn cloud_deck_wisps(own: SkyLayers, deck: CloudDeck) -> f32 {
-    return own.cloud_detail_scale * deck.shape_scale / max(own.cloud_shape_scale, 1e-3);
+fn cloud_deck_wisps(deck: CloudDeck) -> f32 {
+    return layers.params.cloud_detail_scale * deck.shape_scale / max(layers.params.cloud_shape_scale, 1e-3);
 }
 
 // How the groups', the billows' and the wisps' volumes are turned from the
