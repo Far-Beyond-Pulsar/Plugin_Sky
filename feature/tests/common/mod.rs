@@ -17,7 +17,7 @@ use helio_frame_api::color::SCENE_COLOR;
 use helio_frame_api::lighting::sun_transmittance;
 use helio_frame_api::sampling;
 use helio_light_api::{DirectionalLight, DirectionalLights, DIRECTIONAL_LIGHTS};
-use helio_pass_sky::{AtmospherePass, AtmosphereRow};
+use helio_pass_sky::{AtmospherePass, AtmosphereRow, CloudDrawing};
 
 pub struct Gpu {
     pub device: Arc<wgpu::Device>,
@@ -314,6 +314,19 @@ impl Frames {
         suns: &[DirectionalLight],
         add: impl FnOnce(&mut RenderGraph),
     ) -> Self {
+        Self::drawing(gpu, CloudDrawing::default(), row, eye_m, view, suns, add)
+    }
+
+    /// With the atmosphere's clouds drawn as `drawing` says.
+    pub fn drawing(
+        gpu: &'static Gpu,
+        drawing: CloudDrawing,
+        row: AtmosphereRow,
+        eye_m: f32,
+        view: View,
+        suns: &[DirectionalLight],
+        add: impl FnOnce(&mut RenderGraph),
+    ) -> Self {
         let lights = lights(suns);
         let camera = camera(view, glam::Vec3::Y * eye_m);
         let mut graph = RenderGraph::new(&gpu.device, &gpu.queue);
@@ -321,7 +334,7 @@ impl Frames {
         graph.add_pass(Box::new(sun_transmittance::MapsPass::new(maps.clone())));
         graph.add_pass(Box::new(AtmospherePass::shadowing(
             &gpu.device,
-            Default::default(),
+            drawing,
             maps,
         )));
         add(&mut graph);

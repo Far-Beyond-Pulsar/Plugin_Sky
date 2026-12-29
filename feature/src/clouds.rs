@@ -46,7 +46,11 @@
 //! ([`ATMOSPHERE_CLOUDS`], [`ATMOSPHERE_CLOUD_DEPTH`]). The atmosphere
 //! composite puts them behind geometry, with the air in front of them.
 
-use crate::CloudDrawing;
+use crate::light_grid::{
+    Clouds, LightGrid, ATMOSPHERE_CLOUD_LIGHT, ATMOSPHERE_CLOUD_LIGHT_GRID,
+    ATMOSPHERE_CLOUD_LIGHT_WEATHER, CLOUD_LIGHT_GRID_SNIPPET,
+};
+use crate::{CloudDrawing, CloudLighting};
 use bytemuck::{Pod, Zeroable};
 use helio_core::graph::ports::{
     Access, Buffer, Contract, Extent, Io, Opt, Port, PortDecl, Ports, Texture, TextureType, Value,
@@ -79,8 +83,10 @@ pub const CLOUDS_SNIPPET: helio_core::shader::ShaderSnippet =
 /// How light reaches the clouds and scatters in them
 /// (`shaders/cloud_light.wgsl`), and the networks it asks: the light of a sun
 /// and of the sky scattered more than once, fitted to path traced clouds
-/// (`tests/cloud_light_gpu.rs` makes both files). A shader takes all three.
-pub const CLOUD_LIGHT_SNIPPETS: [helio_core::shader::ShaderSnippet; 3] = [
+/// (`tests/cloud_light_gpu.rs` makes both files), and the grid they see the
+/// cloud by. A shader takes all four.
+pub const CLOUD_LIGHT_SNIPPETS: [helio_core::shader::ShaderSnippet; 4] = [
+    CLOUD_LIGHT_GRID_SNIPPET,
     helio_core::wgsl_snippet!("//!use cloud_light", "shaders/cloud_light.wgsl"),
     helio_core::wgsl_snippet!("//!use cloud_sun_network", "shaders/cloud_sun_network.wgsl"),
     helio_core::wgsl_snippet!("//!use cloud_sky_network", "shaders/cloud_sky_network.wgsl"),
@@ -136,7 +142,7 @@ pub const ATMOSPHERE_CLOUD_CHANGES: Contract<Buffer> = Contract::buffer(
 const CLOUD_CHANGES_BYTES: u64 = 32 + 32 * crate::changes::MOST as u64;
 
 /// A texture the clouds size themselves.
-const fn cloud_image(
+pub(crate) const fn cloud_image(
     name: &'static str,
     format: wgpu::TextureFormat,
     dim: wgpu::TextureViewDimension,
@@ -155,6 +161,9 @@ pub struct CloudVolumePorts {
     shape: Port<Texture>,
     detail: Port<Texture>,
     changes: Port<Buffer>,
+    light: Port<Texture>,
+    light_grid: Port<Buffer>,
+    light_weather: Port<Texture>,
 }
 
 impl Ports for CloudVolumePorts {
@@ -178,6 +187,15 @@ impl Ports for CloudVolumePorts {
             shape: io.publish("atmosphere_cloud_shape", ATMOSPHERE_CLOUD_SHAPE),
             detail: io.publish("atmosphere_cloud_detail", ATMOSPHERE_CLOUD_DETAIL),
             changes: io.publish("atmosphere_cloud_changes", ATMOSPHERE_CLOUD_CHANGES),
+            light: io.publish(ATMOSPHERE_CLOUD_LIGHT.name, ATMOSPHERE_CLOUD_LIGHT),
+            light_grid: io.publish(
+                ATMOSPHERE_CLOUD_LIGHT_GRID.name,
+                ATMOSPHERE_CLOUD_LIGHT_GRID,
+            ),
+            light_weather: io.publish(
+                ATMOSPHERE_CLOUD_LIGHT_WEATHER.name,
+                ATMOSPHERE_CLOUD_LIGHT_WEATHER,
+            ),
         }
     }
 }
@@ -196,6 +214,9 @@ pub struct CloudTracePorts {
     shape: Port<Texture>,
     detail: Port<Texture>,
     changes: Port<Buffer>,
+    light: Port<Texture>,
+    light_grid: Port<Buffer>,
+    light_weather: Port<Texture>,
     shadow_map: Port<Texture>,
     shadow_frame: Port<Buffer>,
     blue_noise: Port<Texture>,
@@ -226,6 +247,15 @@ impl Ports for CloudTracePorts {
             shape: io.read("atmosphere_cloud_shape", ATMOSPHERE_CLOUD_SHAPE),
             detail: io.read("atmosphere_cloud_detail", ATMOSPHERE_CLOUD_DETAIL),
             changes: io.read("atmosphere_cloud_changes", ATMOSPHERE_CLOUD_CHANGES),
+            light: io.read(ATMOSPHERE_CLOUD_LIGHT.name, ATMOSPHERE_CLOUD_LIGHT),
+            light_grid: io.read(
+                ATMOSPHERE_CLOUD_LIGHT_GRID.name,
+                ATMOSPHERE_CLOUD_LIGHT_GRID,
+            ),
+            light_weather: io.read(
+                ATMOSPHERE_CLOUD_LIGHT_WEATHER.name,
+                ATMOSPHERE_CLOUD_LIGHT_WEATHER,
+            ),
             shadow_map: io.read("sun_transmittance_map", sun_transmittance::MAP),
             shadow_frame: io.read("sun_transmittance_frame", sun_transmittance::FRAME),
             blue_noise: io.read("frame_sampling_scalar", sampling::SCALAR),
@@ -267,7 +297,7 @@ const CLOUD_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 const SKY_CAPTURE_DIRECTIONS: u64 = 256;
 const SKY_CAPTURE_BYTES: u64 = (SKY_CAPTURE_DIRECTIONS + 9) * 16;
 
-fn entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
@@ -276,7 +306,10 @@ fn entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn sampled(binding: u32, dimension: wgpu::TextureViewDimension) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn sampled(
+    binding: u32,
+    dimension: wgpu::TextureViewDimension,
+) -> wgpu::BindGroupLayoutEntry {
     entry(
         binding,
         wgpu::BindingType::Texture {
@@ -298,7 +331,7 @@ fn unfilterable(binding: u32) -> wgpu::BindGroupLayoutEntry {
     )
 }
 
-fn storage_texture(
+pub(crate) fn storage_texture(
     binding: u32,
     format: wgpu::TextureFormat,
     dimension: wgpu::TextureViewDimension,
@@ -313,7 +346,7 @@ fn storage_texture(
     )
 }
 
-fn buffer(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn buffer(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry {
     entry(
         binding,
         wgpu::BindingType::Buffer {
@@ -324,14 +357,14 @@ fn buffer(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEnt
     )
 }
 
-fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     entry(
         binding,
         wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
     )
 }
 
-fn compute_pipeline(
+pub(crate) fn compute_pipeline(
     device: &wgpu::Device,
     module: &wgpu::ShaderModule,
     layout: &wgpu::BindGroupLayout,
@@ -369,7 +402,7 @@ fn compute_pipeline_with(
     )
 }
 
-fn bind_group(
+pub(crate) fn bind_group(
     device: &wgpu::Device,
     label: &str,
     layout: &wgpu::BindGroupLayout,
@@ -477,6 +510,8 @@ pub(crate) struct CloudVolumes {
     frames: u32,
     changes: Changes,
     shadow: [Dispatch; 2],
+    /// The grid, made where networks light the clouds.
+    light_grid: (bool, LightGrid),
     sky_light: SkyLight,
 }
 
@@ -592,7 +627,7 @@ pub(crate) struct LightTables<'a> {
 
 /// The clouds' march, with its passes (`shaders/cloud_trace.wgsl`).
 fn trace_module(device: &wgpu::Device) -> wgpu::ShaderModule {
-    let [light, sun_network, sky_network] = CLOUD_LIGHT_SNIPPETS;
+    let [grid, light, sun_network, sky_network] = CLOUD_LIGHT_SNIPPETS;
     helio_core::shader::module_with(
         device,
         "Cloud trace",
@@ -601,6 +636,7 @@ fn trace_module(device: &wgpu::Device) -> wgpu::ShaderModule {
             SKY_SNIPPET,
             SKY_LAYERS_SNIPPET,
             CLOUDS_SNIPPET,
+            grid,
             light,
             sun_network,
             sky_network,
@@ -899,6 +935,19 @@ impl CloudVolumes {
                 groups: [(2 * HIGH_SIDE).div_ceil(8), HIGH_SIDE.div_ceil(8), 1],
             },
         ];
+        let light_grid = LightGrid::new(
+            device,
+            &Clouds {
+                frame,
+                layers,
+                changes: &changes.list,
+                plan,
+                planet_weather: &planet_weather,
+                weather: &weather,
+                shape: &shape,
+                detail: &detail,
+            },
+        );
         let read_only = wgpu::BufferBindingType::Storage { read_only: true };
         let light_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Clouds in the sky's light"),
@@ -918,6 +967,9 @@ impl CloudVolumes {
                 buffer(26, read_only),
                 buffer(30, wgpu::BufferBindingType::Storage { read_only: false }),
                 buffer(31, read_only),
+                sampled(32, d3),
+                buffer(33, read_only),
+                sampled(34, wgpu::TextureViewDimension::D2Array),
             ],
         });
         let params = trace_params(device);
@@ -957,6 +1009,9 @@ impl CloudVolumes {
                         (26, layers.as_entire_binding()),
                         (30, measured.as_entire_binding()),
                         (31, changes.list.as_entire_binding()),
+                        (32, view(&light_grid.light)),
+                        (33, light_grid.grid.as_entire_binding()),
+                        (34, view(&light_grid.weather)),
                     ],
                 ),
                 groups: [1; 3],
@@ -979,6 +1034,7 @@ impl CloudVolumes {
             frames: 0,
             changes,
             shadow,
+            light_grid: (drawing.lighting == CloudLighting::Network, light_grid),
             sky_light,
         }
     }
@@ -1075,6 +1131,9 @@ impl CloudVolumes {
         for dispatch in &self.shadow {
             run(steps, dispatch);
         }
+        if let (true, grid) = &self.light_grid {
+            grid.record(steps);
+        }
         if self.sky_light.on {
             run(steps, &self.sky_light.trace);
         }
@@ -1104,6 +1163,9 @@ impl CloudVolumes {
         ports.publish_view(io.shape, &self.shape);
         ports.publish_view(io.detail, &self.detail);
         ports.publish_buffer(io.changes, &self.changes.list);
+        ports.publish_view(io.light, &self.light_grid.1.light);
+        ports.publish_buffer(io.light_grid, &self.light_grid.1.grid);
+        ports.publish_view(io.light_weather, &self.light_grid.1.weather);
     }
 }
 
@@ -1249,6 +1311,9 @@ impl CloudTracePass {
                 sampled(25, wgpu::TextureViewDimension::Cube),
                 buffer(26, read_only),
                 buffer(31, read_only),
+                sampled(32, d3),
+                buffer(33, read_only),
+                sampled(34, wgpu::TextureViewDimension::D2Array),
                 entry(
                     28,
                     wgpu::BindingType::Texture {
@@ -1412,6 +1477,9 @@ impl RenderPass for CloudTracePass {
             shape,
             detail,
             changes,
+            light,
+            light_grid,
+            light_weather,
             shadow_map,
             shadow_frame,
             blue_noise,
@@ -1428,6 +1496,9 @@ impl RenderPass for CloudTracePass {
             ctx.view(self.io.shape),
             ctx.view(self.io.detail),
             ctx.buffer(self.io.changes),
+            ctx.view(self.io.light),
+            ctx.buffer(self.io.light_grid),
+            ctx.view(self.io.light_weather),
             ctx.view(self.io.shadow_map),
             ctx.buffer(self.io.shadow_frame),
             ctx.view(self.io.blue_noise),
@@ -1462,6 +1533,8 @@ impl RenderPass for CloudTracePass {
             weather.clone(),
             shape.clone(),
             detail.clone(),
+            light.clone(),
+            light_weather.clone(),
             blue_noise.clone(),
         ];
         let buffers = vec![
@@ -1470,6 +1543,7 @@ impl RenderPass for CloudTracePass {
             sky_table.clone(),
             layers.clone(),
             changes.clone(),
+            light_grid.clone(),
         ];
         if self
             .trace_group
@@ -1501,6 +1575,9 @@ impl RenderPass for CloudTracePass {
                     (26, layers.as_entire_binding()),
                     (28, view(blue_noise)),
                     (31, changes.as_entire_binding()),
+                    (32, view(light)),
+                    (33, light_grid.as_entire_binding()),
+                    (34, view(light_weather)),
                 ],
             );
             self.trace_group = Some((views, buffers, group));

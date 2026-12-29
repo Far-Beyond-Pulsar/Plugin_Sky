@@ -3,14 +3,14 @@
 //! what the clouds' networks are fitted and held to (`cloud_light_gpu.rs`).
 
 use helio_pass_sky::clouds::CLOUD_LIGHT_SNIPPETS;
-use helio_pass_sky::{AtmosphereRow, CloudLayer, PlanetWeather};
+use helio_pass_sky::{AtmosphereRow, CloudDrawing, CloudLayer, CloudLighting, PlanetWeather};
 
 use super::quadrature::Quadrature;
 use super::{gpu, read, sun, Frames, Gpu};
 
 /// How much light the droplets keep each time, in the truth: `TRUTH_ALBEDOS`.
 pub const ALBEDOS: [f32; 4] = [0.95, 0.99, 0.997, 0.9999];
-const ROWS: usize = 9;
+const ROWS: usize = 11;
 /// The first skies: the default clouds under a high, a middle and a low sun.
 pub const SHOWN: u32 = 3;
 const SHOWN_SUNS: [f32; SHOWN as usize] = [55.0, 25.0, 9.0];
@@ -34,6 +34,9 @@ impl Draws {
         low + (high - low) * self.next()
     }
 }
+
+/// Skies from this on have a low sun, the hardest to light by.
+const LOW: u32 = 256;
 
 /// Sky `index`: one of the [`SHOWN`], or any a level may author, small clouds
 /// too.
@@ -69,7 +72,10 @@ pub fn sky(index: u32) -> Sky {
             },
             ..CloudLayer::cumulus()
         },
-        sun: draws.between(5.0, 85.0),
+        sun: match index {
+            LOW.. => 5.0 + 20.0 * (index as f32 * 0.618_034).fract(),
+            _ => draws.between(5.0, 85.0),
+        },
     }
 }
 
@@ -77,8 +83,8 @@ pub fn sky(index: u32) -> Sky {
 /// more than once towards the eye for each of [`ALBEDOS`].
 #[derive(Clone, Copy, Debug)]
 pub struct Point {
-    pub sun_inputs: [f32; 12],
-    pub sky_inputs: [f32; 7],
+    pub sun_inputs: [f32; 16],
+    pub sky_inputs: [f32; 11],
     /// Of the sun, an even sky and an even ground.
     pub light: [[f32; 3]; 4],
     /// Of the sun scattered once, and what the march has for it.
@@ -91,10 +97,10 @@ pub struct Point {
 
 impl Point {
     /// The inputs under `albedo`: the last of the sun's, and of the sky's.
-    pub fn asked(&self, albedo: f32) -> ([f32; 12], [f32; 7]) {
+    pub fn asked(&self, albedo: f32) -> ([f32; 16], [f32; 11]) {
         let absorption = (1.0 - albedo).max(0.0).sqrt();
         let (mut sun, mut sky) = (self.sun_inputs, self.sky_inputs);
-        (sun[11], sky[6]) = (absorption, absorption);
+        (sun[15], sky[10]) = (absorption, absorption);
         (sun, sky)
     }
 }
@@ -125,7 +131,14 @@ impl CloudTruth {
             u64::from(groups) * 64 * ROWS as u64,
         );
         let (points, ran) = (traced.depth.clone(), traced.ran.clone());
-        let mut frames = Frames::new(gpu, row(&sky(0)), 2.0, &[light(&sky(0))], |graph| {
+        // With the grid that the networks light the clouds by.
+        let drawing = CloudDrawing {
+            lighting: CloudLighting::Network,
+            ..Default::default()
+        };
+        let (first, view) = (sky(0), super::View::default());
+        let suns = [light(&first)];
+        let mut frames = Frames::drawing(gpu, drawing, row(&first), 2.0, view, &suns, |graph| {
             graph.add_pass(Box::new(traced));
         });
         frames.until(|| ran.load(std::sync::atomic::Ordering::Acquire) > 0);
@@ -145,18 +158,18 @@ impl CloudTruth {
         }
         read(self.gpu, &self.points)
             .chunks(ROWS)
-            .filter(|rows| rows[8][3] >= 1.0)
+            .filter(|rows| rows[10][3] >= 1.0)
             .map(|rows| {
                 let flat = rows.as_flattened();
                 Point {
                     sun_inputs: std::array::from_fn(|k| flat[k]),
-                    sky_inputs: std::array::from_fn(|k| flat[12 + k]),
+                    sky_inputs: std::array::from_fn(|k| flat[16 + k]),
                     light: std::array::from_fn(|albedo| {
-                        std::array::from_fn(|from| rows[5 + from][albedo])
+                        std::array::from_fn(|from| rows[7 + from][albedo])
                     }),
-                    once: [rows[8][0], rows[8][1]],
-                    octaves: rows[8][2],
-                    noise: rows[8][3] - 1.0,
+                    once: [rows[10][0], rows[10][1]],
+                    octaves: rows[10][2],
+                    noise: rows[10][3] - 1.0,
                 }
             })
             .collect()

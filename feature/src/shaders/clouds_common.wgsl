@@ -102,6 +102,13 @@ struct CloudLayerParams {
     moon_gain: f32,
 }
 
+// `x` rounded up in steps of a factor of two's square root: each step is a
+// lattice of its own, which what is laid round the camera stays on until the
+// next (a step itself stays one, however the logarithm rounds).
+fn cloud_step_up(x: f32) -> f32 {
+    return exp2(ceil(log2(x) * 2.0 - 0.01) * 0.5);
+}
+
 fn cloud_logit(p: f32) -> f32 {
     let q = clamp(p, 1e-3, 1.0 - 1e-3);
     return log(q / (1.0 - q));

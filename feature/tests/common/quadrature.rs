@@ -13,6 +13,9 @@ use helio_pass_sky::clouds::{
     ATMOSPHERE_CLOUD_CHANGES, ATMOSPHERE_CLOUD_DETAIL, ATMOSPHERE_CLOUD_PLANET_WEATHER,
     ATMOSPHERE_CLOUD_SHAPE, ATMOSPHERE_CLOUD_WEATHER, CLOUDS_SNIPPET,
 };
+use helio_pass_sky::light_grid::{
+    ATMOSPHERE_CLOUD_LIGHT, ATMOSPHERE_CLOUD_LIGHT_GRID, ATMOSPHERE_CLOUD_LIGHT_WEATHER,
+};
 
 /// Points a row sums.
 const POINTS: u32 = 16;
@@ -60,11 +63,18 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 "#;
 
+/// What a kernel that lights the clouds reads besides.
+const LIGHT_GRID: &str = "\
+@group(0) @binding(15) var cloud_light: texture_3d<f32>;
+@group(0) @binding(16) var<storage, read> cloud_light_grid: CloudLightGrid;
+@group(0) @binding(17) var cloud_light_weather: texture_2d_array<f32>;
+";
+
 /// What of the sky the sum reads: its frame, its layers, what was done to the clouds,
-/// and their weather and noise.
+/// where their light grid lies, their weather and noise, and the grid.
 struct SkyPorts {
-    buffers: [Port<Buffer>; 3],
-    volumes: [Port<Texture>; 4],
+    buffers: [Port<Buffer>; 4],
+    volumes: [Port<Texture>; 6],
 }
 
 impl SkyPorts {
@@ -74,12 +84,18 @@ impl SkyPorts {
                 io.read(SKY_FRAME.name, SKY_FRAME),
                 io.read(SKY_LAYERS.name, SKY_LAYERS),
                 io.read(ATMOSPHERE_CLOUD_CHANGES.name, ATMOSPHERE_CLOUD_CHANGES),
+                io.read(
+                    ATMOSPHERE_CLOUD_LIGHT_GRID.name,
+                    ATMOSPHERE_CLOUD_LIGHT_GRID,
+                ),
             ],
             volumes: [
                 ATMOSPHERE_CLOUD_PLANET_WEATHER,
                 ATMOSPHERE_CLOUD_WEATHER,
                 ATMOSPHERE_CLOUD_SHAPE,
                 ATMOSPHERE_CLOUD_DETAIL,
+                ATMOSPHERE_CLOUD_LIGHT,
+                ATMOSPHERE_CLOUD_LIGHT_WEATHER,
             ]
             .map(|volume| io.read(volume.name, volume)),
         }
@@ -121,7 +137,7 @@ impl Quadrature {
     /// from the planet's centre).
     pub fn weather(device: &wgpu::Device, points: &wgpu::Buffer, ways: u32) -> Self {
         // The camera and the billows' noise.
-        let unused = &[4, 9, 10];
+        let unused = &[4, 9, 10, 15, 16, 17];
         Self {
             unused,
             ..Self::of(
@@ -149,8 +165,9 @@ impl Quadrature {
         let markers: String = snippets.iter().map(|s| format!("{}\n", s.marker)).collect();
         let source = format!(
             "{markers}{}\n@group(0) @binding(14) var<storage, read_write> depth: array<vec4<f32>>;\n\
-             {kernel}",
-            include_str!("../../src/shaders/cloud_rays.wgsl")
+             {}{kernel}",
+            include_str!("../../src/shaders/cloud_rays.wgsl"),
+            if snippets.is_empty() { "" } else { LIGHT_GRID },
         );
         let module = helio_core::shader::module_with(
             device,
@@ -203,7 +220,12 @@ impl Quadrature {
             groups,
             depth,
             ran: Arc::new(AtomicU32::new(0)),
-            unused: if rays.is_some() { &[] } else { &[4] },
+            unused: match (rays, snippets) {
+                (Some(_), []) => &[15, 16, 17],
+                (Some(_), _) => &[],
+                (None, []) => &[4, 15, 16, 17],
+                (None, _) => &[4],
+            },
         }
     }
 }
@@ -219,8 +241,8 @@ impl RenderPass for Quadrature {
         if !ctx.written(self.sky.buffers[0]) {
             return Ok(());
         }
-        let [frame, layers, changes] = self.sky.buffers.map(|port| ctx.buffer(port));
-        let textures = self.sky.volumes.map(|port| ctx.view(port));
+        let [frame, layers, changes, light_grid] = self.sky.buffers.map(|port| ctx.buffer(port));
+        let [noise @ .., light, light_weather] = self.sky.volumes.map(|port| ctx.view(port));
         let mut entries = vec![
             (4, ctx.camera.as_entire_binding()),
             (5, frame.as_entire_binding()),
@@ -228,11 +250,14 @@ impl RenderPass for Quadrature {
             (11, wgpu::BindingResource::Sampler(&self.sampler)),
             (13, changes.as_entire_binding()),
             (14, self.depth.as_entire_binding()),
+            (15, wgpu::BindingResource::TextureView(&light)),
+            (16, light_grid.as_entire_binding()),
+            (17, wgpu::BindingResource::TextureView(&light_weather)),
         ];
         if let Some(rays) = &self.rays {
             entries.push((1, rays.as_entire_binding()));
         }
-        for (binding, view) in (7..).zip(&textures) {
+        for (binding, view) in (7..).zip(&noise) {
             entries.push((binding, wgpu::BindingResource::TextureView(view)));
         }
         let entries: Vec<_> = entries

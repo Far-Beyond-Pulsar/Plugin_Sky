@@ -29,15 +29,13 @@ fn seen(lighting: CloudLighting, view: View, eye: Vec3, flown: Vec3) -> Vec<[f32
         ..CloudLayer::cumulus()
     });
     let suns = [sun(35.0, 30.0, [20.0; 3])];
-    let mut frames = Frames::seeing(gpu, row, eye.y, view, &suns, |graph| {
+    let drawing = CloudDrawing {
+        lighting,
+        ..Default::default()
+    };
+    let mut frames = Frames::drawing(gpu, drawing, row, eye.y, view, &suns, |graph| {
         graph.add_pass(Box::new(Noise::new(gpu, white)));
-        graph.add_pass(Box::new(CloudTracePass::drawing(
-            &gpu.device,
-            CloudDrawing {
-                lighting,
-                ..Default::default()
-            },
-        )));
+        graph.add_pass(Box::new(CloudTracePass::drawing(&gpu.device, drawing)));
         graph.add_pass(Box::new(AtmosphereCompositePass::new(
             &gpu.device,
             TARGET,

@@ -139,7 +139,7 @@ fn drawn_as(
         copied: copied.clone(),
         frames: frames.clone(),
     };
-    let mut drawn = Frames::seeing(gpu, row, eye, view, suns, |graph| {
+    let mut drawn = Frames::drawing(gpu, drawing, row, eye, view, suns, |graph| {
         graph.add_pass(Box::new(Noise::new(gpu, noise)));
         graph.add_pass(Box::new(CloudTracePass::drawing(device, drawing)));
         graph.add_pass(Box::new(copy));
@@ -454,7 +454,8 @@ fn the_networks_do_not_flicker() {
 }
 
 /// What the clouds cost by day where a view shows nothing but the sky, as many pixels as 1920x1080,
-/// for both ways to light them: medians of the graph's GPU times. A measurement, not a check.
+/// for both ways to light them: medians of the graph's GPU times, of the clouds' own pass and with
+/// the atmosphere's, which makes the grid the networks read. A measurement, not a check.
 #[test]
 #[ignore = "a measurement on a graphics card, run on demand"]
 fn what_the_clouds_light_costs() {
@@ -470,40 +471,46 @@ fn what_the_clouds_light_costs() {
             lighting,
             ..Default::default()
         };
-        let frames = Frames::seeing(gpu, row, EYE, view, &[sun], |graph| {
+        let frames = Frames::drawing(gpu, drawing, row, EYE, view, &[sun], |graph| {
             graph.add_pass(Box::new(Noise::new(gpu, white)));
             graph.add_pass(Box::new(CloudTracePass::drawing(&gpu.device, drawing)));
         });
         (lighting, frames, Vec::new())
     });
+    const PASSES: [&str; 2] = ["CloudTrace", "Atmosphere"];
     // By turns, for whatever else the card does.
     for round in 0..8 {
         for (_, frames, times) in &mut ways {
             for frame in 0..60 {
                 let time = frames.frame(|graph| {
-                    let timings = graph.profiler().get_gpu_timings().iter();
-                    let trace = timings.filter(|t| t.name == "CloudTrace");
-                    trace.map(|t| t.duration_ns as f64 / 1e6).sum::<f64>()
+                    let timings = graph.profiler().get_gpu_timings();
+                    PASSES.map(|pass| {
+                        let of = timings.iter().filter(|t| t.name == pass);
+                        of.map(|t| t.duration_ns as f64 / 1e6).sum::<f64>()
+                    })
                 });
                 gpu.device
                     .poll(wgpu::PollType::wait_indefinitely())
                     .unwrap();
-                if round > 0 && frame >= 20 && time > 0.0 {
+                if round > 0 && frame >= 20 && time[0] > 0.0 {
                     times.push(time);
                 }
             }
         }
     }
-    for (lighting, _, mut times) in ways {
+    for (lighting, _, times) in ways {
         assert!(!times.is_empty(), "no times of the clouds' pass");
-        times.sort_by(f64::total_cmp);
-        let at = |share: f64| times[((times.len() - 1) as f64 * share) as usize];
-        println!(
-            "{lighting:?}: CloudTrace {:.3} ms ({:.3} to {:.3}, {} frames)",
-            at(0.5),
-            at(0.1),
-            at(0.9),
-            times.len()
-        );
+        for (what, of) in [("the clouds", 1), ("with the atmosphere", 2)] {
+            let mut times: Vec<f64> = times.iter().map(|t| t[..of].iter().sum()).collect();
+            times.sort_by(f64::total_cmp);
+            let at = |share: f64| times[((times.len() - 1) as f64 * share) as usize];
+            println!(
+                "{lighting:?}, {what}: {:.3} ms ({:.3} to {:.3}, {} frames)",
+                at(0.5),
+                at(0.1),
+                at(0.9),
+                times.len()
+            );
+        }
     }
 }

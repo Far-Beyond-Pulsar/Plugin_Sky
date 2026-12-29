@@ -58,6 +58,7 @@ fn sky_shaders_validate() {
         CLOUD_LIGHT_SNIPPETS[0],
         CLOUD_LIGHT_SNIPPETS[1],
         CLOUD_LIGHT_SNIPPETS[2],
+        CLOUD_LIGHT_SNIPPETS[3],
         SKY_SNIPPET,
         SKY_LAYERS_SNIPPET,
         CLOUDS_SNIPPET,
@@ -97,6 +98,10 @@ fn sky_shaders_validate() {
         (
             "cloud_shadow_map",
             include_str!("../src/shaders/cloud_shadow_map.wgsl"),
+        ),
+        (
+            "cloud_grid_build",
+            include_str!("../src/shaders/cloud_grid_build.wgsl"),
         ),
         (
             "cloud_trace",

@@ -92,7 +92,7 @@ fn the_networks_light_the_clouds_as_path_traced() {
 fn fit_the_networks() {
     // Skies, 64 times `GROUPS` points in each, `PATHS` from a point: more
     // skies and points, not paths, as a fit averages the paths' noise.
-    const SKIES: u32 = 256;
+    const SKIES: u32 = 448;
     const GROUPS: u32 = 4;
     const PATHS: u32 = 64;
     let mut truth = CloudTruth::new(GROUPS, PATHS).expect("a GPU to trace the clouds on");
@@ -105,7 +105,7 @@ fn fit_the_networks() {
                 let (sun_asked, sky_asked) = point.asked(*albedo);
                 // A sun this low goes this many times the layer's thickness
                 // through it: low suns are the hardest, and few of the skies.
-                let way = 1.0 / sun_asked[9].abs().max(0.15);
+                let way = 1.0 / sun_asked[13].abs().max(0.15);
                 sun.push(index, &sun_asked, &light[..1], way);
                 above.push(index, &sky_asked, &light[1..], 1.0);
             }

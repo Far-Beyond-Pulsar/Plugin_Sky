@@ -1,0 +1,246 @@
+//!use frame_sky
+//!use sky_layers
+//!use atmosphere_clouds
+//!use cloud_grid
+// Makes the clouds' light grid (`cloud_grid.wgsl`): each frame a
+// sixteenth of it, a block of eight levels of one of its squares, or more where
+// the camera or a light moves fast, and all of it when the clouds are others.
+//
+// `cloud_grid_resolve` places the squares and says which blocks are made.
+// `cloud_grid_density` writes the clouds' density and weather there,
+// `cloud_grid_mean` the density's mips; `cloud_grid_light` follows each light from every cell through that
+// density, in steps as wide as they are long, and `cloud_grid_light_mean` takes
+// the mips of what it finds. Any block can be made at any time: none waits for
+// the light of another.
+
+@group(0) @binding(0) var<storage, read> frame: SkyFrame;
+@group(0) @binding(1) var<storage, read> layers: SkyLayersFrame;
+@group(0) @binding(2) var<storage, read> cloud_changes: CloudChanges;
+@group(0) @binding(3) var cloud_planet_weather: texture_cube<f32>;
+@group(0) @binding(4) var cloud_weather: texture_3d<f32>;
+@group(0) @binding(5) var cloud_shape: texture_3d<f32>;
+@group(0) @binding(6) var cloud_detail: texture_3d<f32>;
+@group(0) @binding(7) var cloud_noise_sampler: sampler;
+@group(0) @binding(8) var<storage, read_write> cloud_light_grid: CloudLightGrid;
+@group(0) @binding(9) var<storage, read_write> args: array<vec4<u32>, CLOUD_GRID_STEPS>;
+@group(0) @binding(10) var<storage, read> plan: SkyPlan;
+// The density: its high and low eight bits, which a filter weighs alike.
+@group(0) @binding(11) var density_out: texture_storage_3d<rgba8unorm, write>;
+@group(0) @binding(12) var density: texture_3d<f32>;
+@group(0) @binding(13) var light_out: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(14) var finer: texture_3d<f32>;
+@group(0) @binding(15) var weather_out: texture_storage_2d_array<rgba16float, write>;
+
+// Sizes of a dispatch over the blocks: the density's columns, the light's
+// cells, and each mip's.
+const CLOUD_GRID_STEPS: u32 = 5u;
+const CLOUD_GRID_BLOCK: u32 = 8u;
+const CLOUD_GRID_BLOCKS: u32 = 16u;
+// A square's half side at least (layer thicknesses): its cells are then as
+// wide as they are high.
+const CLOUD_GRID_NEAR: f32 = 4.0;
+// How far from `up` (a cosine) the camera goes before the map is laid anew.
+const CLOUD_GRID_ROAM: f32 = 0.995;
+// A block a frame is enough while the camera moves less than half a cell and
+// no light turns more than this (radians).
+const CLOUD_GRID_TURN: f32 = 5e-4;
+// Steps towards a light, whose lengths grow with their place, and towards the
+// sky. A light lower than CLOUD_GRID_SLANT (a sine) goes no longer way.
+const CLOUD_GRID_LIGHT_STEPS: u32 = 12u;
+const CLOUD_GRID_SKY_STEPS: u32 = 5u;
+const CLOUD_GRID_SLANT: f32 = 0.15;
+
+fn packed(d: f32) -> vec4<f32> {
+    let whole = clamp(d, 0.0, 1.0) * 255.0;
+    return vec4<f32>(floor(whole) / 255.0, fract(whole), 0.0, 0.0);
+}
+fn unpacked(t: vec4<f32>) -> f32 { return t.x + t.y / 255.0; }
+
+// The cell (km) of a square that wants `wanted`: in steps, and the one it
+// `has` while that is near, or the camera on a step's edge would lay it anew
+// each frame.
+fn ring_cell(wanted: f32, has: f32) -> f32 {
+    if has >= wanted && has <= 1.7 * wanted { return has; }
+    return cloud_step_up(wanted);
+}
+
+@compute @workgroup_size(1)
+fn cloud_grid_resolve() {
+    for (var i = 0u; i < CLOUD_GRID_STEPS; i++) { args[i] = vec4<u32>(0u); }
+    let c = cloud_layer_params(frame.params, layers);
+    if !sky_has_clouds(frame.planet, layers) || !c.covered {
+        cloud_light_grid.up.w = 0.0;
+        return;
+    }
+    let eye = frame.eye.xyz;
+    let r = length(eye);
+    let u = eye / r;
+    var all = plan.rebuilt != 0u || cloud_light_grid.up.w != c.inner;
+    if all || dot(u, cloud_light_grid.up.xyz) < CLOUD_GRID_ROAM {
+        let east = normalize(cross(u, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(u.z) > 0.9)));
+        cloud_light_grid.up = vec4<f32>(u, c.inner);
+        cloud_light_grid.east = vec4<f32>(east, 0.0);
+        cloud_light_grid.north = vec4<f32>(cross(u, east), 0.0);
+        all = true;
+    }
+
+    // The squares: the first about the camera and what a view from high up
+    // looks down on, the last out to the horizon of the layer's top.
+    let place = cloud_grid_place(c, eye).xy;
+    let half = 0.5 * CLOUD_GRID_SIDE;
+    let near = max(CLOUD_GRID_NEAR / c.inv_thickness, r - c.outer) / half;
+    let horizon = sqrt(max(r * r - c.planet_radius * c.planet_radius, 0.0))
+        + sqrt(max(c.outer * c.outer - c.planet_radius * c.planet_radius, 0.0));
+    let far = max(min(horizon / CLOUD_GRID_FADE.y, 2.0 * c.inner) / half, near);
+    var first = CLOUD_GRID_BLOCKS;
+    var end = 0u;
+    var moved = 0.0;
+    for (var i = 0u; i < CLOUD_GRID_RINGS; i++) {
+        let held = cloud_light_grid.rings[i];
+        let share = f32(i) / f32(CLOUD_GRID_RINGS - 1u);
+        let cell = ring_cell(near * pow(far / near, share), select(held.z, 0.0, all));
+        let centre = floor(place / cell);
+        cloud_light_grid.rings[i] = vec4<f32>(centre, cell, 0.0);
+        if cell != held.z || all {
+            first = min(first, i * CLOUD_GRID_BLOCKS / CLOUD_GRID_RINGS);
+            end = (i + 1u) * CLOUD_GRID_BLOCKS / CLOUD_GRID_RINGS;
+        } else {
+            let by = abs(centre - held.xy);
+            moved = max(moved, max(by.x, by.y));
+        }
+    }
+
+    // The two brightest lights.
+    var lights = array<vec4<f32>, CLOUD_GRID_LIGHTS>(vec4<f32>(0.0, 0.0, 0.0, -1.0), vec4<f32>(0.0, 0.0, 0.0, -1.0));
+    var bright = vec2<f32>(0.0);
+    for (var i = 0u; i < frame.directional_light_count.x; i++) {
+        let toward = frame.directional_lights[i * 3u].xyz;
+        let power = dot(frame.directional_lights[i * 3u + 1u].rgb, vec3<f32>(1.0));
+        if power > bright.x {
+            lights[1] = lights[0];
+            lights[0] = vec4<f32>(toward, f32(i));
+            bright = vec2<f32>(power, bright.x);
+        } else if power > bright.y {
+            lights[1] = vec4<f32>(toward, f32(i));
+            bright.y = power;
+        }
+    }
+    var turned = 0.0;
+    for (var i = 0u; i < CLOUD_GRID_LIGHTS; i++) {
+        let held = cloud_light_grid.lights[i];
+        if held.w != lights[i].w { turned = 1.0; }
+        turned = max(turned, length(held.xyz - lights[i].xyz));
+        cloud_light_grid.lights[i] = lights[i];
+    }
+
+    var count = 0u;
+    if end > first {
+        count = end - first;
+    } else {
+        first = cloud_light_grid.blocks.z % CLOUD_GRID_BLOCKS;
+        let pace = max(max(2.0 * moved, turned / CLOUD_GRID_TURN), 1.0);
+        count = u32(min(ceil(pace), f32(CLOUD_GRID_BLOCKS)));
+        if count == CLOUD_GRID_BLOCKS { first = 0u; }
+        count = min(count, CLOUD_GRID_BLOCKS - first);
+    }
+    cloud_light_grid.blocks = vec4<u32>(first, count, first + count, 0u);
+    let side = u32(CLOUD_GRID_SIDE) / 8u;
+    args[0] = vec4<u32>(side, side, count, 0u);
+    args[1] = vec4<u32>(side, side, count * CLOUD_GRID_BLOCK, 0u);
+    for (var mip = 1u; mip < CLOUD_GRID_STEPS - 1u; mip++) {
+        args[1u + mip] = vec4<u32>(side >> mip, side >> mip, count * (CLOUD_GRID_BLOCK >> mip), 0u);
+    }
+}
+
+// The first level of the frame's blocks, in mip `mip`.
+fn first_level(mip: u32) -> u32 { return (cloud_light_grid.blocks.x * CLOUD_GRID_BLOCK) >> mip; }
+
+// The place on the map of texel `at` of square `ring`: the cell it holds of
+// those about the square's centre.
+fn cell_place(ring: u32, at: vec2<u32>) -> vec2<f32> {
+    let r = cloud_light_grid.rings[ring];
+    let low = r.xy - 0.5 * CLOUD_GRID_SIDE;
+    let from_low = vec2<f32>(at) - low;
+    let cell = low + from_low - CLOUD_GRID_SIDE * floor(from_low / CLOUD_GRID_SIDE);
+    return (cell + 0.5) * r.z;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cloud_grid_density(@builtin(global_invocation_id) id: vec3<u32>) {
+    let c = cloud_layer_params(frame.params, layers);
+    let from_level = first_level(0u) + id.z * CLOUD_GRID_BLOCK;
+    let ring = from_level / u32(CLOUD_GRID_LEVELS);
+    let up = cloud_grid_up(c, cell_place(ring, id.xy));
+    let footprint = cloud_light_grid.rings[ring].z;
+    var weather = vec2<f32>(0.0);
+    if up.w > 0.0 { weather = cloud_weather_at(c, up.xyz * c.inner, footprint); }
+    textureStore(weather_out, id.xy, ring, vec4<f32>(weather, 0.0, 0.0));
+    for (var k = 0u; k < CLOUD_GRID_BLOCK; k++) {
+        let level = from_level + k;
+        let h = (f32(level % u32(CLOUD_GRID_LEVELS)) + 0.5) / CLOUD_GRID_LEVELS;
+        let x = up.xyz * (c.inner + h / c.inv_thickness);
+        textureStore(density_out, vec3<u32>(id.xy, level), packed(cloud_density_under(c, x, h, weather, footprint, true)));
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cloud_grid_mean(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(density_out);
+    let at = vec3<u32>(id.xy, id.z + first_level(firstTrailingBit(u32(CLOUD_GRID_SIDE) / size.x)));
+    let mean = textureSampleLevel(finer, cloud_noise_sampler, (vec3<f32>(at) + 0.5) / vec3<f32>(size), 0.0);
+    textureStore(density_out, at, packed(unpacked(mean)));
+}
+
+// The optical depth from `x`, `way` km along `toward`.
+fn depth_along(c: CloudLayerParams, x: vec3<f32>, toward: vec3<f32>, way: f32, count: u32) -> f32 {
+    var travelled = 0.0;
+    var sum = 0.0;
+    for (var j = 1u; j <= count; j++) {
+        let part = f32(j) / f32(count);
+        let to = way * part * part;
+        let step = to - travelled;
+        let place = cloud_grid_place(c, x + toward * (travelled + 0.5 * step));
+        sum += unpacked(cloud_grid_at(density, place, 0.3 * step)) * step;
+        travelled = to;
+    }
+    return sum * c.extinction;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cloud_grid_light(@builtin(global_invocation_id) id: vec3<u32>) {
+    let c = cloud_layer_params(frame.params, layers);
+    let level = first_level(0u) + id.z;
+    let ring = level / u32(CLOUD_GRID_LEVELS);
+    let up = cloud_grid_up(c, cell_place(ring, id.xy));
+    let h = (f32(level % u32(CLOUD_GRID_LEVELS)) + 0.5) / CLOUD_GRID_LEVELS;
+    let x = up.xyz * (c.inner + h / c.inv_thickness);
+    var out = vec4<f32>(0.0, 1.0, 1.0, 1.0);
+    if up.w > 0.0 {
+        out.x = unpacked(textureLoad(density, vec3<u32>(id.xy, level), 0));
+        for (var i = 0u; i < CLOUD_GRID_LIGHTS; i++) {
+            let light = cloud_light_grid.lights[i];
+            if light.w < 0.0 { continue; }
+            let sine = dot(up.xyz, light.xyz);
+            let way = select(h, 1.0 - h, sine > 0.0) / (c.inv_thickness * max(abs(sine), CLOUD_GRID_SLANT));
+            out[1u + i] = exp(-depth_along(c, x, light.xyz, way, CLOUD_GRID_LIGHT_STEPS));
+        }
+        out.w = cloud_sky_open(depth_along(c, x, up.xyz, (1.0 - h) / c.inv_thickness, CLOUD_GRID_SKY_STEPS));
+    }
+    textureStore(light_out, vec3<u32>(id.xy, level), out);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cloud_grid_light_mean(@builtin(global_invocation_id) id: vec3<u32>) {
+    let mip = firstTrailingBit(u32(CLOUD_GRID_SIDE) / textureDimensions(light_out).x);
+    let at = vec3<u32>(id.xy, id.z + first_level(mip));
+    var sum = vec4<f32>(0.0);
+    var whole = 0.0;
+    for (var k = 0u; k < 8u; k++) {
+        let cell = textureLoad(finer, 2u * at + (vec3<u32>(k, k >> 1u, k >> 2u) & vec3<u32>(1u)), 0);
+        // Where there is no cloud at all, all alike.
+        let weight = cell.x + 1e-4;
+        sum += vec4<f32>(weight, weight * cell.yzw);
+        whole += cell.x;
+    }
+    textureStore(light_out, at, vec4<f32>(whole / 8.0, sum.yzw / sum.x));
+}

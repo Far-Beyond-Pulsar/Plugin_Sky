@@ -42,13 +42,6 @@ override CLOUD_SHADOW_STEPS: u32 = 40u;
 // the weather covers the sky.
 const CLOUD_SHADOW_FAR_DENSITY: f32 = 0.25;
 
-// `x` rounded up in steps of a factor of two's square root: each step is a
-// lattice of its own, which the texels stay on until the next (a step itself
-// stays one, however the logarithm rounds).
-fn cascade_step(x: f32) -> f32 {
-    return exp2(ceil(log2(x) * 2.0 - 0.01) * 0.5);
-}
-
 // The near cascade for a camera `height` km up. x: half its extent (km), as far
 // as the view looks down on while its texels (`side` across) resolve the
 // billows; past that the weather's cover, the far cascade's, is what shows of
@@ -60,7 +53,7 @@ fn near_cascade(c: CloudLayerParams, height: f32) -> vec2<f32> {
     let billows = max(0.125 * SUN_HIGH_SIDE / c.inv_shape, CLOUD_SHADOW_HALF_KM);
     let wanted = max(CLOUD_SHADOW_HALF_HEIGHTS * height, CLOUD_SHADOW_HALF_KM);
     let covers = min(billows / wanted, 1.0);
-    return vec2<f32>(min(min(cascade_step(wanted), billows), c.outer), covers * covers);
+    return vec2<f32>(min(min(cloud_step_up(wanted), billows), c.outer), covers * covers);
 }
 
 @compute @workgroup_size(1)
@@ -83,7 +76,7 @@ fn cloud_shadow_resolve() {
         + sqrt(max(c.outer * c.outer - c.planet_radius * c.planet_radius, 0.0));
     let largest = max(c.outer, near);
     let reach = min(max(horizon, near * CLOUD_SHADOW_FAR_MIN), largest);
-    let far = min(cascade_step(reach), largest);
+    let far = min(cloud_step_up(reach), largest);
     var maps = sun_maps_placed(eye, frame.sun.xyz, near, far, SUN_HIGH_SIDE, 0.0);
     maps.right.w = near_shown.y;
     let texel = 2.0 * near / SUN_HIGH_SIDE;
