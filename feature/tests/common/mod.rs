@@ -254,11 +254,14 @@ impl Default for View {
 /// What the frames are drawn into.
 pub const TARGET: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// The camera of `view` at `eye` (metres), at rest.
-fn camera(view: View, eye: glam::Vec3) -> GpuCameraUniforms {
+/// The camera of `view` at `eye` (metres), at rest, its picture moved by
+/// `jitter` pixels (y down).
+fn camera(view: View, eye: glam::Vec3, jitter: [f32; 2]) -> GpuCameraUniforms {
     let mut camera = GpuCameraUniforms::zeroed();
     let from_world = glam::Mat4::from_rotation_x(-view.pitch) * glam::Mat4::from_translation(-eye);
-    let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(view.fov_y, 1.0, 0.1);
+    let jitter = glam::Vec2::from(jitter) * glam::vec2(2.0, -2.0) / view.side as f32;
+    let proj = glam::Mat4::from_translation(jitter.extend(0.0))
+        * glam::camera::rh::proj::directx::perspective_infinite_reverse(view.fov_y, 1.0, 0.1);
     let view_proj = proj * from_world;
     camera.view = from_world.to_cols_array();
     camera.proj = proj.to_cols_array();
@@ -266,6 +269,7 @@ fn camera(view: View, eye: glam::Vec3) -> GpuCameraUniforms {
     camera.prev_view_proj = camera.view_proj;
     camera.inv_view_proj = view_proj.inverse().to_cols_array();
     camera.position_near = eye.extend(0.1).to_array();
+    camera.jitter_frame = [jitter.x, jitter.y, 0.0, 0.0];
     camera
 }
 
@@ -285,7 +289,8 @@ fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4<f32> {
 @fragment
 fn fs(@builtin(position) at: vec4<f32>) -> @builtin(frag_depth) f32 {
     let ndc = vec2<f32>(at.x, -at.y) / size.y * 2.0 + vec2<f32>(-1.0, 1.0);
-    let ahead = vec3<f32>(ndc.x / camera.proj[0][0], ndc.y / camera.proj[1][1], -1.0);
+    let ahead = vec3<f32>(
+        (ndc.x + camera.proj[2][0]) / camera.proj[0][0], (ndc.y + camera.proj[2][1]) / camera.proj[1][1], -1.0);
     let towards = transpose(mat3x3<f32>(camera.view[0].xyz, camera.view[1].xyz, camera.view[2].xyz))
         * ahead;
     // Kilometres: a planet's radius squared in metres is more than a f32 holds.
@@ -348,7 +353,7 @@ impl Frames {
         add: impl FnOnce(&mut RenderGraph),
     ) -> Self {
         let lights = lights(suns);
-        let camera = camera(view, glam::Vec3::Y * eye_m);
+        let camera = camera(view, glam::Vec3::Y * eye_m, [0.0; 2]);
         let mut graph = RenderGraph::new(&gpu.device, &gpu.queue);
         let wind = storage(gpu, "wind", &[0; wind::FRAME_BYTES as usize]);
         graph.add_pass(Box::new(Blows::new(wind.clone())));
@@ -464,7 +469,18 @@ impl Frames {
     /// Puts the eye at `eye` (metres) for the next frame: it moved there since
     /// the last one.
     pub fn move_to(&mut self, eye: glam::Vec3) {
-        let mut camera = camera(self.view, eye);
+        self.place(eye, [0.0; 2]);
+    }
+
+    /// Moves the next frame's picture by `jitter` pixels (y down), as the
+    /// frame's own jitter does.
+    pub fn shake(&mut self, jitter: [f32; 2]) {
+        let [x, y, z, _] = self.input.camera_data.position_near;
+        self.place(glam::vec3(x, y, z), jitter);
+    }
+
+    fn place(&mut self, eye: glam::Vec3, jitter: [f32; 2]) {
+        let mut camera = camera(self.view, eye, jitter);
         camera.prev_view_proj = self.input.camera_data.view_proj;
         self.input.camera_data = camera;
         let bytes = bytemuck::bytes_of(&camera);

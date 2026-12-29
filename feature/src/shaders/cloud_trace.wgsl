@@ -45,7 +45,8 @@ struct TraceParams {
     frame: u32,
     // Non-zero when last frame's output is this frame's history.
     history: u32,
-    _pad: vec2<u32>,
+    // The camera's jitter last frame (NDC).
+    previous_jitter: vec2<f32>,
 }
 
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
@@ -152,12 +153,31 @@ fn footprint_depth(p: vec2<u32>) -> f32 {
 }
 
 // The view ray (unit, world) through the centre of half-resolution pixel
-// `p`, and its length per unit of view depth.
+// `p`, and its length per unit of view depth. The clouds' picture, like every
+// medium's, lies on the unjittered screen: a still view's pixel is one ray,
+// and what it holds is where that ray says.
 fn pixel_ray(p: vec2<u32>) -> vec4<f32> {
-    let uv = (vec2<f32>(p) + 0.5) / vec2<f32>(params.half);
-    let ray = sky_view_ray(cameras[0].view, cameras[0].proj, helio_uv_to_ndc(uv));
+    return ray_at(vec2<f32>(p) + 0.5);
+}
+
+// The same through the point `at` (pixels).
+fn ray_at(at: vec2<f32>) -> vec4<f32> {
+    let uv = at / vec2<f32>(params.half);
+    let ray = sky_view_ray(cameras[0].view, cameras[0].proj, helio_uv_to_ndc(uv) + cameras[0].jitter_frame.xy);
     let len = length(ray);
     return vec4<f32>(ray / len, len);
+}
+
+// How far (km) along `d` clouds are that are `front` along `other`, a way near
+// it: as high up. From space the ground falls away between two pixels by more
+// than clouds are high, and one's distance is over or under the other's clouds.
+fn front_along(d: vec3<f32>, other: vec3<f32>, front: f32) -> f32 {
+    let up = normalize(sky_frame.eye.xyz + other * front);
+    let sinks = dot(other, up);
+    let mine = dot(d, up);
+    // Along the clouds the height says nothing of how far they are.
+    if sinks * mine <= 0.0 || abs(mine) < 0.02 { return front; }
+    return front * clamp(sinks / mine, 0.5, 2.0);
 }
 
 // The distance (km) geometry under depth `depth` lies along a ray of
@@ -227,7 +247,7 @@ fn cloud_decks_under(c: CloudLayerParams) -> vec3<f32> {
             let deck = cloud_deck_params(sky_frame.params, k);
             if deck.inner <= over || deck.inner >= next { continue; }
             next = deck.inner;
-            share = cloud_logistic(deck.coverage_logit);
+            share = deck.coverage;
             albedo = deck.albedo;
         }
         if share <= 0.0 { break; }
@@ -272,6 +292,11 @@ struct CloudSeen {
     depth_sum: f32,
     weight_sum: f32,
 }
+
+// A ray that so little comes through ends. What it did not look through hides the
+// rest: a hundredth of the sun is brighter than any cloud before it. So this much
+// is none, and what is more is as much less of all.
+const CLOUD_ENOUGH: f32 = 0.01;
 
 // Something `t` km away before what is still to be seen: its light and what it
 // lets through.
@@ -371,14 +396,52 @@ fn march_deck(
         (*seen).depth_sum += t * weight;
         (*seen).weight_sum += weight;
         (*seen).transmittance *= step_t;
-        if (*seen).transmittance < 0.01 { break; }
+        if (*seen).transmittance < CLOUD_ENOUGH { break; }
     }
+}
+
+// The air along `d` from `t0` to `t1` km under every light, step by step.
+// `shaded`: in the clouds' shadow, as the aerial volume's is.
+fn air_before(d: vec3<f32>, t0: f32, t1: f32, shaded: bool) -> Scattering {
+    let eye = sky_frame.eye.xyz;
+    let air = sky_aerial_air(sky_frame.params, layers.params.aerial_extra_density);
+    var out = Scattering(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(0.0));
+    for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
+        let sun = sky_frame.directional_lights[i * 3u].xyz;
+        let energy = sky_frame.directional_lights[i * 3u + 1u].rgb;
+        // The shadow map holds the first light's.
+        if i > 0u || !shaded {
+            let all = sky_integrate(air, sun, transmittance_lut, multi_scattering_lut, lut_sampler,
+                eye, d, t0, t1, CLOUD_SPACE_AIR_STEPS, false);
+            out.radiance += all.radiance * energy;
+            if i == 0u { out.transmittance = all.transmittance; }
+            continue;
+        }
+        let dt = (t1 - t0) / CLOUD_SPACE_AIR_STEPS;
+        for (var k = 0.0; k < CLOUD_SPACE_AIR_STEPS; k += 1.0) {
+            let t = t0 + k * dt;
+            let part = sky_integrate(air, sun, transmittance_lut, multi_scattering_lut, lut_sampler,
+                eye, d, t, t + dt, 1.0, false);
+            var radiance = part.radiance;
+            let ahead = d * (t + 0.5 * dt);
+            let lit = sun_transmittance_high(ahead * 1000.0);
+            if lit < 1.0 {
+                let r = length(eye + ahead);
+                let mu_s = max(dot((eye + ahead) / r, sun), 0.0);
+                let sunlight = sky_sun_transmittance_lut(air, transmittance_lut, lut_sampler, r, mu_s);
+                radiance = air_under_clouds(air, r, mu_s, sunlight, lit, part);
+            }
+            out.radiance += out.transmittance * radiance * energy;
+            out.transmittance *= part.transmittance;
+        }
+    }
+    return out;
 }
 
 // The clouds along `d` as far as `limit`. `pixel_angle`: radians between
 // neighbouring rays, for the noise's mips. `on_screen`: `uv` is where the ray
 // crosses the view, and the air in front is the aerial volume's; else it is
-// integrated along the ray.
+// integrated along the ray, in the clouds' shadow too.
 //
 // The decks one after the other, the nearest first. Where two overlap, what
 // gets through both is exact, and the nearer one's light is taken whole before
@@ -412,29 +475,24 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
         begins[k] = CLOUD_NOWHERE;
         let c = cloud_deck_params(sky_frame.params, k);
         march_deck(&seen, c, cloud_layer_segment(c, eye, d), d, limit, jitter, pixel_angle);
-        if seen.transmittance < 0.01 { break; }
+        if seen.transmittance < CLOUD_ENOUGH { break; }
     }
     if cirrus {
         see_sheet(&seen, trace_cirrus(layer, d, cirrus_t, cirrus_t * pixel_angle), cirrus_t);
     }
     if seen.weight_sum <= 0.0 { return out; }
+    seen.transmittance = max(seen.transmittance - CLOUD_ENOUGH, 0.0) / (1.0 - CLOUD_ENOUGH);
+    seen.radiance /= 1.0 - CLOUD_ENOUGH;
     out.front = seen.depth_sum / seen.weight_sum;
     // The air between the eye and the clouds' front.
     var air_radiance: vec3<f32>;
     var air_transmittance: vec3<f32>;
     if !on_screen || length(eye) > sky_frame.params.top_radius {
         let air_segment = sky_segment(sky_frame.params, eye, d, false);
-        air_radiance = vec3<f32>(0.0);
-        air_transmittance = vec3<f32>(1.0);
-        let thick = sky_aerial_air(sky_frame.params, layers.params.aerial_extra_density);
-        for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
-            let base = i * 3u;
-            let air = sky_integrate(thick, sky_frame.directional_lights[base].xyz,
-                transmittance_lut, multi_scattering_lut, lut_sampler, eye, d, air_segment.x,
-                max(min(out.front, air_segment.y), air_segment.x), CLOUD_SPACE_AIR_STEPS, false);
-            air_radiance += air.radiance * sky_frame.directional_lights[base + 1u].rgb;
-            if i == 0u { air_transmittance = air.transmittance; }
-        }
+        let front = max(min(out.front, air_segment.y), air_segment.x);
+        let air = air_before(d, air_segment.x, front, !on_screen);
+        air_radiance = air.radiance;
+        air_transmittance = air.transmittance;
     } else {
         let reach = sky_aerial_reach(sky_frame);
         air_radiance = aerial_perspective_at(aerial_lut, lut_sampler, uv, out.front, reach).rgb;
@@ -638,11 +696,17 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
     let fw = select(bil, cw, cw_sum > 1e-4) * vec4<f32>(c00.a, c10.a, c01.a, c11.a);
     let opacity_sum = fw.x + fw.y + fw.z + fw.w;
     var placed = opacity_sum > 1e-4;
-    let interp_front = select(
-        limit,
-        dot(fw, vec4<f32>(td00.x, td10.x, td01.x, td11.x)) / max(opacity_sum, 1e-6),
-        placed,
-    );
+    let fronts = vec4<f32>(td00.x, td10.x, td01.x, td11.x);
+    var interp_front = limit;
+    if placed {
+        interp_front = 0.0;
+        for (var k = 0; k < 4; k++) {
+            if fw[k] <= 0.0 { continue; }
+            let q = clamp(base + vec2<i32>(k & 1, k >> 1), vec2<i32>(0), vec2<i32>(params.quarter) - 1);
+            let there = ray_at(vec2<f32>(vec2<u32>(q) * 2u + params.sub) + 0.5);
+            interp_front += fw[k] / opacity_sum * front_along(ray.xyz, there.xyz, fronts[k]);
+        }
+    }
     let traced = all(p % 2u == params.sub);
     var current = interp_color;
     var front = interp_front;
@@ -708,7 +772,7 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
     let seen_at = min(select(nearest, front, placed), min(limit, 1.0e4));
     let world = camera.position_near.xyz + ray.xyz * (seen_at * 1000.0);
     let clip = camera.prev_view_proj * vec4<f32>(world, 1.0);
-    let prev_uv = helio_ndc_to_uv(clip.xy / clip.w);
+    let prev_uv = helio_ndc_to_uv(clip.xy / clip.w - params.previous_jitter);
     let valid = params.history != 0u && clip.w > 0.0 && all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv <= vec2<f32>(1.0));
     var color = current;
     var out_front = front;
@@ -736,21 +800,24 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
             let bw = select(1.0 - h_f.x, h_f.x, o.x == 1) * select(1.0 - h_f.y, h_f.y, o.y == 1);
             let compat = cloud_limit_match(limit, hd.y);
             compat_sum += bw * compat;
-            if compat > 0.0 && hd.x < CLOUD_UNLIMITED * 0.98 {
-                h_front_sum += bw * compat * hd.x;
-                h_front_w += bw * compat;
+            // What holds no clouds has no front.
+            let placed_w = bw * compat * textureLoad(history_color, hq, 0).a;
+            if placed_w > 1e-6 && hd.x < CLOUD_UNLIMITED * 0.98 {
+                let there = ray_at(vec2<f32>(p) + 0.5 + (vec2<f32>(hq) + 0.5 - prev_uv * vec2<f32>(history_size)));
+                h_front_sum += placed_w * front_along(ray.xyz, there.xyz, hd.x);
+                h_front_w += placed_w;
             }
         }
         if compat_sum >= 0.1 {
-            // A pixel that reprojects onto itself (give or take the camera's
-            // jitter, half a pixel here) sees what it saw: the box holds only
+            // A pixel that reprojects onto itself (give or take half a pixel)
+            // sees what it saw: the box holds only
             // this frame's rays round it, and clipping the average of many
             // frames to them makes a still sky flicker. The clip comes in as
             // the pixel moves, whole at one and a half pixels.
             let kept = textureSampleLevel(history_color, lut_sampler, prev_uv, 0.0);
             let motion = length(prev_uv * vec2<f32>(history_size) - (vec2<f32>(p) + 0.5));
             let history = mix(kept, clamp(kept, box_min, box_max), saturate(motion - 0.5));
-            let history_front = select(front, h_front_sum / max(h_front_w, 1e-6), h_front_w > 1e-4);
+            let history_front = select(front, h_front_sum / max(h_front_w, 1e-6), h_front_w > 1e-6);
             let keep = select(CLOUD_HISTORY_NONTRACED_WEIGHT, CLOUD_HISTORY_WEIGHT, traced) * compat_sum;
             color = mix(current, history, keep);
             // Fronts blend with the same temporal weights as colour. The limit

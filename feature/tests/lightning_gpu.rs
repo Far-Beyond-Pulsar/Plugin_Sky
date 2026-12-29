@@ -39,10 +39,8 @@ fn night(strikes: &[(&str, FlashRow)]) -> Vec<Vec<[f32; 4]>> {
     let gpu = gpu().expect("checked by the caller");
     let row = AtmosphereRow::earth().with_clouds(CloudLayer {
         coverage: 0.9,
-        weather: PlanetWeather {
-            seed: 2,
-            ..PlanetWeather::earth()
-        },
+        // Clouds stand by the flash whatever the planet's weather is there.
+        weather: PlanetWeather::calm(),
         ..CloudLayer::cumulus()
     });
     let view = View {

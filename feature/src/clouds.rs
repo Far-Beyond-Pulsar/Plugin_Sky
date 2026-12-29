@@ -10,7 +10,8 @@
 //! scales and the clouds' own: a map of the planet's circulation and
 //! synoptic systems (`shaders/cloud_planet_weather.wgsl`: bands by
 //! latitude, cyclones, fronts, highs, regimes from stratocumulus decks to
-//! cumulus fields, and cirrus), then mesoscale cells, then the groups the
+//! cumulus fields, and cirrus; and the pattern of all sizes from there to the
+//! mesoscale, as strong as real clouds' is), then mesoscale cells, then the groups the
 //! cumulus gather in, so the cover reads as weather from orbit and nothing
 //! repeats; every scale's noise keeps the spread its mips hide, so the
 //! share of sky it covers holds at any distance. They are lit by the sun
@@ -282,7 +283,7 @@ impl Ports for CloudTracePorts {
 const WEATHER_SIDE: u32 = 64;
 /// Texels along each side of each face of the planet's weather: about 20 km
 /// on Earth, finer than its finest scale.
-const PLANET_WEATHER_SIDE: u32 = 512;
+pub(crate) const PLANET_WEATHER_SIDE: u32 = 512;
 const PLANET_WEATHER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// While the weather evolves, each frame refreshes every this-many-th row
 /// of the planet's weather.
@@ -972,6 +973,8 @@ impl CloudVolumes {
                 sampler_entry(10),
                 sampler_entry(11),
                 buffer(12, wgpu::BufferBindingType::Uniform),
+                buffer(21, wgpu::BufferBindingType::Uniform),
+                sampled(22, wgpu::TextureViewDimension::D2),
                 sampled(25, wgpu::TextureViewDimension::CubeArray),
                 buffer(26, read_only),
                 buffer(30, wgpu::BufferBindingType::Storage { read_only: false }),
@@ -1015,6 +1018,8 @@ impl CloudVolumes {
                         (10, wgpu::BindingResource::Sampler(&sampler)),
                         (11, wgpu::BindingResource::Sampler(&lut_sampler(device))),
                         (12, params.as_entire_binding()),
+                        (21, sun.frame.as_entire_binding()),
+                        (22, view(&sun.map)),
                         (25, view(&planet_weather)),
                         (26, layers.as_entire_binding()),
                         (30, measured.as_entire_binding()),
@@ -1187,7 +1192,7 @@ struct TraceParams {
     sub: [u32; 2],
     frame: u32,
     history: u32,
-    _pad: [u32; 2],
+    previous_jitter: [f32; 2],
 }
 
 /// The traced pixel of each 2x2 block, frame by frame.
@@ -1277,6 +1282,8 @@ pub struct CloudTracePass {
     history: bool,
     /// The camera-cut count of the last frame prepared.
     cut_count: u32,
+    /// The camera's jitter in the last frame drawn (NDC).
+    jitter: [f32; 2],
     xr_mode: bool,
     active: bool,
 }
@@ -1319,6 +1326,8 @@ impl CloudTracePass {
                 buffer(12, wgpu::BufferBindingType::Uniform),
                 storage_texture(13, CLOUD_FORMAT, d2),
                 storage_texture(14, CLOUD_DEPTH_FORMAT, d2),
+                buffer(21, wgpu::BufferBindingType::Uniform),
+                sampled(22, d2),
                 sampled(25, wgpu::TextureViewDimension::CubeArray),
                 buffer(26, read_only),
                 buffer(31, read_only),
@@ -1426,6 +1435,7 @@ impl CloudTracePass {
             frame: 0,
             history: false,
             cut_count: 0,
+            jitter: [0.0; 2],
             xr_mode: false,
             active: false,
         }
@@ -1532,6 +1542,7 @@ impl RenderPass for CloudTracePass {
         };
         self.frame += 1;
         let current = self.current();
+        let [x, y, ..] = ctx.camera_data.jitter_frame;
         let params = TraceParams {
             full: targets.full,
             half: targets.half,
@@ -1539,7 +1550,7 @@ impl RenderPass for CloudTracePass {
             sub: SUB_PIXELS[(self.frame % 4) as usize],
             frame: self.frame as u32,
             history: u32::from(self.history),
-            _pad: [0; 2],
+            previous_jitter: std::mem::replace(&mut self.jitter, [x, y]),
         };
         ctx.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
 
@@ -1556,6 +1567,7 @@ impl RenderPass for CloudTracePass {
             light.clone(),
             light_weather.clone(),
             blue_noise.clone(),
+            shadow_map.clone(),
         ];
         let buffers = vec![
             ctx.camera.clone(),
@@ -1564,6 +1576,7 @@ impl RenderPass for CloudTracePass {
             layers.clone(),
             changes.clone(),
             light_grid.clone(),
+            shadow_frame.clone(),
         ];
         if self
             .trace_group
@@ -1592,6 +1605,8 @@ impl RenderPass for CloudTracePass {
                     (12, self.params.as_entire_binding()),
                     (13, view(&targets.trace_color)),
                     (14, view(&targets.trace_depth)),
+                    (21, shadow_frame.as_entire_binding()),
+                    (22, view(shadow_map)),
                     (25, view(planet_weather)),
                     (26, layers.as_entire_binding()),
                     (28, view(blue_noise)),

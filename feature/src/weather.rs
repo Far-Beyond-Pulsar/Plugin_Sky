@@ -10,12 +10,16 @@ use std::f32::consts::PI;
 
 use glam::{DMat3, DVec3, Mat3, Quat, Vec3, Vec3Swizzles};
 
+use crate::clouds::PLANET_WEATHER_SIDE;
 use crate::volume::{volume, FIELD};
-use crate::weather_map::{Region, WeatherMap};
+use crate::weather_map::WeatherMap;
 use crate::AtmosphereRow;
 
 const CLOUD_WEATHER_CONTRAST: f32 = 2.0;
 const CLOUD_SHARE_LIMIT: f32 = 2.6;
+const CLOUD_FIELD_LOGITS: f32 = 1.6;
+const PATTERN_OCTAVES: u32 = 5;
+const PATTERN_GAIN: f32 = 0.793_700_5;
 const CLOUD_REGIME_SPAN: f32 = 0.9;
 const CLOUD_MESO_SHARE: f32 = 0.6;
 const CLOUD_CELLS_SHARE: f32 = 0.65;
@@ -53,8 +57,8 @@ pub struct Carried {
 pub struct Weather {
     /// How likely a cloud is there: 0 a clear sky, 1 clouds without gaps.
     pub cover: f32,
-    /// The mean of that over the country round it, whose clouds have their gaps
-    /// and edges here and there.
+    /// The mean of that over the country hundreds of kilometres round it, whose
+    /// clouds have their gaps and edges here and there.
     pub around: f32,
     /// Their form: 0 a flat sheet, 1 heaps that fill the layer.
     pub kind: f32,
@@ -110,10 +114,31 @@ pub fn deck_over(
     let apart = (DVec3::new(0.7549, 0.5698, 0.3247) * deck as f64).fract();
     let up = up.try_normalize().unwrap_or(DVec3::Y);
     let anchor = up * f64::from(sky.bottom_radius + bottom);
-    let planet = match regions {
-        Some((map, later)) => map.at(up, later).into(),
-        None => planet_weather(sky, carried.phase, up.as_vec3()),
-    };
+    // The passes blend the four texels of the planet's map round a place, and so
+    // does this: a front is as soft here.
+    let mut planet = Standing::default();
+    for (part, towards) in texels(up.as_vec3()) {
+        let there = match regions {
+            Some((map, later)) => {
+                let (region, pattern) = map.at(towards.as_dvec3(), later, sky.bottom_radius);
+                PlanetWeather {
+                    anomalies: region.anomalies,
+                    regime: region.regime,
+                    open: region.open,
+                    lift: region.lift,
+                    pattern,
+                }
+            }
+            None => planet_weather(sky, carried.phase, towards),
+        };
+        let anomaly = there.anomalies[deck.min(2)];
+        let told = told(coverage, anomaly);
+        planet.told += part * told;
+        planet.share += part * patterned(sky, told, there.pattern);
+        planet.regime += part * there.regime;
+        planet.open += part * there.open;
+        planet.lift += part * there.lift;
+    }
 
     let k = 2.0 * planet.open - 1.0;
     let (weight, open) = (CLOUD_CELLS_SHARE * k.abs(), k > 0.0);
@@ -151,12 +176,11 @@ pub fn deck_over(
     let mean = meso_share * meso_field(noise_mean, cells_mean) + groups_share * noise_mean;
     let spread = meso_share.powi(2) * 0.52 * whole + (groups_share * noise_spread).powi(2);
     let sigma = spread.max(1e-8).sqrt();
-    let share = (logit(coverage) + CLOUD_WEATHER_CONTRAST * planet.anomalies[deck.min(2)])
-        .clamp(-CLOUD_SHARE_LIMIT, CLOUD_SHARE_LIMIT);
+    let share = planet.share;
     let s = CLOUD_EDGE * spread.sqrt();
-    let x = 1.6 * (q - mean) / s + (sigma / s) * share;
+    let x = CLOUD_FIELD_LOGITS * (q - mean) / s + (sigma / s) * share;
     // The mean of `cover` over all that the field is, which is spread like a bell.
-    let mean_share = share / CLOUD_EDGE.hypot(1.0);
+    let mean_share = planet.told / CLOUD_EDGE.hypot(1.0);
     let logistic = |x: f32| 1.0 / (1.0 + (-x.clamp(-30.0, 30.0)).exp());
     Weather {
         cover: logistic(x),
@@ -166,6 +190,63 @@ pub fn deck_over(
         // The other decks' bases are where their rows have them.
         lift: if deck == 0 { planet.lift } else { 0.0 },
     }
+}
+
+/// The planet's weather as its map has it at a place.
+#[derive(Default)]
+struct Standing {
+    /// The share of the sky that the weather covers in the region, and what of it
+    /// is there with the pattern, as logits.
+    told: f32,
+    share: f32,
+    regime: f32,
+    open: f32,
+    lift: f32,
+}
+
+/// The four texels of the planet's map that a look towards `n` blends: how much of
+/// each, and the direction that it is of (`cube_direction`).
+fn texels(n: Vec3) -> [(f32, Vec3); 4] {
+    let size = n.abs();
+    // The face's axis first, then the two along it.
+    let along = if size.x >= size.y && size.x >= size.z {
+        [0, 1, 2]
+    } else if size.y >= size.z {
+        [1, 2, 0]
+    } else {
+        [2, 0, 1]
+    };
+    let [axis, u, v] = along;
+    let side = PLANET_WEATHER_SIDE as f32;
+    let at = [u, v].map(|k| (n[k] / size[axis] + 1.0) * 0.5 * side - 0.5);
+    std::array::from_fn(|i| {
+        let corner = [i & 1, i >> 1];
+        let mut towards = Vec3::ZERO;
+        towards[axis] = n[axis].signum();
+        let mut part = 1.0;
+        for (k, along) in [u, v].into_iter().enumerate() {
+            let first = at[k].floor();
+            towards[along] = (first + corner[k] as f32 + 0.5) / side * 2.0 - 1.0;
+            part *= [1.0 - (at[k] - first), at[k] - first][corner[k]];
+        }
+        (part, towards.normalize())
+    })
+}
+
+/// The share of the sky that clouds of a mean `coverage` have where the weather's
+/// anomaly is `anomaly`, as its logit.
+fn told(coverage: f32, anomaly: f32) -> f32 {
+    let own = logit(coverage);
+    let limit = CLOUD_SHARE_LIMIT.max(own.abs());
+    (own + CLOUD_WEATHER_CONTRAST * anomaly).clamp(-limit, limit)
+}
+
+/// The same of a place where the `pattern` is.
+fn patterned(sky: &AtmosphereRow, told: f32, pattern: Pattern) -> f32 {
+    let sizes = (pattern.long / sky.cloud_mesoscale_scale.max(1e-3)).powf(2.0 / 3.0);
+    let strength = CLOUD_FIELD_LOGITS * (sizes - 1.0).max(0.0).sqrt() * pattern.shows;
+    let apart = (1.0 + strength * strength * 3.0 / (PI * PI)).sqrt();
+    told * apart + strength * pattern.value
 }
 
 fn logit(p: f32) -> f32 {
@@ -234,17 +315,17 @@ struct PlanetWeather {
     regime: f32,
     open: f32,
     lift: f32,
+    pattern: Pattern,
 }
 
-impl From<Region> for PlanetWeather {
-    fn from(region: Region) -> Self {
-        Self {
-            anomalies: region.anomalies,
-            regime: region.regime,
-            open: region.open,
-            lift: region.lift,
-        }
-    }
+/// The clouds between the weather's systems and the mesoscale's cells at a place.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Pattern {
+    pub value: f32,
+    /// How much of it there is: 0 to 1.
+    pub shows: f32,
+    /// Its longest waves (km).
+    pub long: f32,
 }
 
 fn planet_weather(sky: &AtmosphereRow, phase: f64, n: Vec3) -> PlanetWeather {
@@ -274,6 +355,7 @@ fn planet_weather(sky: &AtmosphereRow, phase: f64, n: Vec3) -> PlanetWeather {
         return weather;
     }
     let trades = weather_at(&w, turned(turn), tropics);
+    let value = lerp(weather.pattern.value, trades.pattern.value, tropics);
     PlanetWeather {
         anomalies: std::array::from_fn(|i| {
             lerp(weather.anomalies[i], trades.anomalies[i], tropics)
@@ -281,6 +363,10 @@ fn planet_weather(sky: &AtmosphereRow, phase: f64, n: Vec3) -> PlanetWeather {
         regime: lerp(weather.regime, trades.regime, tropics),
         open: lerp(weather.open, trades.open, tropics),
         lift: 0.0,
+        pattern: Pattern {
+            value,
+            ..weather.pattern
+        },
     }
 }
 
@@ -388,30 +474,27 @@ fn weather_at(w: &Planet, n: Vec3, tropics: f32) -> PlanetWeather {
     let polar = smoothstep(last, w.cell_latitude * w.cells, lat.abs()) * w.circulation;
     let ridge = 1.0 - gradient_noise(s.warped * (shell * 1.4), w.seed.wrapping_add(601)).abs();
     let fronts = ridge.powi(4) * (s.cyclone * 1.5).clamp(0.0, 1.0);
-    let synoptic = fbm(s.warped * shell, 4, w.seed.wrapping_add(701));
-    let regional = noise(shell * 3.0, 3, 801);
-    let local = noise(shell * 8.0, 2, 851);
     let decks = smoothstep(0.05, 0.35, noise(shell * 0.7, 3, 901))
         * (-band).clamp(0.0, 1.0)
         * (1.0 - tropics)
         + polar * 0.6;
     let convergence = band.clamp(0.0, 1.0) * tropics;
-    let variety =
-        (0.45 * synoptic + 0.45 * regional + 0.3 * local) * w.storminess.max(0.5 * w.circulation);
-    let anomaly =
-        0.55 * band * (1.0 - polar * 0.5) + 0.6 * decks - 0.9 * s.pressure + 1.1 * fronts + variety
-            - 3.0 * s.eye;
+    let anomaly = 0.55 * band * (1.0 - polar * 0.5) + 0.6 * decks - 0.9 * s.pressure + 1.1 * fronts
+        - 3.0 * s.eye;
     let stratiform = (fronts * 1.6 + (-s.pressure).clamp(0.0, 1.0) * 0.6)
         .max(decks)
         .clamp(0.0, 1.0);
-    let convective = (convergence + s.cold * 0.8 + variety.clamp(0.0, 1.0) * 0.3).clamp(0.0, 1.0);
+    let convective = (convergence + s.cold * 0.8).clamp(0.0, 1.0);
     PlanetWeather {
         anomalies: [anomaly; 3],
         regime: (0.5 + 0.5 * convective - 0.5 * stratiform).clamp(0.0, 1.0),
-        open: (0.5 + 0.7 * s.cold + 0.4 * convergence - 0.7 * decks
-            + 0.3 * regional * w.storminess)
-            .clamp(0.0, 1.0),
+        open: (0.5 + 0.7 * s.cold + 0.4 * convergence - 0.7 * decks).clamp(0.0, 1.0),
         lift: 0.0,
+        pattern: Pattern {
+            value: pattern_at(s.warped, shell, w.seed.wrapping_add(701)),
+            shows: w.storminess.max(0.5 * w.circulation),
+            long: w.synoptic,
+        },
     }
 }
 
@@ -422,7 +505,20 @@ pub(crate) fn gradient_noise(p: Vec3, seed: u32) -> f32 {
     })
 }
 
-pub(crate) fn fbm(p: Vec3, octaves: u32, seed: u32) -> f32 {
+pub(crate) fn pattern_at(from: Vec3, waves: f32, seed: u32) -> f32 {
+    let mut p = from * waves;
+    let ridge = 1.0 - (gradient_noise(p * 1.7, seed.wrapping_add(77)).abs() * 2.2).min(1.0);
+    let (mut sum, mut power, mut amplitude) = (0.0, 0.0f32, 1.0f32);
+    for octave in 0..PATTERN_OCTAVES {
+        sum += gradient_noise(p, seed.wrapping_add(octave * 101)) * amplitude;
+        power += amplitude * amplitude;
+        amplitude *= PATTERN_GAIN;
+        p = OCTAVE_TURN * p * 2.0;
+    }
+    (sum / power.sqrt() + 0.5 * (ridge - 0.483)) / 0.35
+}
+
+fn fbm(p: Vec3, octaves: u32, seed: u32) -> f32 {
     let (mut sum, mut total, mut amplitude, mut q) = (0.0, 0.0, 0.5, p);
     for octave in 0..octaves {
         sum += gradient_noise(q, seed.wrapping_add(octave * 101)) * amplitude;
@@ -544,6 +640,85 @@ mod tests {
         assert!((was.cover - is.cover).abs() < 0.02, "{was:?} {is:?}");
         let far = over(&sky, &still, None, there);
         assert!((far.cover - was.cover).abs() > 1e-4, "{far:?}");
+    }
+
+    /// The texels round a place are close to it, and blend to it.
+    #[test]
+    fn a_place_is_between_its_texels() {
+        for up in ups(2000).map(|up| up.as_vec3()) {
+            let texels = texels(up);
+            assert!((texels.iter().map(|(part, _)| part).sum::<f32>() - 1.0).abs() < 1e-5);
+            let blended: Vec3 = texels.iter().map(|(part, at)| *part * *at).sum();
+            assert!(blended.distance(up) < 1e-4, "{up}: {texels:?}");
+        }
+    }
+
+    /// `count` directions, evenly all over a sphere.
+    fn ups(count: u32) -> impl Iterator<Item = DVec3> {
+        (0..count).map(move |i| {
+            let z = (f64::from(i) + 0.5) / f64::from(count) * 2.0 - 1.0;
+            let (a, s) = (f64::from(i) * 2.399_963, (1.0 - z * z).sqrt());
+            DVec3::new(s * a.cos(), z, s * a.sin())
+        })
+    }
+
+    #[test]
+    fn a_pattern_takes_as_much_as_it_gives() {
+        for seed in [0, 7] {
+            let at = |up: DVec3| f64::from(pattern_at(up.as_vec3(), 8.5, seed));
+            let mean = ups(20_000).map(at).sum::<f64>() / 20_000.0;
+            let square = ups(20_000).map(|up| at(up).powi(2)).sum::<f64>() / 20_000.0;
+            assert!(mean.abs() < 0.1, "{mean}");
+            assert!((square.sqrt() - 1.0).abs() < 0.1, "{square}");
+        }
+    }
+
+    /// Clouds come in all sizes: areas hundreds of kilometres wide are each much
+    /// cloudier or clearer than the next. The planet has as much of them as it was
+    /// asked for all the same.
+    #[test]
+    fn there_are_clouds_between_the_storms_and_the_cells() {
+        let sky = AtmosphereRow::earth();
+        // The pattern alone, as strong as it gets: no storms, no belts.
+        let pattern = |up: DVec3| {
+            let pattern = Pattern {
+                value: pattern_at(up.as_vec3(), 4.24, 3),
+                shows: 1.0,
+                long: 1500.0,
+            };
+            let share = patterned(&sky, told(0.45, 0.0), pattern);
+            1.0 / (1.0 + (-share / CLOUD_EDGE.hypot(1.0)).exp())
+        };
+        let covers: Vec<f32> = ups(4000).map(pattern).collect();
+        let mean = covers.iter().sum::<f32>() / covers.len() as f32;
+        assert!((mean - 0.45).abs() < 0.04, "{mean}");
+        let whole = covers.iter().filter(|cover| (*cover - 0.5).abs() > 0.4);
+        assert!(whole.count() * 2 > covers.len());
+    }
+
+    /// The weather leaves gaps in the clouds that it gathers, not in a sky that is
+    /// closed by itself, and a sky with next to no clouds stays that clear.
+    #[test]
+    fn a_closed_sky_has_no_gaps() {
+        let cover = |sky: AtmosphereRow| {
+            let ups = (0..1000).map(|i| {
+                let (z, a) = ((f64::from(i) + 0.5) / 500.0 - 1.0, f64::from(i) * 2.399_963);
+                let s = (1.0 - z * z).sqrt();
+                DVec3::new(s * a.cos(), z, s * a.sin())
+            });
+            ups.map(|up| over(&sky, &Carried::default(), None, up).cover)
+                .collect::<Vec<_>>()
+        };
+        let closed = cover(AtmosphereRow::venus());
+        let least = closed.iter().copied().fold(1.0, f32::min);
+        assert!(least > 0.8, "{least}");
+
+        let mut layer = crate::CloudLayer::cumulus();
+        layer.weather = crate::PlanetWeather::calm();
+        layer.coverage = 0.01;
+        let clear = cover(AtmosphereRow::earth().with_clouds(layer));
+        let mean = clear.iter().sum::<f32>() / clear.len() as f32;
+        assert!(mean < 0.03, "{mean}");
     }
 
     #[test]

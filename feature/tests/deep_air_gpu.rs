@@ -6,10 +6,10 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Texture};
+use helio_core::graph::ports::{Buffer, Contract, Io, Port, PortDecl, Texture};
 use helio_core::{PassContext, PortReads, RenderPass, Result as HelioResult};
 use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_SNIPPET, SKY_VIEW};
-use helio_pass_sky::atmosphere::ATMOSPHERE_TRANSMITTANCE;
+use helio_pass_sky::atmosphere::{ATMOSPHERE_MULTI_SCATTERING, ATMOSPHERE_TRANSMITTANCE};
 use helio_pass_sky::AtmosphereRow;
 
 mod common;
@@ -136,10 +136,46 @@ fn paths(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 "#;
 
+/// The sky as the pass draws it, then marched for that very direction: down the
+/// sun's side from `ABOVE` degrees over the horizon to as far under it.
+const COLUMN_WGSL: &str = r#"//!use frame_sky
+@group(0) @binding(0) var<storage, read> sky_frame: SkyFrame;
+@group(0) @binding(1) var sky_view_lut: texture_2d<f32>;
+@group(0) @binding(2) var transmittance_lut: texture_2d<f32>;
+@group(0) @binding(3) var lut_sampler: sampler;
+@group(0) @binding(4) var<storage, read_write> out: array<vec4<f32>>;
+@group(0) @binding(5) var multi_scattering_lut: texture_2d<f32>;
+
+@compute @workgroup_size(64)
+fn paths(@builtin(global_invocation_id) id: vec3<u32>) {
+    let p = sky_frame.params;
+    let o = sky_frame.eye.xyz;
+    let r = length(o);
+    let sun = sky_frame.directional_lights[0].xyz;
+    let share = (f32(id.x) + 0.5) / f32(arrayLength(&out) / 2u);
+    let zenith = horizon_zenith(p, r) + radians(ABOVE) * (2.0 * share - 1.0);
+    let azimuth = 0.7;
+    let d = sky_view_basis(o / r, sun)
+        * vec3<f32>(sin(zenith) * cos(azimuth), cos(zenith), sin(zenith) * sin(azimuth));
+    let drawn = textureSampleLevel(sky_view_lut, lut_sampler, sky_view_uv(p, r, zenith, azimuth), 0.0).rgb;
+    let segment = sky_segment(p, o, d, true);
+    let s = sky_integrate(p, sun, transmittance_lut, multi_scattering_lut, lut_sampler, o, d,
+        segment.x, segment.y, 32.0, true);
+    var marched = s.radiance;
+    if segment.z > 0.5 {
+        marched += s.transmittance * p.ground_albedo * sky_ground_light(p, transmittance_lut,
+            multi_scattering_lut, lut_sampler, dot(normalize(o + d * segment.y), sun));
+    }
+    marched *= sky_frame.directional_lights[1].xyz;
+    out[2u * id.x] = vec4<f32>(drawn, zenith);
+    out[2u * id.x + 1u] = vec4<f32>(marched, out[2u * id.x + 1u].w + 1.0);
+}
+"#;
+
 struct Paths {
     decls: Vec<PortDecl>,
     frame: Port<Buffer>,
-    images: [Port<Texture>; 2],
+    images: Vec<Port<Texture>>,
     pipeline: wgpu::ComputePipeline,
     sampler: wgpu::Sampler,
     out: wgpu::Buffer,
@@ -158,18 +194,20 @@ impl RenderPass for Paths {
             return Ok(());
         }
         let frame = ctx.buffer(self.frame);
-        let [view, transmittance] = self.images.map(|image| ctx.view(image));
+        let images: Vec<_> = self.images.iter().map(|&image| ctx.view(image)).collect();
         let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let mut entries = vec![
+            entry(0, frame.as_entire_binding()),
+            entry(3, wgpu::BindingResource::Sampler(&self.sampler)),
+            entry(4, self.out.as_entire_binding()),
+        ];
+        for (view, binding) in images.iter().zip([1, 2, 5]) {
+            entries.push(entry(binding, wgpu::BindingResource::TextureView(view)));
+        }
         let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Air paths"),
             layout: &self.pipeline.get_bind_group_layout(0),
-            entries: &[
-                entry(0, frame.as_entire_binding()),
-                entry(1, wgpu::BindingResource::TextureView(&view)),
-                entry(2, wgpu::BindingResource::TextureView(&transmittance)),
-                entry(3, wgpu::BindingResource::Sampler(&self.sampler)),
-                entry(4, self.out.as_entire_binding()),
-            ],
+            entries: &entries,
         });
         let mut cmds = ctx.compute_cmds();
         let mut pass = cmds.begin_compute_pass(&Default::default());
@@ -181,14 +219,19 @@ impl RenderPass for Paths {
     }
 }
 
-/// The mean light over the sky and over the ground as the pass draws it, as a
-/// share of the path traced one, for each channel; then how far a direction is off on
-/// average, as a share of the mean.
-fn drawn(row: AtmosphereRow, eye_km: f32, elevation: f32) -> ([[f32; 3]; 2], f32) {
+/// For each direction of `kernel`: the sky that the pass draws, then what the
+/// kernel makes of it over `rounds` frames.
+fn directions(
+    row: AtmosphereRow,
+    eye_km: f32,
+    elevation: f32,
+    kernel: &str,
+    also: &[Contract<Texture>],
+    rounds: u32,
+) -> Vec<[[f32; 4]; 2]> {
     let gpu = gpu().expect("checked by the caller");
     let device = &gpu.device;
-    let source = format!("{PATHS_WGSL}const PATHS: u32 = {PATHS}u;");
-    let module = helio_core::shader::module_with(device, "Air paths", &source, &[SKY_SNIPPET]);
+    let module = helio_core::shader::module_with(device, "Air paths", kernel, &[SKY_SNIPPET]);
     let mut io = Io::default();
     let out = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Air paths"),
@@ -199,10 +242,11 @@ fn drawn(row: AtmosphereRow, eye_km: f32, elevation: f32) -> ([[f32; 3]; 2], f32
     let ran = Arc::new(AtomicU32::new(0));
     let paths = Paths {
         frame: io.read("frame", SKY_FRAME),
-        images: [
-            io.read("view", SKY_VIEW),
-            io.read("transmittance", ATMOSPHERE_TRANSMITTANCE),
-        ],
+        images: [SKY_VIEW, ATMOSPHERE_TRANSMITTANCE]
+            .iter()
+            .chain(also)
+            .map(|&image| io.read(image.name, image))
+            .collect(),
         decls: io.into_ports(),
         pipeline: device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Air paths"),
@@ -225,18 +269,26 @@ fn drawn(row: AtmosphereRow, eye_km: f32, elevation: f32) -> ([[f32; 3]; 2], f32
         graph.add_pass(Box::new(paths));
     });
     frames.until(|| ran.load(Ordering::Acquire) > 0);
-    for _ in 1..FRAMES {
+    for _ in 1..rounds {
         frames.frame(|_| ());
     }
     let seen = read(gpu, &out);
-    assert!(seen[1][3] >= FRAMES as f32 / 2.0, "the air was not ready");
-    let seen: Vec<_> = seen.chunks(2).collect();
+    assert!(seen[1][3] >= rounds as f32 / 2.0, "the air was not ready");
+    seen.chunks(2).map(|s| [s[0], s[1]]).collect()
+}
+
+/// The mean light over the sky and over the ground as the pass draws it, as a
+/// share of the path traced one, for each channel; then how far a direction is off on
+/// average, as a share of the mean.
+fn drawn(row: AtmosphereRow, eye_km: f32, elevation: f32) -> ([[f32; 3]; 2], f32) {
+    let kernel = format!("{PATHS_WGSL}const PATHS: u32 = {PATHS}u;");
+    let seen = directions(row, eye_km, elevation, &kernel, &[], FRAMES);
     let shares = [&seen[..seen.len() / 2], &seen[seen.len() / 2..]].map(|half| {
         std::array::from_fn(|c| {
             half.iter().map(|s| s[0][c]).sum::<f32>() / half.iter().map(|s| s[1][c]).sum::<f32>()
         })
     });
-    let sum = |of: &dyn Fn(&[[f32; 4]], usize) -> f32| -> f32 {
+    let sum = |of: &dyn Fn(&[[f32; 4]; 2], usize) -> f32| -> f32 {
         seen.iter()
             .map(|s| (0..3).map(|c| of(s, c)).sum::<f32>())
             .sum()
@@ -315,4 +367,30 @@ fn the_air_is_as_bright_as_path_traced() {
         // With the noise of the paths, which grows with the depth.
         assert!(off < 0.2, "{name}: a direction off by {off}");
     }
+}
+
+/// The light of the sky is kept in rows of a table and drawn in lines between
+/// them: rows too far apart show as lines along the horizon.
+#[test]
+fn the_sky_has_no_lines_from_any_height() {
+    if gpu().is_none() {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    }
+    let kernel = format!("{COLUMN_WGSL}const ABOVE: f32 = 30.0;");
+    let mut worst = 0.0_f32;
+    for eye in [0.002, 1.0, 10.0, 25.0, 40.0, 60.0, 90.0, 99.0] {
+        let row = AtmosphereRow::earth();
+        let seen = directions(row, eye, 40.0, &kernel, &[ATMOSPHERE_MULTI_SCATTERING], 8);
+        let most = seen.iter().map(|s| s[1][2]).fold(0.0, f32::max);
+        // Where there is light, over the horizon and under it.
+        let off = [&seen[..seen.len() / 2], &seen[seen.len() / 2..]].map(|half| {
+            let lit = half.iter().filter(|s| s[1][2] > 0.02 * most);
+            lit.map(|s| (s[0][2] / s[1][2] - 1.0).abs())
+                .fold(0.0, f32::max)
+        });
+        println!("{eye} km up: off by {off:.4?}, over the horizon and under it");
+        worst = worst.max(off[0].max(off[1]));
+    }
+    assert!(worst < 0.02, "{worst}");
 }

@@ -92,6 +92,14 @@ hydrosulphide and water of a gas giant.
 The tests of `decks_drawn_as_path_traced` in `feature/tests/cloud_trace_gpu.rs` hold six skies to path traced ones: they
 are 10% to 22% off. Rain, what a game takes from the clouds and the weather it asks for are those of the layer alone.
 
+## The sizes of clouds
+
+Clouds have no favourite size: their variance falls with the wave number as k^(-5/3), from storms to single heaps. So
+`patterned` in `cloud_planet_weather.wgsl` lays a pattern between the weather's systems and the mesoscale's cells, and
+takes its strength from that law and the two sizes, not from a setting. What it gives one place it takes from another:
+a region keeps the mean cover that the weather gave it. `feature/tests/cloud_weather_gpu.rs` holds what a game knows of
+it to what is drawn.
+
 ## Storms and lightning
 
 The simulated weather says how much of a country's rain falls as showers and how often lightning strikes there.
@@ -114,11 +122,13 @@ asks for them.
 
 ## The light under clouds
 
-What the clouds take from the sun they give to the air below in part, from every way down. The aerial volume asks the
-clouds' shadow map how deep they are over each step of the air (`air_under_clouds` in `atmosphere_luts.wgsl`), and two
-functions of `sky_layers.wgsl` how much gets through: `cloud_lets_sun_through` of the sun, `cloud_lets_through` of the
+What the clouds take from the sun they give to the air below in part, from every way down. The clouds' shadow map says
+how deep they are over each step of the air (`air_under_clouds` in `sky_layers.wgsl`): for the picture in the aerial
+volume, and for the sky's light and the rays that meet nothing in `air_before` of `cloud_trace.wgsl`. Two functions
+beside it say how much gets through: `cloud_lets_sun_through` of the sun, `cloud_lets_through` of the
 light that the air had from all around. `feature/tests/closed_clouds_gpu.rs` holds both to paths followed through clouds
-of nine depths and colours, and the air under an overcast sky to being dim and not black.
+of nine depths and colours, and the air under an overcast sky to being dim and not black, and
+`feature/tests/sky_radiance_gpu.rs` the sky that rays take to the one that is drawn.
 
 ## The skies of the planets
 

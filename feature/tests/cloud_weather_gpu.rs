@@ -134,6 +134,22 @@ fn a_game_knows_the_weather_that_is_drawn() {
     }
 }
 
+/// A sky that is closed by itself has no gaps, for the game and in the picture.
+#[test]
+fn a_closed_sky_is_drawn_without_gaps() {
+    if gpu().is_none() {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    }
+    let sky = AtmosphereRow::venus();
+    let places = places(&sky);
+    let drawn = drawn(sky, 0, &places, &[], &[]);
+    for (at, drawn) in places.iter().zip(drawn) {
+        let known = over(&sky, &Carried::default(), None, *at).cover;
+        assert!(known.min(drawn[0]) > 0.8, "{at}: {known}, {drawn:?}");
+    }
+}
+
 /// The clouds are where the game says the wind has carried them, less what it
 /// took and with what it added.
 #[test]
