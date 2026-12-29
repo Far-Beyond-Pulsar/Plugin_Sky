@@ -1280,6 +1280,8 @@ pub struct CloudTracePass {
     frame: u64,
     /// Whether the last output is a history for this frame.
     history: bool,
+    /// The camera-cut count of the last frame prepared.
+    cut_count: u32,
     xr_mode: bool,
     active: bool,
 }
@@ -1430,6 +1432,7 @@ impl CloudTracePass {
             reconstruct_groups: None,
             frame: 0,
             history: false,
+            cut_count: 0,
             xr_mode: false,
             active: false,
         }
@@ -1469,6 +1472,11 @@ impl RenderPass for CloudTracePass {
             self.trace_group = None;
             self.reconstruct_groups = None;
             self.visibility_group = None;
+            self.history = false;
+        }
+        // The clouds of before a camera cut are another shot's.
+        let cuts = ctx.camera_data.cut_count();
+        if std::mem::replace(&mut self.cut_count, cuts) != cuts {
             self.history = false;
         }
         Ok(())
