@@ -16,7 +16,7 @@ use sky_component::{
 /// begins.
 const WEATHER: System = System::new("pulsar.sky.weather", weather::step)
     .after(&[COMPONENTS])
-    .while_editing(weather::is_wanted);
+    .while_editing(weather::is_coming);
 /// Carries the clouds on, after the scripts changed them.
 const CLOUDS: System =
     System::new("pulsar.sky.clouds", clouds::step).after(&[COMPONENTS, "pulsar.sky.weather"]);

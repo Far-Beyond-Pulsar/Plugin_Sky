@@ -808,11 +808,6 @@ impl WeatherInPlay {
         self.begin(asked, begins);
     }
 
-    /// Whether a level that is edited shows it already, as it is `asked` for.
-    fn rests(&self, asked: &Asked, day: Option<Day>) -> bool {
-        !self.waits && self.asked == *asked && self.day == day
-    }
-
     /// Whether it is not to begin yet.
     fn wait(&self, waits: bool) {
         let mut skies = self.shared.skies.lock();
@@ -863,11 +858,10 @@ impl WeatherInPlay {
     }
 }
 
-/// Whether a sky has weather, or had it.
-pub fn is_wanted(world: &World) -> bool {
-    let mut skies = world.query::<&AtmosphereComponent>();
-    skies.any(|(_, sky)| sky.weather_speed > 0.0)
-        || world.query::<&WeatherInPlay>().next().is_some()
+/// Whether a sky's weather is not ready yet.
+pub fn is_coming(world: &World) -> bool {
+    let mut skies = world.query::<&WeatherInPlay>();
+    skies.any(|(_, weather)| weather.waits)
 }
 
 /// One frame of the weather of every sky that has one, on the game thread.
@@ -960,14 +954,9 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
             continue;
         };
         let day = asked.day(sun);
-        // In the editor it is written only where it changes: each write there
-        // draws the level again.
         if comes {
             // What was there goes on until it is.
             asked.under = ours.asked.under.clone();
-        }
-        if !plays && ours.rests(&asked, day) {
-            continue;
         }
         let Some(mut weather) = world.get_mut::<WeatherInPlay>(sky) else {
             continue;
@@ -1414,21 +1403,16 @@ mod tests {
         near[0].expect("weather").runs
     }
 
-    /// While a level is edited its weather is there and rests: nothing is written, so
-    /// that the viewport may rest too. A game starts under these clouds, and has them
-    /// until its own weather is ready.
+    /// A game starts under the clouds that the editor showed, and has them until its
+    /// own weather is ready. Somebody waits for it only that long.
     #[test]
     fn a_game_starts_under_the_clouds_of_the_editor() {
         let ((mut world, sky), mut editor) = (level(), scope(SessionKind::Editor));
-        world.attach_change_tracker(pulsar_scenedb::SharedChangeTracker::new());
-        assert!(is_wanted(&world));
+        go_on(&mut world, &mut editor, 0.0);
+        assert!(is_coming(&world));
         until(&mut world, &mut editor, 0.0, |world| is_there(world, sky));
         let edited = covers(&world);
-        let revision = world.revision();
-        for _ in 0..3 {
-            go_on(&mut world, &mut editor, 0.0);
-        }
-        assert_eq!(world.revision(), revision);
+        assert!(!is_coming(&world));
 
         let mut game = scope(SessionKind::PlayInEditor);
         go_on(&mut world, &mut game, 0.01);
@@ -1437,14 +1421,6 @@ mod tests {
         assert!(off(&edited, &covers(&world)) < 0.001);
         until(&mut world, &mut game, 0.0, |world| is_there(world, sky));
         assert!(off(&edited, &covers(&world)) < 0.01);
-
-        // Off, it goes, and there is no more to do.
-        world
-            .get_mut::<AtmosphereComponent>(sky)
-            .unwrap()
-            .weather_speed = 0.0;
-        go_on(&mut world, &mut game, 0.0);
-        assert!(!is_wanted(&world));
     }
 
     /// A dust storm has an edge where its cloud has one, and over the planet there
