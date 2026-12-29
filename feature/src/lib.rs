@@ -20,6 +20,7 @@ pub mod changes;
 pub use changes::CloudStateRow;
 pub mod night;
 mod texture_files;
+mod volume;
 pub mod weather;
 pub mod weather_map;
 pub use texture_files::{file_path, file_source};
