@@ -375,10 +375,48 @@ fn march_deck(
     }
 }
 
+// The air along `d` from `t0` to `t1` km under every light, step by step.
+// `shaded`: in the clouds' shadow, as the aerial volume's is.
+fn air_before(d: vec3<f32>, t0: f32, t1: f32, shaded: bool) -> Scattering {
+    let eye = sky_frame.eye.xyz;
+    let air = sky_aerial_air(sky_frame.params, layers.params.aerial_extra_density);
+    var out = Scattering(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(0.0));
+    for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
+        let sun = sky_frame.directional_lights[i * 3u].xyz;
+        let energy = sky_frame.directional_lights[i * 3u + 1u].rgb;
+        // The shadow map holds the first light's.
+        if i > 0u || !shaded {
+            let all = sky_integrate(air, sun, transmittance_lut, multi_scattering_lut, lut_sampler,
+                eye, d, t0, t1, CLOUD_SPACE_AIR_STEPS, false);
+            out.radiance += all.radiance * energy;
+            if i == 0u { out.transmittance = all.transmittance; }
+            continue;
+        }
+        let dt = (t1 - t0) / CLOUD_SPACE_AIR_STEPS;
+        for (var k = 0.0; k < CLOUD_SPACE_AIR_STEPS; k += 1.0) {
+            let t = t0 + k * dt;
+            let part = sky_integrate(air, sun, transmittance_lut, multi_scattering_lut, lut_sampler,
+                eye, d, t, t + dt, 1.0, false);
+            var radiance = part.radiance;
+            let ahead = d * (t + 0.5 * dt);
+            let lit = sun_transmittance_high(ahead * 1000.0);
+            if lit < 1.0 {
+                let r = length(eye + ahead);
+                let mu_s = max(dot((eye + ahead) / r, sun), 0.0);
+                let sunlight = sky_sun_transmittance_lut(air, transmittance_lut, lut_sampler, r, mu_s);
+                radiance = air_under_clouds(air, r, mu_s, sunlight, lit, part);
+            }
+            out.radiance += out.transmittance * radiance * energy;
+            out.transmittance *= part.transmittance;
+        }
+    }
+    return out;
+}
+
 // The clouds along `d` as far as `limit`. `pixel_angle`: radians between
 // neighbouring rays, for the noise's mips. `on_screen`: `uv` is where the ray
 // crosses the view, and the air in front is the aerial volume's; else it is
-// integrated along the ray.
+// integrated along the ray, in the clouds' shadow too.
 //
 // The decks one after the other, the nearest first. Where two overlap, what
 // gets through both is exact, and the nearer one's light is taken whole before
@@ -424,17 +462,10 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
     var air_transmittance: vec3<f32>;
     if !on_screen || length(eye) > sky_frame.params.top_radius {
         let air_segment = sky_segment(sky_frame.params, eye, d, false);
-        air_radiance = vec3<f32>(0.0);
-        air_transmittance = vec3<f32>(1.0);
-        let thick = sky_aerial_air(sky_frame.params, layers.params.aerial_extra_density);
-        for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
-            let base = i * 3u;
-            let air = sky_integrate(thick, sky_frame.directional_lights[base].xyz,
-                transmittance_lut, multi_scattering_lut, lut_sampler, eye, d, air_segment.x,
-                max(min(out.front, air_segment.y), air_segment.x), CLOUD_SPACE_AIR_STEPS, false);
-            air_radiance += air.radiance * sky_frame.directional_lights[base + 1u].rgb;
-            if i == 0u { air_transmittance = air.transmittance; }
-        }
+        let front = max(min(out.front, air_segment.y), air_segment.x);
+        let air = air_before(d, air_segment.x, front, !on_screen);
+        air_radiance = air.radiance;
+        air_transmittance = air.transmittance;
     } else {
         let reach = sky_aerial_reach(sky_frame);
         air_radiance = aerial_perspective_at(aerial_lut, lut_sampler, uv, out.front, reach).rgb;

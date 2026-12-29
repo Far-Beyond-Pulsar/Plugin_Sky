@@ -972,6 +972,8 @@ impl CloudVolumes {
                 sampler_entry(10),
                 sampler_entry(11),
                 buffer(12, wgpu::BufferBindingType::Uniform),
+                buffer(21, wgpu::BufferBindingType::Uniform),
+                sampled(22, wgpu::TextureViewDimension::D2),
                 sampled(25, wgpu::TextureViewDimension::CubeArray),
                 buffer(26, read_only),
                 buffer(30, wgpu::BufferBindingType::Storage { read_only: false }),
@@ -1015,6 +1017,8 @@ impl CloudVolumes {
                         (10, wgpu::BindingResource::Sampler(&sampler)),
                         (11, wgpu::BindingResource::Sampler(&lut_sampler(device))),
                         (12, params.as_entire_binding()),
+                        (21, sun.frame.as_entire_binding()),
+                        (22, view(&sun.map)),
                         (25, view(&planet_weather)),
                         (26, layers.as_entire_binding()),
                         (30, measured.as_entire_binding()),
@@ -1317,6 +1321,8 @@ impl CloudTracePass {
                 buffer(12, wgpu::BufferBindingType::Uniform),
                 storage_texture(13, CLOUD_FORMAT, d2),
                 storage_texture(14, CLOUD_DEPTH_FORMAT, d2),
+                buffer(21, wgpu::BufferBindingType::Uniform),
+                sampled(22, d2),
                 sampled(25, wgpu::TextureViewDimension::CubeArray),
                 buffer(26, read_only),
                 buffer(31, read_only),
@@ -1548,6 +1554,7 @@ impl RenderPass for CloudTracePass {
             light.clone(),
             light_weather.clone(),
             blue_noise.clone(),
+            shadow_map.clone(),
         ];
         let buffers = vec![
             ctx.camera.clone(),
@@ -1556,6 +1563,7 @@ impl RenderPass for CloudTracePass {
             layers.clone(),
             changes.clone(),
             light_grid.clone(),
+            shadow_frame.clone(),
         ];
         if self
             .trace_group
@@ -1584,6 +1592,8 @@ impl RenderPass for CloudTracePass {
                     (12, self.params.as_entire_binding()),
                     (13, view(&targets.trace_color)),
                     (14, view(&targets.trace_depth)),
+                    (21, shadow_frame.as_entire_binding()),
+                    (22, view(shadow_map)),
                     (25, view(planet_weather)),
                     (26, layers.as_entire_binding()),
                     (28, view(blue_noise)),

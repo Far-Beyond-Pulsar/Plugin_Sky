@@ -683,25 +683,6 @@ struct AerialStep {
 }
 var<workgroup> aerial_steps: array<AerialStep, 32>;
 
-// What a step of the air, its middle at `x` from the eye, scatters of the light
-// that comes to it from all around, where clouds let the share `lit` of the sun
-// through unturned: the air's own light, less for them, and the sun's that they
-// turned. That one comes from every way down, the most of it straight down (a
-// thick cloud's is 2/3 + its cosine), so the air gets 7/4 of what a level
-// surface does.
-fn air_under_clouds(air: SkyMedium, x: vec3<f32>, lit: f32, clear: Scattering) -> vec3<f32> {
-    let at = frame.eye.xyz + x;
-    let r = length(at);
-    let mu_s = max(dot(at / r, frame.directional_lights[0].xyz), 0.0);
-    let along = -log(max(lit, 1e-30));
-    let albedo = layers.params.cloud_albedo;
-    let m = medium_at(air, r - air.bottom_radius);
-    let scattered = m.scattering / max(m.extinction, vec3<f32>(1e-7)) * (vec3<f32>(1.0) - clear.transmittance);
-    let turned = max(cloud_lets_sun_through(albedo, along, mu_s) - vec3<f32>(lit), vec3<f32>(0.0));
-    return clear.diffuse * cloud_lets_through(albedo, along * mu_s)
-        + scattered * turned * sun_transmittance(r, mu_s) * mu_s * (7.0 / 4.0) / (4.0 * SKY_PI);
-}
-
 // Aerial perspective: per froxel column, summed in-scattered radiance from
 // all directional lights and mean transmittance to each slice's distance. A
 // workgroup is a column and a lane a slice: each integrates its own step, then
@@ -741,8 +722,9 @@ fn aerial_kernel(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation
                     // through they turn every way.
                     let lit = sun_transmittance_high(d * ((a + b) * 500.0));
                     if lit < 1.0 {
-                        radiance = (s.radiance - s.diffuse) * lit
-                            + air_under_clouds(air, d * (0.5 * (a + b)), lit, s);
+                        let at = eye + d * (0.5 * (a + b));
+                        let mu_s = max(dot(normalize(at), frame.directional_lights[0].xyz), 0.0);
+                        radiance = air_under_clouds(air, length(at), mu_s, sun_transmittance(length(at), mu_s), lit, s);
                     }
                 }
                 own.radiance += radiance * frame.directional_lights[base + 1u].rgb;

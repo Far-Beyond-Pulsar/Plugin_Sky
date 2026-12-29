@@ -17,10 +17,12 @@ use helio_frame_api::lighting::sky::{
 };
 use helio_frame_api::lighting::sun_transmittance;
 use helio_light_api::DirectionalLight;
-use helio_pass_sky::{AtmosphereRow, CloudLayer, PlanetWeather};
+use helio_pass_sky::{
+    AtmosphereCompositePass, AtmosphereRow, CloudLayer, CloudTracePass, PlanetWeather,
+};
 
 mod common;
-use common::{gpu, read, sun, sun_with_row, Frames};
+use common::{gpu, read, sun, sun_with_row, white, Frames, Gpu, Noise, View, TARGET};
 
 /// Directions of the sphere each pose is judged at.
 const DIRECTIONS: u32 = 16384;
@@ -191,27 +193,8 @@ impl RenderPass for Probe {
     }
 }
 
-/// A direction's sky: as the pass draws it, as a miss takes it, and through
-/// each of `LOBES` about it.
-type Seen = ([f32; 3], [f32; 3], [[f32; 3]; LOBES.len()]);
-
-/// For every direction: the sky the pass draws, the sky a miss takes; and
-/// the wall time (ms) a frame takes more when the rows change (the tables
-/// that depend on the medium alone rebuilt) than when they do not.
-fn skies(row: AtmosphereRow, eye_m: f32, suns: &[DirectionalLight]) -> (Vec<Seen>, f64) {
-    let (skies, _, rebuild_ms) = observed(row, eye_m, suns, 4.0);
-    (skies, rebuild_ms)
-}
-
-/// [`skies`], and what the clouds leave of the sun over the ground
-/// `ground_km` around, between the two.
-fn observed(
-    row: AtmosphereRow,
-    eye_m: f32,
-    suns: &[DirectionalLight],
-    ground_km: f32,
-) -> (Vec<Seen>, Vec<f32>, f64) {
-    let gpu = gpu().expect("checked by the caller");
+/// The probe, what it writes, and whether it ran.
+fn probe(gpu: &Gpu, ground_km: f32) -> (Probe, wgpu::Buffer, Arc<std::sync::atomic::AtomicBool>) {
     let module = helio_core::shader::module_with(
         &gpu.device,
         "SkyProbe",
@@ -254,16 +237,42 @@ fn observed(
     });
     let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (decls, io) = ProbePorts::declared(Vec::new());
+    let probe = Probe {
+        decls,
+        io,
+        pipeline,
+        sampler: linear("SkyProbe view"),
+        table_sampler: helio_frame_api::lighting::sky::sky_radiance_sampler(&gpu.device),
+        out: out.clone(),
+        ran: ran.clone(),
+    };
+    (probe, out, ran)
+}
+
+/// A direction's sky: as the pass draws it, as a miss takes it, and through
+/// each of `LOBES` about it.
+type Seen = ([f32; 3], [f32; 3], [[f32; 3]; LOBES.len()]);
+
+/// For every direction: the sky the pass draws, the sky a miss takes; and
+/// the wall time (ms) a frame takes more when the rows change (the tables
+/// that depend on the medium alone rebuilt) than when they do not.
+fn skies(row: AtmosphereRow, eye_m: f32, suns: &[DirectionalLight]) -> (Vec<Seen>, f64) {
+    let (skies, _, rebuild_ms) = observed(row, eye_m, suns, 4.0);
+    (skies, rebuild_ms)
+}
+
+/// [`skies`], and what the clouds leave of the sun over the ground
+/// `ground_km` around, between the two.
+fn observed(
+    row: AtmosphereRow,
+    eye_m: f32,
+    suns: &[DirectionalLight],
+    ground_km: f32,
+) -> (Vec<Seen>, Vec<f32>, f64) {
+    let gpu = gpu().expect("checked by the caller");
+    let (probe, out, ran) = probe(gpu, ground_km);
     let mut frames = Frames::new(gpu, row, eye_m, suns, |graph| {
-        graph.add_pass(Box::new(Probe {
-            decls,
-            io,
-            pipeline,
-            sampler: linear("SkyProbe view"),
-            table_sampler: helio_frame_api::lighting::sky::sky_radiance_sampler(&gpu.device),
-            out: out.clone(),
-            ran: ran.clone(),
-        }));
+        graph.add_pass(Box::new(probe));
     });
     // The pass's readiness: the probe ran on a frame the atmosphere drew.
     frames.until(|| ran.load(std::sync::atomic::Ordering::Acquire));
@@ -735,5 +744,84 @@ fn the_skys_light_has_its_clouds_from_the_first_frame() {
                 );
             }
         }
+    }
+}
+
+/// Under closed clouds the sky that rays take where they meet nothing is the one
+/// that is drawn: the air before the clouds lies in their shadow in both. Level
+/// ground gets the same light from either: the harmonics that rays take the
+/// clouds from keep that, not how it is spread.
+#[test]
+fn a_miss_under_closed_clouds_takes_the_sky_that_is_drawn() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let closed = CloudLayer {
+        coverage: 1.0,
+        extinction: 90.0,
+        weather: PlanetWeather::calm(),
+        ..CloudLayer::overcast()
+    };
+    // All of the sky that is higher than 15 degrees, seen straight up.
+    let lowest = 0.26;
+    let view = View {
+        side: 128,
+        fov_y: 2.0 * (lowest as f32).acos(),
+        pitch: std::f32::consts::FRAC_PI_2,
+    };
+    // The mean over directions of (height, share of the sky, light), as level
+    // ground gets it.
+    let level = |seen: Vec<(f64, f64, [f32; 4])>| {
+        let seen = || seen.iter().filter(|(up, ..)| *up > lowest);
+        let light: f64 = seen()
+            .map(|(up, share, p)| up * share * luminance([p[0], p[1], p[2]]))
+            .sum();
+        light / seen().map(|(up, share, _)| up * share).sum::<f64>()
+    };
+    for (name, row) in [
+        ("Earth", AtmosphereRow::earth().with_clouds(closed)),
+        ("Venus", AtmosphereRow::venus()),
+    ] {
+        let (probe, out, _) = probe(gpu, 4.0);
+        let suns = [sun(50.0, 40.0, [10.0; 3])];
+        let mut frames = Frames::seeing(gpu, row, 2.0, view, &suns, |graph| {
+            graph.add_pass(Box::new(Noise::new(gpu, white)));
+            graph.add_pass(Box::new(CloudTracePass::new(&gpu.device)));
+            graph.add_pass(Box::new(AtmosphereCompositePass::new(
+                &gpu.device,
+                TARGET,
+                false,
+            )));
+            graph.add_pass(Box::new(probe));
+        });
+        for _ in 0..48 {
+            frames.frame(|_| ());
+        }
+        let side = view.side as usize;
+        let edge = f64::from(view.fov_y / 2.0).tan();
+        let across = |k: usize| ((k as f64 + 0.5) / side as f64 * 2.0 - 1.0) * edge;
+        let picture = frames.picture();
+        let drawn = level(
+            (0..side * side)
+                .map(|i| {
+                    let up = (1.0 + across(i % side).powi(2) + across(i / side).powi(2))
+                        .sqrt()
+                        .recip();
+                    (up, up.powi(3), picture[i])
+                })
+                .collect(),
+        );
+        let taken = read(gpu, &out);
+        let taken = level(
+            (0..DIRECTIONS as usize)
+                .map(|i| (f64::from(direction(i)[1]), 1.0, taken[i * OUTPUTS + 1]))
+                .collect(),
+        );
+        println!("{name}: {taken:.4} by a miss, {drawn:.4} drawn");
+        assert!(
+            (taken / drawn - 1.0).abs() < 0.1,
+            "{name}: {taken}, {drawn}"
+        );
     }
 }

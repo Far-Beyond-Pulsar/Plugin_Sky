@@ -94,11 +94,13 @@ are 10% to 22% off. Rain, what a game takes from the clouds and the weather it a
 
 ## The light under clouds
 
-What the clouds take from the sun they give to the air below in part, from every way down. The aerial volume asks the
-clouds' shadow map how deep they are over each step of the air (`air_under_clouds` in `atmosphere_luts.wgsl`), and two
-functions of `sky_layers.wgsl` how much gets through: `cloud_lets_sun_through` of the sun, `cloud_lets_through` of the
+What the clouds take from the sun they give to the air below in part, from every way down. The clouds' shadow map says
+how deep they are over each step of the air (`air_under_clouds` in `sky_layers.wgsl`): for the picture in the aerial
+volume, and for the sky's light and the rays that meet nothing in `air_before` of `cloud_trace.wgsl`. Two functions
+beside it say how much gets through: `cloud_lets_sun_through` of the sun, `cloud_lets_through` of the
 light that the air had from all around. `feature/tests/closed_clouds_gpu.rs` holds both to paths followed through clouds
-of nine depths and colours, and the air under an overcast sky to being dim and not black.
+of nine depths and colours, and the air under an overcast sky to being dim and not black, and
+`feature/tests/sky_radiance_gpu.rs` the sky that rays take to the one that is drawn.
 
 ## The skies of the planets
 

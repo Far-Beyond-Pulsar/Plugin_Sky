@@ -348,6 +348,25 @@ fn cloud_lets_sun_through(albedo: vec3<f32>, along: f32, mu_s: f32) -> vec3<f32>
     return cloud_lets_through(albedo, along * mu_s) * (0.5 + steep + (0.5 - steep) * straight);
 }
 
+// What a step of the air scatters toward the eye under clouds that let the share
+// `lit` of the sun through unturned. `clear` is what it scatters under none;
+// its middle is at radius `r`, where the sun stands at cosine `mu_s` and the
+// air lets `sunlight` of it through. The sun's own light is less by `lit`, the
+// air's own less for the clouds too, and the sun's that they turned comes
+// besides. That one comes from every way down, the most of it straight down (a
+// thick cloud's is 2/3 + its cosine), so the air gets 7/4 of what a level
+// surface does.
+fn air_under_clouds(air: SkyMedium, r: f32, mu_s: f32, sunlight: vec3<f32>, lit: f32, clear: Scattering) -> vec3<f32> {
+    let along = -log(max(lit, 1e-30));
+    let albedo = layers.params.cloud_albedo;
+    let m = medium_at(air, r - air.bottom_radius);
+    let scattered = m.scattering / max(m.extinction, vec3<f32>(1e-7)) * (vec3<f32>(1.0) - clear.transmittance);
+    let turned = max(cloud_lets_sun_through(albedo, along, mu_s) - vec3<f32>(lit), vec3<f32>(0.0));
+    return (clear.radiance - clear.diffuse) * lit
+        + clear.diffuse * cloud_lets_through(albedo, along * mu_s)
+        + scattered * turned * sunlight * mu_s * (7.0 / 4.0) / (4.0 * SKY_PI);
+}
+
 // Whether the frame draws clouds; `planet` is `SkyFrame.planet` (a function
 // taking the whole frame by value fails to link on Adreno drivers).
 fn sky_has_clouds(planet: vec4<f32>) -> bool {
