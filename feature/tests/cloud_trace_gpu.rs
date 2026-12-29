@@ -9,10 +9,7 @@ use helio_core::{PassContext, PortReads, RenderPass, Result as HelioResult};
 use helio_frame_api::rays::stream::SceneRay;
 use helio_light_api::DirectionalLight;
 use helio_pass_sky::clouds::{ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH};
-use helio_pass_sky::{
-    AtmosphereRow, CloudDeck, CloudDrawing, CloudLayer, CloudLighting, CloudTracePass,
-    PlanetWeather,
-};
+use helio_pass_sky::{AtmosphereRow, CloudDeck, CloudLayer, CloudTracePass, PlanetWeather};
 
 mod common;
 use common::cloud_truth::view_truth;
@@ -88,20 +85,11 @@ fn seen(
     suns: &[DirectionalLight],
     noise: impl Fn(u32) -> u8,
 ) -> Vec<[[f32; 4]; 2]> {
-    drawn_as(
-        CloudDrawing::default(),
-        SETTLED,
-        row,
-        eye,
-        view,
-        suns,
-        noise,
-    )
+    drawn_after(SETTLED, row, eye, view, suns, noise)
 }
 
-/// The same, drawn as `drawing` says, after `frames` frames.
-fn drawn_as(
-    drawing: CloudDrawing,
+/// The same after `settled` frames.
+fn drawn_after(
     settled: u32,
     row: AtmosphereRow,
     eye: f32,
@@ -140,9 +128,9 @@ fn drawn_as(
         copied: copied.clone(),
         frames: frames.clone(),
     };
-    let mut drawn = Frames::drawing(gpu, drawing, row, eye, view, suns, |graph| {
+    let mut drawn = Frames::seeing(gpu, row, eye, view, suns, |graph| {
         graph.add_pass(Box::new(Noise::new(gpu, noise)));
-        graph.add_pass(Box::new(CloudTracePass::drawing(device, drawing)));
+        graph.add_pass(Box::new(CloudTracePass::new(device)));
         graph.add_pass(Box::new(copy));
     });
     drawn.until(|| frames.load(Ordering::Acquire) > 0);
@@ -302,43 +290,36 @@ fn the_side_of_a_cloud_shows_no_steps() {
     };
     let row = AtmosphereRow::earth().with_clouds(clouds);
     let suns = [sun(35.0, 30.0, [20.0; 3])];
-    for lighting in [CloudLighting::Octaves, CloudLighting::Network] {
-        let drawing = CloudDrawing {
-            lighting,
-            ..Default::default()
-        };
-        let drawn = drawn_as(drawing, SETTLED, row, 5000.0, view, &suns, white);
-        // On the nearest cloud, which ends beyond them.
-        let (across, down) = (150..199u32, 205..227u32);
-        let at = |x: u32, y: u32| drawn[(y * view.side / 2 + x) as usize][0];
-        let mut bent = [0.0; 2];
-        for y in down {
-            for x in across.clone() {
-                assert!(at(x, y)[3] > 0.95, "no cloud at {x}, {y}");
-                let green = |x, y| at(x, y)[1];
-                let bend = |a: f32, b: f32| (a - 2.0 * green(x, y) + b).abs();
-                bent[0] += bend(green(x, y - 1), green(x, y + 1));
-                bent[1] += bend(green(x - 1, y), green(x + 1, y));
-            }
+    let drawn = seen(row, 5000.0, view, &suns, white);
+    // On the nearest cloud, which ends beyond them.
+    let (across, down) = (150..199u32, 205..227u32);
+    let at = |x: u32, y: u32| drawn[(y * view.side / 2 + x) as usize][0];
+    let mut bent = [0.0; 2];
+    for y in down {
+        for x in across.clone() {
+            assert!(at(x, y)[3] > 0.95, "no cloud at {x}, {y}");
+            let green = |x, y| at(x, y)[1];
+            let bend = |a: f32, b: f32| (a - 2.0 * green(x, y) + b).abs();
+            bent[0] += bend(green(x, y - 1), green(x, y + 1));
+            bent[1] += bend(green(x - 1, y), green(x + 1, y));
         }
-        let stripes = bent[0] / bent[1];
-        println!("{lighting:?}: {stripes} times as rough down as across");
-        // 1.4 as it is, 2.5 with the weather held for three steps.
-        assert!(stripes < 2.0, "{lighting:?}: {stripes}");
     }
+    let stripes = bent[0] / bent[1];
+    println!("{stripes} times as rough down as across");
+    // 1.4 as it is, 2.5 with the weather held for three steps.
+    assert!(stripes < 2.0, "{stripes}");
 }
 
 /// How far the clouds of `row` lit by `sun` alone are from the same path traced, as a share of
-/// their light, for each of `drawings`; then the noise of the paths, `paths` from each pixel.
-fn off_the_paths<const N: usize>(
+/// their light; then the noise of the paths, `paths` from each pixel.
+fn off_the_paths(
     gpu: &'static Gpu,
     row: AtmosphereRow,
     eye: f32,
     view: View,
     sun: DirectionalLight,
-    drawings: [CloudDrawing; N],
     paths: u32,
-) -> ([f32; N], f32) {
+) -> [f32; 2] {
     let side = view.side / 2;
     let suns = [sun];
     let traced = view_truth(gpu, &ways(gpu, view, eye, 1e6), side * side / 64, 16);
@@ -373,17 +354,14 @@ fn off_the_paths<const N: usize>(
         apart / truth.iter().sum::<f32>()
     };
     let noise = 0.5 * off(&|i| traced[i][0]) + 0.5 * off(&|i| traced[i][1]);
-    let drawn = drawings.map(|drawing| {
-        let drawn = drawn_as(drawing, SETTLED, row, eye, view, &suns, white);
-        let sum = |of: &dyn Fn(usize) -> f32| (0..drawn.len()).map(of).sum::<f32>();
-        println!(
-            "  light {:.3} of the paths', cover {:.3} of theirs",
-            sum(&|i| drawn[i][0][0]) / truth.iter().sum::<f32>(),
-            sum(&|i| drawn[i][0][3]) / sum(&|i| traced[i][2]),
-        );
-        off(&|i| drawn[i][0][0])
-    });
-    (drawn, noise)
+    let drawn = seen(row, eye, view, &suns, white);
+    let sum = |of: &dyn Fn(usize) -> f32| (0..drawn.len()).map(of).sum::<f32>();
+    println!(
+        "  light {:.3} of the paths', cover {:.3} of theirs",
+        sum(&|i| drawn[i][0][0]) / truth.iter().sum::<f32>(),
+        sum(&|i| drawn[i][0][3]) / sum(&|i| traced[i][2]),
+    );
+    [off(&|i| drawn[i][0][0]), noise]
 }
 
 /// Clouds alone: no air in front of them, no sky or ground to light them.
@@ -400,8 +378,7 @@ fn no_air() -> AtmosphereRow {
 }
 
 /// Under a high, a middle and a low sun, white clouds and brown ones, the clouds a view shows are
-/// within a quarter of the light path traced through them where the networks light them, and nearer
-/// to it than by octaves.
+/// within a quarter of the light path traced through them.
 #[test]
 fn the_networks_draw_the_clouds_as_path_traced() {
     let Some(gpu) = gpu() else {
@@ -431,19 +408,10 @@ fn the_networks_draw_the_clouds_as_path_traced() {
             ..clouds
         });
         let sun = sun(elevation, 40.0, [10.0; 3]);
-        let ways = [CloudLighting::Octaves, CloudLighting::Network].map(|lighting| CloudDrawing {
-            lighting,
-            ..Default::default()
-        });
-        let ([octaves, network], noise) = off_the_paths(gpu, row, EYE, view, sun, ways, 1024);
-        println!(
-            "sun {elevation} degrees up, {albedo} kept: off by {network:.3} (octaves \
-             {octaves:.3}), the paths by {noise:.3}"
-        );
-        assert!(
-            network < 0.25 && network < 0.6 * octaves,
-            "sun {elevation} degrees up, {albedo} kept: off by {network}, octaves by {octaves}"
-        );
+        let [off, noise] = off_the_paths(gpu, row, EYE, view, sun, 1024);
+        let which = format!("sun {elevation} degrees up, {albedo} kept");
+        println!("{which}: off by {off:.3}, the paths by {noise:.3}");
+        assert!(off < 0.25, "{which}: off by {off}");
     }
 }
 
@@ -519,17 +487,8 @@ fn decks_shade_each_other_as_path_traced() {
         ),
     ] {
         let row = no_air().with_clouds(layer).with_cloud_decks(&decks);
-        let drawing = CloudDrawing {
-            // Only a sky with one deck asks for it.
-            lighting: if layer.coverage > 0.0 {
-                CloudLighting::Octaves
-            } else {
-                CloudLighting::Network
-            },
-            ..Default::default()
-        };
         let sun = sun(elevation, 40.0, [10.0; 3]);
-        let ([off], noise) = off_the_paths(gpu, row, eye, view, sun, [drawing], 512);
+        let [off, noise] = off_the_paths(gpu, row, eye, view, sun, 512);
         println!("{name}: off by {off:.3}, the paths by {noise:.3}");
         assert!(off < 0.25, "{name}: off by {off}");
     }
@@ -594,10 +553,9 @@ fn day() -> (AtmosphereRow, DirectionalLight) {
     (row, sun(35.0, 40.0, [10.0; 3]))
 }
 
-/// From one frame to the next a still view's clouds change no more, for their light, where the
-/// networks light them than by octaves.
+/// From one frame to the next a still view's clouds keep their light.
 #[test]
-fn the_networks_do_not_flicker() {
+fn a_still_views_clouds_do_not_flicker() {
     if gpu().is_none() {
         eprintln!("no GPU adapter; skipping");
         return;
@@ -608,30 +566,23 @@ fn the_networks_do_not_flicker() {
         pitch: 0.75,
     };
     let (row, sun) = day();
-    let [octaves, network] = [CloudLighting::Octaves, CloudLighting::Network].map(|lighting| {
-        let drawing = CloudDrawing {
-            lighting,
-            ..Default::default()
-        };
-        // Each pixel is traced every fourth frame.
-        let [before, after] =
-            [SETTLED, SETTLED + 4].map(|n| drawn_as(drawing, n, row, EYE, view, &[sun], white));
-        let (mut change, mut light) = (0.0, 0.0);
-        for (before, after) in before.iter().zip(&after) {
-            change += (after[0][1] - before[0][1]).abs();
-            light += after[0][1];
-        }
-        change / light
-    });
-    println!(
-        "four frames change {network:.4} of the networks' light, {octaves:.4} of the octaves'"
-    );
-    assert!(network < 1.25 * octaves, "{network}, octaves {octaves}");
+    // Each pixel is traced every fourth frame.
+    let [before, after] =
+        [SETTLED, SETTLED + 4].map(|n| drawn_after(n, row, EYE, view, &[sun], white));
+    let (mut change, mut light) = (0.0, 0.0);
+    for (before, after) in before.iter().zip(&after) {
+        change += (after[0][1] - before[0][1]).abs();
+        light += after[0][1];
+    }
+    let change = change / light;
+    println!("four frames change {change:.4} of the clouds' light");
+    // 0.0018 as it is.
+    assert!(change < 0.0035, "{change}");
 }
 
 /// What the clouds cost by day where a view shows nothing but the sky, as many pixels as 1920x1080,
-/// for both ways to light them: medians of the graph's GPU times, of the clouds' own pass and with
-/// the atmosphere's, which makes the grid the networks read. A measurement, not a check.
+/// medians of the graph's GPU times, of the clouds' own pass and with
+/// the atmosphere's, which makes the grid that their light is read from. A measurement, not a check.
 #[test]
 #[ignore = "a measurement on a graphics card, run on demand"]
 fn what_the_clouds_light_costs() {
@@ -642,57 +593,44 @@ fn what_the_clouds_light_costs() {
         pitch: 0.75,
     };
     let (row, sun) = day();
-    let mut ways = [CloudLighting::Octaves, CloudLighting::Network].map(|lighting| {
-        let drawing = CloudDrawing {
-            lighting,
-            ..Default::default()
-        };
-        let frames = Frames::drawing(gpu, drawing, row, EYE, view, &[sun], |graph| {
-            graph.add_pass(Box::new(Noise::new(gpu, white)));
-            graph.add_pass(Box::new(CloudTracePass::drawing(&gpu.device, drawing)));
-        });
-        (lighting, frames, Vec::new())
+    let mut times = Vec::new();
+    let mut frames = Frames::seeing(gpu, row, EYE, view, &[sun], |graph| {
+        graph.add_pass(Box::new(Noise::new(gpu, white)));
+        graph.add_pass(Box::new(CloudTracePass::new(&gpu.device)));
     });
     // The grid's time is part of the atmosphere's.
     const PASSES: [&str; 3] = ["CloudTrace", "Clouds: light grid", "Atmosphere"];
-    // By turns, for whatever else the card does.
-    for round in 0..8 {
-        for (_, frames, times) in &mut ways {
-            for frame in 0..60 {
-                let time = frames.frame(|graph| {
-                    let timings = graph.profiler().get_gpu_timings();
-                    PASSES.map(|pass| {
-                        let of = timings.iter().filter(|t| t.name == pass);
-                        of.map(|t| t.duration_ns as f64 / 1e6).sum::<f64>()
-                    })
-                });
-                gpu.device
-                    .poll(wgpu::PollType::wait_indefinitely())
-                    .unwrap();
-                if round > 0 && frame >= 20 && time[0] > 0.0 {
-                    times.push(time);
-                }
-            }
+    for frame in 0..320 {
+        let time = frames.frame(|graph| {
+            let timings = graph.profiler().get_gpu_timings();
+            PASSES.map(|pass| {
+                let of = timings.iter().filter(|t| t.name == pass);
+                of.map(|t| t.duration_ns as f64 / 1e6).sum::<f64>()
+            })
+        });
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        if frame >= 80 && time[0] > 0.0 {
+            times.push(time);
         }
     }
-    for (lighting, _, times) in ways {
-        assert!(!times.is_empty(), "no times of the clouds' pass");
-        type Of = fn(&[f64; 3]) -> f64;
-        for (what, of) in [
-            ("the clouds", (|t| t[0]) as Of),
-            ("the light grid", |t| t[1]),
-            ("the clouds and the atmosphere", |t| t[0] + t[2]),
-        ] {
-            let mut times: Vec<f64> = times.iter().map(of).collect();
-            times.sort_by(f64::total_cmp);
-            let at = |share: f64| times[((times.len() - 1) as f64 * share) as usize];
-            println!(
-                "{lighting:?}, {what}: {:.3} ms ({:.3} to {:.3}, {} frames)",
-                at(0.5),
-                at(0.1),
-                at(0.9),
-                times.len()
-            );
-        }
+    assert!(!times.is_empty(), "no times of the clouds' pass");
+    type Of = fn(&[f64; 3]) -> f64;
+    for (what, of) in [
+        ("the clouds", (|t| t[0]) as Of),
+        ("the light grid", |t| t[1]),
+        ("the clouds and the atmosphere", |t| t[0] + t[2]),
+    ] {
+        let mut times: Vec<f64> = times.iter().map(of).collect();
+        times.sort_by(f64::total_cmp);
+        let at = |share: f64| times[((times.len() - 1) as f64 * share) as usize];
+        println!(
+            "{what}: {:.3} ms ({:.3} to {:.3}, {} frames)",
+            at(0.5),
+            at(0.1),
+            at(0.9),
+            times.len()
+        );
     }
 }

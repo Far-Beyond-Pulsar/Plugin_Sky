@@ -4,9 +4,9 @@
 
 // A point's rows: four of the sun's inputs, three of the sky's, three of the
 // light (for each of CLOUD_ALBEDOS the sun's, the sky's and the ground's), and
-// the sun's scattered once (x) with what the march gives of it (y) and its
-// octaves of all (z); w: one more than the paths' noise in the last albedo's
-// light of the sun, 0 where there is no point.
+// the sun's scattered once (x) with what the march gives of it (y); z: one more
+// than the paths' noise in the last albedo's light of the sun, 0 where there is
+// no point.
 const TRUTH_ROWS: u32 = 11u;
 // How far round the origin the points lie (km).
 const TRUTH_NEAR: f32 = 6.0;
@@ -67,7 +67,6 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
     depth[row + 7u] = light.sun;
     depth[row + 8u] = light.sky;
     depth[row + 9u] = light.ground;
-    let octaves = cloud_sun_scattering(cos_theta, light_optical_depth(clouds, p, seen.weather, footprint, toward_sun));
     let once = cloud_phase(cos_theta, 1.0) * vec2<f32>(light.lit, exp(-od));
-    depth[row + 10u] = vec4<f32>(once, octaves, 1.0 + noise);
+    depth[row + 10u] = vec4<f32>(once, 1.0 + noise, 0.0);
 }

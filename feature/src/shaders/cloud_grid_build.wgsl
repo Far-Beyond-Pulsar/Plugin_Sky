@@ -57,8 +57,6 @@ const CLOUD_GRID_SKY_STEPS: u32 = 5u;
 const CLOUD_GRID_SLANT: f32 = 0.15;
 // Steps through each other deck on the way.
 const CLOUD_GRID_DECK_STEPS: u32 = 4u;
-// Whether the clouds of a sky with one deck are lit by the grid too.
-override CLOUD_FITTED_LIGHT: bool = false;
 
 fn packed(d: vec2<f32>) -> vec4<f32> {
     let whole = clamp(d, vec2<f32>(0.0), vec2<f32>(1.0)) * 255.0;
@@ -79,7 +77,7 @@ fn cloud_grid_resolve() {
     args = vec4<u32>(0u);
     let c = cloud_layer_params(frame.params, layers);
     let decks = select(0u, sky_decks(layers), sky_has_clouds(frame.planet, layers));
-    if decks == 0u || (decks == 1u && !CLOUD_FITTED_LIGHT) {
+    if decks == 0u {
         cloud_light_grid.up.w = 0.0;
         return;
     }

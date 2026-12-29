@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 use helio_light_api::DirectionalLight;
 use helio_pass_sky::clouds::CLOUD_LIGHT_SNIPPETS;
-use helio_pass_sky::{AtmosphereRow, CloudDrawing, CloudLayer, CloudLighting, PlanetWeather};
+use helio_pass_sky::{AtmosphereRow, CloudLayer, PlanetWeather};
 
 mod common;
 use common::quadrature::Quadrature;
@@ -95,11 +95,7 @@ fn reaches(
     // The camera.
     pass.unused = &[4];
     let (depth, ran) = (pass.depth.clone(), pass.ran.clone());
-    let drawing = CloudDrawing {
-        lighting: CloudLighting::Network,
-        ..Default::default()
-    };
-    Frames::drawing(gpu, drawing, row, eye_m, View::default(), suns, |graph| {
+    Frames::seeing(gpu, row, eye_m, View::default(), suns, |graph| {
         graph.add_pass(Box::new(pass));
     })
     .until(|| ran.load(Ordering::Acquire) > 1);
