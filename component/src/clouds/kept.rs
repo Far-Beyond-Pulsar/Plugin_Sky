@@ -192,7 +192,7 @@ mod tests {
         ours.follow(clouds());
         assert_eq!(ours.carried, clouds().carried);
         assert_eq!(ours.changes, clouds().changes);
-        let word = ours.picture(1, false).unwrap().0[0];
+        let word = ours.picture(1, false, 0.0).unwrap().0[0];
         assert_eq!((word.epoch, word.at[0]), (2, 12.5), "it says so at once");
     }
 }

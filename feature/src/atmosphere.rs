@@ -143,6 +143,8 @@ pub struct AtmospherePorts {
     lights: Port<Buffer>,
     wind: Port<Buffer>,
     cloud_state: Port<Buffer>,
+    /// The weather that a game simulates, and where each sky's is in it.
+    weather_map: [Port<Buffer>; 2],
     frame: Port<Buffer>,
     layers: Port<Buffer>,
     table: Port<Buffer>,
@@ -166,6 +168,7 @@ impl Ports for AtmospherePorts {
             lights: io.scene(helio_light_api::DIRECTIONAL_LIGHTS_ROW),
             wind: io.scene(LEVEL_WIND),
             cloud_state: io.scene(CLOUD_STATE),
+            weather_map: [io.scene(WEATHER_CELLS), io.scene(WEATHER_HANDLES)],
             frame: io.publish("sky_frame", SKY_FRAME),
             layers: io.publish("sky_layers", SKY_LAYERS),
             table: io.publish("sky_table", SKY_TABLE),
@@ -272,6 +275,17 @@ pub const LEVEL_WIND: helio_core::BufferContract<helio_foliage_api::FoliageWindR
 /// ([`crate::CloudStateRow`]): none while nothing plays.
 pub const CLOUD_STATE: helio_core::BufferContract<crate::CloudStateRow> =
     helio_core::BufferContract::new("sky_clouds");
+
+/// The cells of the weather that a game simulates
+/// ([`crate::weather_map::WeatherMap::cells`]), and by the rows of the
+/// atmospheres where each one's begin and how many they are. A sky without any
+/// has the weather of its formula.
+pub const WEATHER_CELLS: helio_core::BufferContract<[u32; 4]> =
+    helio_core::BufferContract::new(WEATHER_CELLS_BUFFER);
+pub const WEATHER_HANDLES: helio_core::BufferContract<[u32; 2]> =
+    helio_core::BufferContract::new("sky_weather_cells::handles");
+/// The pool of [`WEATHER_CELLS`].
+pub const WEATHER_CELLS_BUFFER: &str = "sky_weather_cells";
 
 const _: () = assert!(std::mem::size_of::<AtmosphereRow>() == 384);
 
@@ -946,8 +960,9 @@ impl RenderPass for AtmospherePass {
             ctx.write_buffer(&self.sun.frame, 0, &[0u8; 16]);
         }
         if active {
+            let map = self.io.weather_map.map(|port| ctx.rows(port));
             self.clouds
-                .prepare(ctx, ctx.rows(self.io.cloud_state).as_ref());
+                .prepare(ctx, ctx.rows(self.io.cloud_state).as_ref(), map);
         }
         self.active = active;
         let origin = ctx.world_origin;

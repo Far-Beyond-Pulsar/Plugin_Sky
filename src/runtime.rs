@@ -8,11 +8,15 @@ use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use pulsar_class::replication::ReplicatedStateRegistration;
 use pulsar_world_registry::{System, systems::COMPONENTS};
 use sky_component::{
-    ATMOSPHERE_CLASS, AtmosphereComponent, ONE_GROUND_SKY, clouds, over_the_ground,
+    ATMOSPHERE_CLASS, AtmosphereComponent, ONE_GROUND_SKY, clouds, over_the_ground, weather,
 };
 
+/// Moves the simulated weather on, in the editor too: there it is as a game
+/// begins.
+const WEATHER: System = System::new("pulsar.sky.weather", weather::step).after(&[COMPONENTS]);
 /// Carries the clouds on, after the scripts changed them.
-const CLOUDS: System = System::new("pulsar.sky.clouds", clouds::step).after(&[COMPONENTS]);
+const CLOUDS: System =
+    System::new("pulsar.sky.clouds", clouds::step).after(&[COMPONENTS, "pulsar.sky.weather"]);
 
 /// Everything the sky plugin registers for a game.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
@@ -21,7 +25,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // In play its clouds are the game's too: they are where it says, and it can
     // take from them.
     p.components().class::<AtmosphereComponent>(ClassSpec {
-        systems: &[CLOUDS],
+        systems: &[WEATHER, CLOUDS],
         actor: Some(ActorTable::of_world::<AtmosphereComponent>()),
         ..ClassSpec::default()
     });
@@ -37,7 +41,18 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         name: "sky.clouds",
         before_save: clouds::before_save,
     });
-    // Players see the server's clouds.
+    p.add(BeforeSaveRegistration {
+        origin: p.origin(),
+        name: "sky.weather",
+        before_save: weather::before_save,
+    });
+    // Players have the server's weather, and see its clouds.
+    p.add(ReplicatedStateRegistration {
+        origin: p.origin(),
+        name: "sky.weather",
+        news: weather::news,
+        hear: weather::hear,
+    });
     p.add(ReplicatedStateRegistration {
         origin: p.origin(),
         name: "sky.clouds",

@@ -54,6 +54,12 @@ wgpu = { workspace = true, optional = true }
 helio = { workspace = true, optional = true }
 helio-feature-api = { workspace = true, optional = true }
 helio-scene-join = { workspace = true, optional = true }
+# The planet's weather, simulated, on a thread of its own.
+weather_sim = { workspace = true }
+editor_task_queue = { workspace = true }
+profiling = { workspace = true }
+parking_lot = { workspace = true }
+base64 = { workspace = true }
 helio-pass-sky = { path = "../feature", default-features = false }
 
 [lints]

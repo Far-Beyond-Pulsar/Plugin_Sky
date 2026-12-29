@@ -291,6 +291,7 @@ pub struct Frames {
     wind: wgpu::Buffer,
     /// What a game says of the clouds (`helio_pass_sky::changes`).
     cloud_state: wgpu::Buffer,
+    weather: Option<[wgpu::Buffer; 2]>,
     generation: u64,
 }
 
@@ -367,6 +368,7 @@ impl Frames {
                 &[0; helio_foliage_api::WIND_SOURCE_ROW_BYTES as usize],
             ),
             cloud_state: storage(gpu, "cloud state", &[0; 32]),
+            weather: None,
             generation: 0,
         };
         frames.rewrite_rows();
@@ -506,6 +508,22 @@ impl Frames {
         self.rewrite_rows();
     }
 
+    /// The weather that a game simulates for the first sky.
+    pub fn tell_the_weather(&mut self, map: Option<&helio_pass_sky::weather_map::WeatherMap>) {
+        // The buffers stay when no sky has weather in them.
+        let cells: &[[u32; 4]] = map.map_or(&[[0; 4]], |map| map.cells());
+        let handles = [[0, map.map_or(0, |_| cells.len() as u32)]];
+        self.weather = Some([
+            storage(self.input.gpu, "weather cells", bytemuck::cast_slice(cells)),
+            storage(
+                self.input.gpu,
+                "weather handles",
+                bytemuck::cast_slice(&handles),
+            ),
+        ]);
+        self.rewrite_rows();
+    }
+
     /// The rows as written anew, with what they held.
     pub fn rewrite_rows(&mut self) {
         self.generation += 1;
@@ -515,7 +533,14 @@ impl Frames {
             row_bytes: row_bytes as u64,
             content_generation: self.generation,
         };
-        self.input.buffers = SceneBufferProjection::from_handles([
+        let weather = self.weather.iter().flat_map(|[cells, handles]| {
+            use helio_pass_sky::atmosphere::{WEATHER_CELLS, WEATHER_HANDLES};
+            [
+                (WEATHER_CELLS.key(), handle(cells, 16)),
+                (WEATHER_HANDLES.key(), handle(handles, 8)),
+            ]
+        });
+        let rows = [
             (
                 BufferKey::of("atmospheres"),
                 handle(&self.atmospheres, std::mem::size_of::<AtmosphereRow>()),
@@ -538,7 +563,8 @@ impl Frames {
                     std::mem::size_of::<helio_pass_sky::CloudStateRow>(),
                 ),
             ),
-        ]);
+        ];
+        self.input.buffers = SceneBufferProjection::from_handles(rows.into_iter().chain(weather));
     }
 
     /// Draws a frame, and gives `see` the graph that drew it.

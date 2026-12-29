@@ -8,6 +8,7 @@ use glam::DVec3;
 use helio_frame_api::rays::stream::SceneRay;
 use helio_pass_sky::changes::{changed, CloudStateRow};
 use helio_pass_sky::weather::{over, Carried, Weather};
+use helio_pass_sky::weather_map::{Borders, Region, WeatherMap};
 use helio_pass_sky::{AtmosphereRow, CloudLayer, PlanetWeather};
 
 mod common;
@@ -29,8 +30,14 @@ fn places(sky: &AtmosphereRow) -> Vec<DVec3> {
     whole.chain(near).map(|up| up * shell).collect()
 }
 
-/// What the passes draw over `places` of a sky of which a game says `rows`.
-fn drawn(sky: AtmosphereRow, places: &[DVec3], rows: &[CloudStateRow]) -> Vec<[f32; 2]> {
+/// What the passes draw over `places` of a sky of which a game says `rows`,
+/// and whose weather it simulates if there is a `map`.
+fn drawn(
+    sky: AtmosphereRow,
+    places: &[DVec3],
+    rows: &[CloudStateRow],
+    maps: &[Option<&WeatherMap>],
+) -> Vec<[f32; 2]> {
     let gpu = gpu().expect("checked by the caller");
     let points: Vec<_> = places
         .iter()
@@ -48,7 +55,13 @@ fn drawn(sky: AtmosphereRow, places: &[DVec3], rows: &[CloudStateRow]) -> Vec<[f
     frames.every(0.0);
     frames.until(|| ran.load(Ordering::Acquire) > 0);
     // The planet's weather is made a part a frame.
-    for _ in 0..30 {
+    for map in maps {
+        frames.tell_the_weather(*map);
+        for _ in 0..30 {
+            frames.frame(|_| ());
+        }
+    }
+    for _ in 0..30 * u32::from(maps.is_empty()) {
         frames.frame(|_| ());
     }
     read(gpu, &out).iter().map(|at| [at[0], at[1]]).collect()
@@ -107,9 +120,9 @@ fn a_game_knows_the_weather_that_is_drawn() {
         let places = places(&sky);
         let known: Vec<_> = places
             .iter()
-            .map(|at| over(&sky, &Carried::default(), *at))
+            .map(|at| over(&sky, &Carried::default(), None, *at))
             .collect();
-        agree(&drawn(sky, &places, &[]), &known);
+        agree(&drawn(sky, &places, &[], &[]), &known);
     }
 }
 
@@ -157,7 +170,7 @@ fn the_clouds_are_drawn_as_the_game_says() {
         let known: Vec<_> = places
             .iter()
             .map(|place| {
-                let weather = over(&sky, &carried, *place);
+                let weather = over(&sky, &carried, None, *place);
                 let near = done
                     .iter()
                     .map(|(at, radius, amount)| (place.distance(*at) as f32 / radius, *amount));
@@ -167,6 +180,53 @@ fn the_clouds_are_drawn_as_the_game_says() {
                 }
             })
             .collect();
-        agree(&drawn(sky, &places, &rows), &known);
+        agree(&drawn(sky, &places, &rows, &[]), &known);
     }
+}
+
+/// A game that simulates the weather sees the clouds where they are drawn:
+/// each region between two times.
+#[test]
+fn the_weather_that_a_game_simulates_is_drawn() {
+    if gpu().is_none() {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    }
+    const SIDE: usize = 24;
+    let grid = weather_sim::Grid::new(SIDE, 1.0);
+    // Every region is another than the next.
+    let regions = |salt: f32| -> Vec<Region> {
+        let one = |cell: usize, k: f32| ((cell as f32 + salt) * k).sin();
+        (0..grid.cells())
+            .map(|cell| Region {
+                anomaly: 1.5 * one(cell, 1.3),
+                regime: 0.5 + 0.5 * one(cell, 2.1),
+                cirrus: 0.5 + 0.5 * one(cell, 0.7),
+                open: 0.5 + 0.5 * one(cell, 3.7),
+            })
+            .collect()
+    };
+    let map = WeatherMap::new(&Borders::new(SIDE), &regions(0.0), &regions(5.0));
+    let mut sky = skies()[1];
+    let places = places(&sky);
+    let word = CloudStateRow {
+        radius: 0.3,
+        sky: 1,
+        epoch: 1,
+        ..CloudStateRow::default()
+    };
+    let known: Vec<_> = places
+        .iter()
+        .map(|at| over(&sky, &Carried::default(), Some((&map, 0.3)), *at))
+        .collect();
+    agree(&drawn(sky, &places, &[word], &[Some(&map)]), &known);
+
+    // Once nobody simulates it, the clouds are as if nobody had, also where
+    // the settings hold the weather still.
+    sky.cloud_evolution = 0.0;
+    let known: Vec<_> = places
+        .iter()
+        .map(|at| over(&sky, &Carried::default(), None, *at))
+        .collect();
+    agree(&drawn(sky, &places, &[word], &[Some(&map), None]), &known);
 }

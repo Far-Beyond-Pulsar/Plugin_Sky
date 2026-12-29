@@ -1,0 +1,8 @@
+[package]
+name = "weather_sim"
+version = "0.1.0"
+edition = "2024"
+description = "The weather of a planet: winds, storms, clouds and rain, on a coarse grid."
+publish = false
+
+[dependencies]

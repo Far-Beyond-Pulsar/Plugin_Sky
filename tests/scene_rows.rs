@@ -358,3 +358,65 @@ fn what_the_game_says_of_its_clouds_reaches_the_sky() {
     assert_eq!(out.len(), 2, "{out:?}");
     assert!(out.iter().all(|row| row.sky == skies[1].index() + 1));
 }
+
+/// The weather that is simulated for a sky reaches the passes: the newest map
+/// under its sky's row, and none once nobody simulates it.
+#[test]
+fn a_skys_simulated_weather_reaches_it() {
+    use helio_pass_sky::atmosphere::WEATHER_CELLS_BUFFER;
+    use helio_pass_sky::weather_map::{Borders, Region, WeatherMap};
+    use sky_component::{AtmosphereComponent, WeatherMapSource};
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let mut scene = SceneDb::new();
+    let [home, moon] = ["home", "moon"].map(|name| {
+        let object = place(&mut scene, name, at([0.0; 3]));
+        let sky = AtmosphereComponent::default();
+        pulsar_world_registry::attach_value(&mut scene.world, object, sky).unwrap()
+    });
+    engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
+    let mut join = Join {
+        join: engine_backend::scene::environment_join(&device),
+        device,
+        queue,
+    };
+    let mut told = |scene: &mut SceneDb, sky: Entity| -> Vec<[u32; 4]> {
+        let out = join.run(scene);
+        let handles: Vec<[u32; 2]> = join.read(&out, "sky_weather_cells::handles");
+        let Some([from, count]) = handles.get(sky.index() as usize).copied() else {
+            return Vec::new();
+        };
+        let cells: Vec<[u32; 4]> = join.read(&out, WEATHER_CELLS_BUFFER);
+        cells[from as usize..][..count as usize].to_vec()
+    };
+    assert!(told(&mut scene, home).is_empty(), "nobody simulates it");
+
+    const SIDE: usize = 4;
+    let borders = Borders::new(SIDE);
+    let map = |anomaly: f32| {
+        let regions = |more: f32| -> Vec<Region> {
+            let region = |cell: usize| Region {
+                anomaly: anomaly + more + cell as f32 * 0.01,
+                ..Region::default()
+            };
+            (0..6 * SIDE * SIDE).map(region).collect()
+        };
+        WeatherMap::new(&borders, &regions(0.0), &regions(0.5))
+    };
+    let maps = [0.1, 0.2, 0.3].map(map);
+    for (sky, map) in [(home, &maps[0]), (moon, &maps[1])] {
+        scene.world.insert(sky, WeatherMapSource::of(map));
+    }
+    assert_eq!(told(&mut scene, home), maps[0].cells().to_vec());
+    assert_eq!(told(&mut scene, moon), maps[1].cells().to_vec());
+
+    scene.world.insert(home, WeatherMapSource::of(&maps[2]));
+    assert_eq!(told(&mut scene, home), maps[2].cells().to_vec());
+    assert_eq!(told(&mut scene, moon), maps[1].cells().to_vec());
+
+    scene.world.remove::<WeatherMapSource>(home);
+    assert!(told(&mut scene, home).is_empty());
+    assert_eq!(told(&mut scene, moon), maps[1].cells().to_vec());
+}

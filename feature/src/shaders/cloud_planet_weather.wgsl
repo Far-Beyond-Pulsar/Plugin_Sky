@@ -33,6 +33,10 @@
 //
 // Planets too small to hold a weather system (a few synoptic scales round)
 // have none: their weather fades to the layer's mean.
+//
+// A game that simulates the weather (`helio_pass_sky::weather_map`) tells the
+// same four values for each cell of a coarse grid at two times. Then the map is
+// a smooth surface through those, and nothing of the above is in it.
 
 struct WeatherBake {
     // The slice of each face's rows a frame writes while the map is not
@@ -40,7 +44,9 @@ struct WeatherBake {
     // `stride`.
     phase: u32,
     stride: u32,
-    _pad: vec2<u32>,
+    // Not 0: the game's weather is another than before, or gone.
+    renews: u32,
+    _pad: u32,
 }
 
 @group(0) @binding(0) var<storage, read> frame: SkyFrame;
@@ -49,6 +55,15 @@ struct WeatherBake {
 @group(0) @binding(3) var<storage, read> layers: SkyLayersFrame;
 // What `resolve` planned (`SkyPlan`): whether the whole map is rebuilt.
 @group(0) @binding(4) var<storage, read> plan: SkyPlan;
+// The game's weather: all skies' cells, each at both times (`packed` in
+// `weather_map.rs`), and where a sky's are (first, count), by its row.
+@group(0) @binding(5) var<storage, read> weather_cells: array<vec4<u32>>;
+@group(0) @binding(6) var<storage, read> weather_handles: array<vec2<u32>>;
+
+// Cells round each face of the game's weather that are the next faces'.
+const WEATHER_BORDER: u32 = 2u;
+// The largest anomaly it holds.
+const WEATHER_ANOMALY: f32 = 4.0;
 
 const PI: f32 = 3.14159265;
 // Systems per cell of the lattice they are scattered on, its side in
@@ -270,6 +285,45 @@ fn weather_at(w: Weather, n: vec3<f32>, tropics: f32) -> vec4<f32> {
     return vec4<f32>(anomaly, regime, cirrus, open);
 }
 
+// Where the frame's sky has its cells, and how many along a face with its
+// border: none (0) where no game simulates its weather.
+fn told_cells() -> vec2<u32> {
+    if plan.row == 0u || plan.row > arrayLength(&weather_handles) { return vec2<u32>(0u); }
+    let cells = weather_handles[plan.row - 1u];
+    if cells.y == 0u || cells.x + cells.y > arrayLength(&weather_cells) { return vec2<u32>(0u); }
+    return vec2<u32>(cells.x, u32(round(sqrt(f32(cells.y / 6u)))));
+}
+
+// How much of each of four cells in a row there is `t` of the way from the
+// second to the third (Catmull-Rom; `through` in `weather_map.rs`).
+fn through(t: f32) -> vec4<f32> {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    return vec4<f32>(-0.5 * t + t2 - 0.5 * t3, 1.0 - 2.5 * t2 + 1.5 * t3,
+                     0.5 * t + 2.0 * t2 - 1.5 * t3, -0.5 * t2 + 0.5 * t3);
+}
+
+// The game's weather at `uv` (-1..1) of cube face `face`. Its cells divide the
+// face in equal angles.
+fn told_weather(cells: vec2<u32>, face: u32, uv: vec2<f32>) -> vec4<f32> {
+    let wide = cells.y;
+    let side = f32(wide - 2u * WEATHER_BORDER);
+    let at = (atan(uv) * (4.0 / PI) + 1.0) * 0.5 * side + f32(WEATHER_BORDER) - 0.5;
+    let first = vec2<u32>(floor(at)) - 1u;
+    let across = through(fract(at.x));
+    let down = through(fract(at.y));
+    let later = layers.cloud_meso_fine_offset.w;
+    var sum = vec4<f32>(0.0);
+    for (var k = 0u; k < 16u; k++) {
+        let i = vec2<u32>(k & 3u, k >> 2u);
+        let c = weather_cells[cells.x + (face * wide + first.y + i.y) * wide + first.x + i.x];
+        let earlier = vec4<f32>(unpack2x16snorm(c.x), unpack2x16snorm(c.y));
+        let now = vec4<f32>(unpack2x16snorm(c.z), unpack2x16snorm(c.w));
+        sum += across[i.x] * down[i.y] * mix(earlier, now, later);
+    }
+    return vec4<f32>(sum.x * WEATHER_ANOMALY, clamp(sum.yzw, vec3<f32>(0.0), vec3<f32>(1.0)));
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn planet_weather(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = textureDimensions(weather_out).x;
@@ -280,11 +334,17 @@ fn planet_weather(@builtin(global_invocation_id) id: vec3<u32>) {
     let row = id.y * stride + select(bake.phase, 0u, whole);
     if id.x >= size || row >= size || id.z >= 6u { return; }
     if !sky_has_clouds(frame.planet, layers) { return; }
+    let told = told_cells();
+    if told.y != 0u {
+        let uv = (vec2<f32>(vec2<u32>(id.x, row)) + 0.5) / f32(size) * 2.0 - 1.0;
+        textureStore(weather_out, vec2<u32>(id.x, row), id.z, told_weather(told, id.z, uv));
+        return;
+    }
     let p = frame.params;
     let l = layers.params;
     // While the weather holds still, rows are written only when the map is
-    // rebuilt whole.
-    if stride > 1u && l.cloud_evolution <= 0.0 { return; }
+    // rebuilt whole, or was the game's.
+    if stride > 1u && l.cloud_evolution <= 0.0 && bake.renews == 0u { return; }
     var w: Weather;
     w.radius = p.bottom_radius;
     let pole = l.cloud_pole;

@@ -10,6 +10,7 @@ use std::f32::consts::PI;
 
 use glam::{DMat3, DVec3, Mat3, Quat, Vec3};
 
+use crate::weather_map::{Region, WeatherMap};
 use crate::AtmosphereRow;
 
 const CLOUD_WEATHER_CONTRAST: f32 = 2.0;
@@ -54,9 +55,16 @@ pub struct Weather {
     pub kind: f32,
 }
 
-/// The weather that `sky` has over `up`, a direction from its planet's centre.
-/// What a game changed of it is not in it ([`crate::changes::changed`]).
-pub fn over(sky: &AtmosphereRow, carried: &Carried, up: DVec3) -> Weather {
+/// The weather that `sky` has over `up`, a direction from its planet's centre,
+/// with the regions that the game simulates, if it does, and how far they are
+/// from the map's earlier time to its later one. What a game changed of it is
+/// not in it ([`crate::changes::changed`]).
+pub fn over(
+    sky: &AtmosphereRow,
+    carried: &Carried,
+    regions: Option<(&WeatherMap, f32)>,
+    up: DVec3,
+) -> Weather {
     let mean_kind = sky.cloud_type.clamp(0.0, 1.0);
     if sky.clouds_enabled == 0 || sky.cloud_coverage <= 0.0 {
         return Weather {
@@ -66,7 +74,10 @@ pub fn over(sky: &AtmosphereRow, carried: &Carried, up: DVec3) -> Weather {
     }
     let up = up.try_normalize().unwrap_or(DVec3::Y);
     let anchor = up * f64::from(sky.bottom_radius + sky.cloud_bottom);
-    let planet = planet_weather(sky, carried.phase, up.as_vec3());
+    let planet = match regions {
+        Some((map, later)) => map.at(up, later).into(),
+        None => planet_weather(sky, carried.phase, up.as_vec3()),
+    };
 
     let k = 2.0 * planet.open - 1.0;
     let (weight, open) = (CLOUD_CELLS_SHARE * k.abs(), k > 0.0);
@@ -219,6 +230,16 @@ struct PlanetWeather {
     anomaly: f32,
     regime: f32,
     open: f32,
+}
+
+impl From<Region> for PlanetWeather {
+    fn from(region: Region) -> Self {
+        Self {
+            anomaly: region.anomaly,
+            regime: region.regime,
+            open: region.open,
+        }
+    }
 }
 
 fn planet_weather(sky: &AtmosphereRow, phase: f64, n: Vec3) -> PlanetWeather {
@@ -535,7 +556,7 @@ mod tests {
             .collect();
         let mean = ups
             .iter()
-            .map(|up| over(&sky, &still, *up).cover)
+            .map(|up| over(&sky, &still, None, *up).cover)
             .sum::<f32>()
             / ups.len() as f32;
         assert!((mean - 0.45).abs() < 0.05, "{mean}");
@@ -547,16 +568,19 @@ mod tests {
         };
         let radius = f64::from(sky.bottom_radius + sky.cloud_bottom);
         let there = DVec3::new(12.0, radius, 0.0);
-        let (was, is) = (over(&sky, &still, DVec3::Y), over(&sky, &blown, there));
+        let (was, is) = (
+            over(&sky, &still, None, DVec3::Y),
+            over(&sky, &blown, None, there),
+        );
         // The ground falls 11 m in that far.
         assert!((was.cover - is.cover).abs() < 0.02, "{was:?} {is:?}");
-        let far = over(&sky, &still, there);
+        let far = over(&sky, &still, None, there);
         assert!((far.cover - was.cover).abs() > 1e-4, "{far:?}");
     }
 
     #[test]
     fn a_sky_without_clouds_has_no_weather() {
         let sky = AtmosphereRow::earth();
-        assert_eq!(over(&sky, &Carried::default(), DVec3::Y).cover, 0.0);
+        assert_eq!(over(&sky, &Carried::default(), None, DVec3::Y).cover, 0.0);
     }
 }
