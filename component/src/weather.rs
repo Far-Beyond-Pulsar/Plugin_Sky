@@ -1,0 +1,747 @@
+//! The simulated weather of a planet ([`weather_sim`]) in a game and in the
+//! editor.
+//!
+//! A sky that asks for it ([`AtmosphereComponent::weather_speed`]) has a
+//! [`WeatherInPlay`] on its instance. One thread steps the weather of all skies
+//! of a session. It keeps a step ahead: the clouds are always between two times
+//! that are known, so neither the picture nor a game's question waits for it.
+//!
+//! In the editor the time stands still, and the clouds are those that a game
+//! begins with. A server's weather is its players' ([`online`]).
+
+mod kept;
+mod online;
+pub use kept::before_save;
+pub use online::{hear, news};
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use editor_task_queue::{ServiceDescription, ServiceHandle, TaskContext, ThreadRole};
+use glam::DVec3;
+use helio_pass_sky::weather_map::{Borders, Region, WeatherMap};
+use parking_lot::{Condvar, Mutex};
+use pulsar_class::replication::has_authority;
+use pulsar_component_lifecycle::SessionScope;
+use pulsar_scene_model::attachments;
+use pulsar_scenedb::{Entity, World};
+use pulsar_world_registry::SystemContext;
+use weather_sim::{Climate, Ground, Planet, Weather, cell_at};
+
+use crate::AtmosphereComponent;
+
+/// Cells along a face: 209 km each on Earth.
+const SIDE: usize = 48;
+/// The weather settles in larger cells first, for so many days.
+const ROUGH_SIDE: usize = 16;
+const SETTLES_DAYS: f64 = 20.0;
+const DAY: f64 = 86_400.0;
+/// Times that are ready: the one that is shown, and the next.
+const READY: usize = 2;
+/// The smallest planet the weather is computed for as it is (km). A smaller one
+/// has the weather of this one made smaller.
+const SMALLEST_KM: f64 = 6371.0;
+/// How much faster the weather of a small planet goes at most.
+const FASTEST: f64 = 300.0;
+/// How much of an anomaly of 1 is in the share of the sky that is hidden
+/// (`CLOUD_WEATHER_CONTRAST` of the clouds).
+const CONTRAST: f64 = 2.0;
+
+/// What the weather of a sky is made from.
+#[derive(Clone, Debug, PartialEq)]
+struct Asked {
+    planet: Planet,
+    climate: Climate,
+    seed: u64,
+    /// How much of it shows: none on planets too small for a few storms.
+    room: f64,
+}
+
+impl Asked {
+    /// What `sky` asks for, and how many seconds of its weather a second of the
+    /// game is. None where its weather is not simulated.
+    fn by(sky: &AtmosphereComponent) -> Option<(Self, f64)> {
+        let speed = f64::from(sky.weather_speed);
+        if !(speed > 0.0 && speed.is_finite() && sky.clouds_enabled && sky.enabled) {
+            return None;
+        }
+        let radius = f64::from(sky.planet_radius_km).max(1.0e-3);
+        let storm = f64::from(sky.cloud_synoptic_km).max(1.0e-3);
+        let room = ((radius / storm - 1.0) / 3.0).clamp(0.0, 1.0);
+        if room == 0.0 {
+            return None;
+        }
+        // A small planet has a large one's weather, smaller and so faster: its
+        // clouds go by at the speed of the wind.
+        let larger = (SMALLEST_KM / radius).max(1.0);
+        let axis = DVec3::from_array(sky.cloud_pole.map(f64::from));
+        let share = |v: f32| f64::from(v.clamp(0.0, 1.0));
+        let earth = Climate::default();
+        let climate = Climate {
+            // From one low to the next there are two of their sizes.
+            storm_size: (2.0 * storm * larger * 1000.0).max(5.0e5),
+            storminess: share(sky.cloud_storminess),
+            low_at_poles: earth.low_at_equator
+                + (earth.low_at_poles - earth.low_at_equator) * share(sky.cloud_circulation),
+            ..earth
+        };
+        let planet = Planet {
+            radius: radius * larger * 1000.0,
+            axis: axis.try_normalize().unwrap_or(DVec3::Y).to_array(),
+            ..Planet::earth()
+        };
+        let asked = Self {
+            planet,
+            climate,
+            seed: u64::from(sky.cloud_seed),
+            room: room * room * (3.0 - 2.0 * room),
+        };
+        Some((asked, speed * larger.min(FASTEST)))
+    }
+
+    /// Whether weather of `other` can go on as this one's.
+    fn goes_on(&self, other: &Self) -> bool {
+        self.planet == other.planet && self.seed == other.seed
+    }
+
+    fn ground(_: [f64; 3]) -> Ground {
+        Ground::SEA
+    }
+
+    /// Weather that has gone on for a while.
+    fn settled(&self, stop: &dyn Fn() -> bool) -> Option<Weather> {
+        let new = |side| {
+            let (planet, climate) = (self.planet.clone(), self.climate.clone());
+            Weather::new(side, planet, climate, self.seed, Self::ground)
+        };
+        let mut rough = new(ROUGH_SIDE);
+        let seconds = rough.longest_step();
+        while rough.seconds < SETTLES_DAYS * DAY {
+            if stop() {
+                return None;
+            }
+            rough.step(seconds);
+        }
+        let mut weather = new(SIDE);
+        weather.go_on_from(&rough);
+        weather.seconds = 0.0;
+        Some(weather)
+    }
+}
+
+/// The weather at one time.
+struct Moment {
+    /// Seconds since it began.
+    at: f64,
+    regions: Vec<Region>,
+    /// mm an hour under each share of the sky that is hidden, by cell.
+    rain: Vec<f32>,
+    /// To begin there again ([`Weather::read`]).
+    state: Arc<[u8]>,
+}
+
+impl Moment {
+    fn of(weather: &Weather, room: f64) -> Self {
+        let cells = 0..weather.grid.cells();
+        let skies: Vec<_> = cells.clone().map(|cell| weather.sky(cell)).collect();
+        let area = |cell: usize| weather.grid.area(cell);
+        let whole: f64 = cells.clone().map(area).sum();
+        let hidden: f64 = cells.map(|cell| skies[cell].cover * area(cell)).sum();
+        // The sky's own cover is the mean of all of it.
+        let odds = |cover: f64| {
+            let cover = cover.clamp(0.02, 0.98);
+            (cover / (1.0 - cover)).ln()
+        };
+        let mean = odds(hidden / whole);
+        let region = |sky: &weather_sim::Sky| Region {
+            anomaly: (room * (odds(sky.cover) - mean) / CONTRAST) as f32,
+            regime: (0.5 + room * (sky.form - 0.5)) as f32,
+            cirrus: (room * sky.high) as f32,
+            open: (0.5 + room * (sky.open - 0.5)) as f32,
+        };
+        Self {
+            at: weather.seconds,
+            regions: skies.iter().map(region).collect(),
+            rain: skies
+                .iter()
+                .map(|sky| (sky.rain / sky.cover.max(0.1)) as f32)
+                .collect(),
+            state: weather.write().into(),
+        }
+    }
+}
+
+/// The weather between two times.
+struct Span {
+    from: Arc<Moment>,
+    to: Arc<Moment>,
+    map: WeatherMap,
+}
+
+impl Span {
+    /// How far `now` is from the first to the second, 0 to 1.
+    fn later(&self, now: f64) -> f32 {
+        ((now - self.from.at) / (self.to.at - self.from.at).max(1.0e-3)).clamp(0.0, 1.0) as f32
+    }
+}
+
+/// The weather of one moment.
+pub struct Seen {
+    span: Arc<Span>,
+    later: f32,
+}
+
+impl Seen {
+    /// What the clouds are made from ([`helio_pass_sky::weather::over`]).
+    pub fn regions(&self) -> (&WeatherMap, f32) {
+        (&self.span.map, self.later)
+    }
+
+    /// mm of rain an hour towards `up` from the planet's centre, where the
+    /// clouds hide `cover` of the sky.
+    pub fn rain(&self, up: DVec3, cover: f64) -> f64 {
+        let cell = cell_at(SIDE, up.to_array());
+        let (from, to) = (self.span.from.rain[cell], self.span.to.rain[cell]);
+        f64::from(from + (to - from) * self.later) * cover
+    }
+}
+
+/// What the game wants of one sky's weather, and what of it is ready.
+struct Inbox {
+    asked: Asked,
+    /// Where it begins, if not anew.
+    begins: Option<Arc<[u8]>>,
+    /// Another when it begins again: what was computed before is of no use.
+    made: u32,
+    ready: VecDeque<Arc<Span>>,
+}
+
+type Skies = BTreeMap<u64, Inbox>;
+
+#[derive(Default)]
+struct Shared {
+    skies: Mutex<Skies>,
+    wake: Condvar,
+    stop: AtomicBool,
+    /// How often any weather was begun: no two have the same.
+    made: AtomicU32,
+}
+
+impl Shared {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
+    /// Whether weather that was `made` for `sky` is still wanted.
+    fn wants(&self, sky: u64, made: u32) -> bool {
+        !self.stopped()
+            && self
+                .skies
+                .lock()
+                .get(&sky)
+                .is_some_and(|inbox| inbox.made == made)
+    }
+}
+
+/// A sky's weather on its thread.
+struct Going {
+    made: u32,
+    weather: Weather,
+    last: Arc<Moment>,
+}
+
+fn run(shared: &Shared, ctx: &TaskContext) {
+    profiling::set_thread_name("Pulsar-Weather");
+    ctx.set_phase("Simulating");
+    let borders = Borders::new(SIDE);
+    let mut going: BTreeMap<u64, Going> = BTreeMap::new();
+    loop {
+        // The one with the least ready.
+        let (sky, asked, begins, made) = {
+            let mut skies = shared.skies.lock();
+            loop {
+                if shared.stopped() {
+                    return;
+                }
+                let waits = skies.iter().filter(|(_, inbox)| inbox.ready.len() < READY);
+                if let Some((sky, inbox)) = waits.min_by_key(|(_, inbox)| inbox.ready.len()) {
+                    going.retain(|sky, _| skies.contains_key(sky));
+                    break (*sky, inbox.asked.clone(), inbox.begins.clone(), inbox.made);
+                }
+                ctx.set_idle(true);
+                shared.wake.wait(&mut skies);
+                ctx.set_idle(false);
+            }
+        };
+        let started = std::time::Instant::now();
+        profiling::profile_scope!("Weather::Step");
+        if going.get(&sky).is_none_or(|going| going.made != made) {
+            let begins = begins.as_deref().and_then(|bytes| {
+                let (planet, climate) = (asked.planet.clone(), asked.climate.clone());
+                let weather = Weather::read(bytes, planet, climate, Asked::ground);
+                weather.filter(|weather| weather.grid.side() == SIDE)
+            });
+            let stop = || !shared.wants(sky, made);
+            let Some(weather) = begins.or_else(|| asked.settled(&stop)) else {
+                continue;
+            };
+            let last = Arc::new(Moment::of(&weather, asked.room));
+            going.insert(
+                sky,
+                Going {
+                    made,
+                    weather,
+                    last,
+                },
+            );
+        }
+        let Some(Going { weather, last, .. }) = going.get_mut(&sky) else {
+            continue;
+        };
+        weather.climate = asked.climate;
+        weather.step(weather.longest_step());
+        let from = std::mem::replace(last, Arc::new(Moment::of(weather, asked.room)));
+        let span = Span {
+            map: WeatherMap::new(&borders, &from.regions, &last.regions),
+            from,
+            to: last.clone(),
+        };
+        if let Some(inbox) = shared.skies.lock().get_mut(&sky)
+            && inbox.made == made
+        {
+            inbox.ready.push_back(Arc::new(span));
+        }
+        ctx.tick(started.elapsed());
+    }
+}
+
+/// The weather of a session's skies. Its `Drop` joins the thread.
+struct Service {
+    shared: Arc<Shared>,
+    thread: Option<ServiceHandle<()>>,
+}
+
+impl Service {
+    fn start() -> Self {
+        let shared = Arc::new(Shared::default());
+        let worker = shared.clone();
+        let thread = editor_task_queue::spawn_service(
+            ServiceDescription::new(
+                "Weather simulation",
+                "weather",
+                "Pulsar-Weather",
+                ThreadRole::Service,
+            )
+            .owner("sky_plugin"),
+            move |ctx| run(&worker, ctx),
+        )
+        .inspect_err(|error| tracing::error!("could not start the weather's thread: {error}"))
+        .ok();
+        Self { shared, thread }
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Release);
+        // Under the lock, so that it is not missed.
+        drop(self.shared.skies.lock());
+        self.shared.wake.notify_all();
+        if let Some(thread) = self.thread.take() {
+            // A panic of its own is in its task's log.
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The simulated weather of a sky, on its component's instance. Never saved.
+pub struct WeatherInPlay {
+    shared: Arc<Shared>,
+    key: u64,
+    asked: Asked,
+    /// Seconds of its own since it began, and where it should be: later while
+    /// a player's machine catches up with the server.
+    now: f64,
+    wanted: f64,
+    /// None until the first of it is ready.
+    shown: Option<Arc<Span>>,
+    /// It began again, and `shown` is of before that.
+    waits: bool,
+    online: online::Online,
+}
+
+impl WeatherInPlay {
+    /// The weather of this moment. None until the first of it is ready.
+    pub fn seen(&self) -> Option<Seen> {
+        let span = self.shown.clone()?;
+        let later = span.later(self.now);
+        Some(Seen { span, later })
+    }
+
+    /// Begins again, from `state` if there is one. What is shown stays until
+    /// that is ready.
+    fn begin(&mut self, asked: Asked, state: Option<Arc<[u8]>>) {
+        let mut skies = self.shared.skies.lock();
+        let inbox = skies.entry(self.key).or_insert_with(|| Inbox {
+            asked: asked.clone(),
+            begins: None,
+            made: 0,
+            ready: VecDeque::new(),
+        });
+        inbox.asked = asked.clone();
+        inbox.begins = state;
+        inbox.made = self.shared.made.fetch_add(1, Ordering::Relaxed) + 1;
+        inbox.ready.clear();
+        self.waits = true;
+        self.asked = asked;
+        self.shared.wake.notify_all();
+    }
+
+    /// `seconds` of the weather later. What was too much for this machine is
+    /// left out, or for later if it `catches_up`. True when it shows other
+    /// cells than before.
+    fn go_on(&mut self, seconds: f64, catches_up: bool) -> bool {
+        self.wanted += seconds;
+        let mut skies = self.shared.skies.lock();
+        let Some(inbox) = skies.get_mut(&self.key) else {
+            return false;
+        };
+        let mut other = false;
+        // The first one stays until there is another to go on with.
+        while let Some(first) = inbox.ready.front() {
+            let shown = self.shown.as_ref();
+            let is_new = shown.is_none_or(|shown| !Arc::ptr_eq(shown, first));
+            if is_new {
+                self.shown = Some(first.clone());
+                (self.waits, other) = (false, true);
+            }
+            if self.wanted < first.to.at || inbox.ready.len() < READY {
+                break;
+            }
+            inbox.ready.pop_front();
+            self.shared.wake.notify_all();
+        }
+        // No faster than it is computed.
+        if let Some(shown) = self.shown.as_ref().filter(|_| !self.waits) {
+            self.now = self.wanted.clamp(shown.from.at, shown.to.at);
+            if !catches_up {
+                self.wanted = self.now;
+            }
+        }
+        other
+    }
+}
+
+/// One frame of the weather of every sky that has one, on the game thread.
+pub fn step(ctx: &mut SystemContext<'_>) {
+    let scope = ctx.runtime.scope_mut();
+    go_on(ctx.world, scope, f64::from(ctx.delta_seconds));
+}
+
+fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
+    let plays = scope.kind().is_playing();
+    let seconds = if plays { seconds } else { 0.0 };
+    let had: Vec<Entity> = world
+        .query::<&WeatherInPlay>()
+        .map(|(sky, _)| sky)
+        .collect();
+    let asked: Vec<_> = world
+        .query::<&AtmosphereComponent>()
+        .filter(|(sky, _)| attachments::is_enabled(world, *sky))
+        .filter_map(|(sky, of)| Some((sky, Asked::by(of)?)))
+        .collect();
+    if had.is_empty() && asked.is_empty() {
+        return;
+    }
+    profiling::profile_scope!("Weather::Frame");
+    let shared = scope.get_or_insert_with(Service::start).shared.clone();
+    for sky in had {
+        let stays = asked.iter().any(|(of, _)| *of == sky);
+        let ours = world
+            .get::<WeatherInPlay>(sky)
+            .is_some_and(|weather| Arc::ptr_eq(&weather.shared, &shared));
+        if !stays || !ours {
+            forget(world, sky);
+        }
+    }
+    let gone: Vec<u64> = {
+        let skies = shared.skies.lock();
+        let is_there = |key: &u64| asked.iter().any(|(sky, _)| sky.bits() == *key);
+        skies.keys().copied().filter(|key| !is_there(key)).collect()
+    };
+    for key in gone {
+        shared.skies.lock().remove(&key);
+    }
+    if asked.is_empty() {
+        scope.remove_resource::<Service>();
+        return;
+    }
+    let follows = plays && !has_authority(world);
+    for (sky, (asked, speed)) in asked {
+        if world.get::<WeatherInPlay>(sky).is_none() {
+            let kept = world
+                .get::<AtmosphereComponent>(sky)
+                .filter(|_| plays)
+                .and_then(|sky| kept::begun(&sky.weather_kept));
+            let mut weather = WeatherInPlay {
+                shared: shared.clone(),
+                key: sky.bits(),
+                asked: asked.clone(),
+                now: 0.0,
+                wanted: kept.as_ref().map_or(0.0, |kept| kept.now),
+                shown: None,
+                waits: true,
+                online: online::Online::default(),
+            };
+            weather.begin(asked, kept.map(|kept| kept.state));
+            world.insert(sky, weather);
+            continue;
+        }
+        let Some(mut weather) = world.get_mut::<WeatherInPlay>(sky) else {
+            continue;
+        };
+        if weather.asked != asked {
+            if plays && weather.asked.goes_on(&asked) {
+                if let Some(inbox) = shared.skies.lock().get_mut(&sky.bits()) {
+                    inbox.asked = asked.clone();
+                }
+                weather.asked = asked;
+            } else {
+                weather.begin(asked, None);
+                weather.wanted = 0.0;
+            }
+        }
+        if follows {
+            weather.follow();
+        }
+        weather.online.age += seconds;
+        let other = weather.go_on(seconds * speed, follows);
+        #[cfg(feature = "gpu")]
+        let map = weather
+            .seen()
+            .filter(|_| other)
+            .map(|seen| seen.regions().0.clone());
+        drop(weather);
+        #[cfg(feature = "gpu")]
+        if let Some(map) = map {
+            world.insert(sky, crate::WeatherMapSource::of(&map));
+        }
+        #[cfg(not(feature = "gpu"))]
+        let _ = other;
+    }
+}
+
+fn forget(world: &mut World, sky: Entity) {
+    world.remove::<WeatherInPlay>(sky);
+    #[cfg(feature = "gpu")]
+    world.remove::<crate::WeatherMapSource>(sky);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use pulsar_component_lifecycle::SessionKind;
+
+    use super::*;
+    use crate::clouds::{self, CloudsInPlay};
+
+    /// A level with a sky whose weather goes 1000 times as fast as real time.
+    fn level() -> (World, Entity) {
+        let mut world = World::default();
+        let (owner, sky) = (world.spawn(), world.spawn());
+        world.insert(sky, attachments::ComponentOwner::new(owner, true));
+        world.insert(
+            sky,
+            AtmosphereComponent {
+                clouds_enabled: true,
+                cloud_coverage: 0.5,
+                weather_speed: 1000.0,
+                ..AtmosphereComponent::default()
+            },
+        );
+        world.insert(sky, CloudsInPlay::default());
+        (world, sky)
+    }
+
+    fn scope(kind: SessionKind) -> SessionScope {
+        SessionScope::new(kind)
+    }
+
+    /// Frames of a game until `done`.
+    fn until(
+        world: &mut World,
+        scope: &mut SessionScope,
+        seconds: f64,
+        done: impl Fn(&World) -> bool,
+    ) {
+        let began = Instant::now();
+        while !done(world) {
+            assert!(
+                began.elapsed() < Duration::from_secs(60),
+                "the weather does not come"
+            );
+            go_on(world, scope, seconds);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn now(world: &World, sky: Entity) -> f64 {
+        world
+            .get::<WeatherInPlay>(sky)
+            .map_or(-1.0, |weather| weather.now)
+    }
+
+    fn is_there(world: &World, sky: Entity) -> bool {
+        world
+            .get::<WeatherInPlay>(sky)
+            .is_some_and(|weather| !weather.waits)
+    }
+
+    /// Places all over the ground of a planet that touches the world's origin.
+    fn places() -> Vec<DVec3> {
+        let radius = f64::from(AtmosphereComponent::default().planet_radius_km) * 1000.0;
+        (0..300)
+            .map(|i| {
+                let (y, a) = ((f64::from(i) + 0.5) / 150.0 - 1.0, f64::from(i) * 2.399_963);
+                let across = (1.0 - y * y).sqrt();
+                let up = DVec3::new(across * a.cos(), y, across * a.sin());
+                up * radius - DVec3::Y * radius
+            })
+            .collect()
+    }
+
+    fn covers(world: &World) -> Vec<f32> {
+        let cover = |at: &DVec3| clouds::over(world, *at, 500.0).unwrap().cover;
+        places().iter().map(cover).collect()
+    }
+
+    fn off(a: &[f32], b: &[f32]) -> f32 {
+        a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum::<f32>() / a.len() as f32
+    }
+
+    #[test]
+    fn the_clouds_are_where_the_weather_has_them_and_it_rains_there() {
+        let ((mut world, sky), mut scope) = (level(), scope(SessionKind::Headless));
+        let painted = covers(&world);
+        until(&mut world, &mut scope, 0.0, |world| is_there(world, sky));
+        let begins = covers(&world);
+        assert!(off(&painted, &begins) > 0.1);
+        let mean = begins.iter().sum::<f32>() / begins.len() as f32;
+        assert!((mean - 0.5).abs() < 0.12, "{mean} of the sky");
+
+        // Ten hours of it are 36 seconds here.
+        until(&mut world, &mut scope, 0.05, |world| {
+            now(world, sky) > 36_000.0
+        });
+        assert!(off(&begins, &covers(&world)) > 0.05);
+        let rain: Vec<_> = places()
+            .iter()
+            .map(|at| clouds::rain(&world, *at) * 3.6e6)
+            .collect();
+        let wet = rain.iter().filter(|rain| **rain > 0.1).count();
+        assert!((3..200).contains(&wet), "it rains at {wet} of 300 places");
+        assert!(rain.iter().all(|rain| *rain < 60.0), "{rain:?} mm an hour");
+
+        world
+            .get_mut::<AtmosphereComponent>(sky)
+            .unwrap()
+            .weather_speed = 0.0;
+        go_on(&mut world, &mut scope, 0.05);
+        assert_eq!(covers(&world), painted);
+        assert_eq!(scope.resource_count(), 0, "its thread is gone");
+    }
+
+    #[test]
+    fn a_saved_game_goes_on_with_its_weather() {
+        let ((mut world, sky), mut session) = (level(), scope(SessionKind::Headless));
+        until(&mut world, &mut session, 0.05, |world| {
+            now(world, sky) > 5000.0
+        });
+        before_save(&mut world, &mut session);
+        let kept = world.get::<AtmosphereComponent>(sky).unwrap().clone();
+        assert!(
+            kept.weather_kept.len() < 320_000,
+            "{}",
+            kept.weather_kept.len()
+        );
+
+        let ((mut again, sky_again), mut other) = (level(), scope(SessionKind::Headless));
+        again.insert(sky_again, kept);
+        until(&mut again, &mut other, 0.0, |world| {
+            is_there(world, sky_again)
+        });
+        assert_eq!(now(&again, sky_again), now(&world, sky));
+        let off = off(&covers(&again), &covers(&world));
+        assert!(off < 1e-3, "{off}");
+    }
+
+    #[test]
+    fn a_player_has_the_servers_weather() {
+        let id = |world: &mut World, sky| {
+            let meta = attachments::ComponentMeta {
+                id: attachments::ComponentInstanceId(77),
+                class_name: crate::ATMOSPHERE_CLASS.into(),
+                parent: None,
+                class_slot: None,
+            };
+            world.insert(sky, meta);
+        };
+        let ((mut server, sky), mut session) = (level(), scope(SessionKind::Headless));
+        id(&mut server, sky);
+        // Not as the player's machine would have it by itself.
+        server
+            .get_mut::<AtmosphereComponent>(sky)
+            .unwrap()
+            .cloud_seed = 5;
+        until(&mut server, &mut session, 0.05, |world| {
+            now(world, sky) > 5000.0
+        });
+
+        let ((mut player, there), mut other) = (level(), scope(SessionKind::Standalone));
+        id(&mut player, there);
+        pulsar_class::replication::mirror_server(&mut player, 1);
+        until(&mut player, &mut other, 0.0, |world| is_there(world, there));
+        assert!(off(&covers(&player), &covers(&server)) > 0.05);
+        let mut told = Vec::new();
+        news(&server, true, &mut |key, piece| told.push((key, piece)));
+        assert!(
+            told.iter()
+                .all(|(_, piece)| piece.len() <= pulsar_class::replication::MAX_PIECE)
+        );
+        for (key, piece) in &told {
+            assert_eq!(hear(&mut player, *key, piece), Ok(true));
+        }
+        go_on(&mut player, &mut other, 0.0);
+        until(&mut player, &mut other, 0.0, |world| is_there(world, there));
+        assert_eq!(now(&player, there), now(&server, sky));
+        let off = off(&covers(&player), &covers(&server));
+        assert!(off < 1e-3, "{off}");
+
+        let mut more = 0;
+        news(&server, false, &mut |_, _| more += 1);
+        assert_eq!(more, 0, "nothing is new");
+        for wrong in [&told[1].1[..12], &[7; 17], &[]] {
+            assert!(hear(&mut player, 0, wrong).is_err());
+        }
+    }
+
+    #[test]
+    fn the_editor_shows_the_weather_that_a_game_begins_with() {
+        let ((mut world, sky), mut session) = (level(), scope(SessionKind::Editor));
+        until(&mut world, &mut session, 0.05, |world| is_there(world, sky));
+        for _ in 0..50 {
+            go_on(&mut world, &mut session, 0.05);
+        }
+        assert_eq!(now(&world, sky), 0.0);
+        let first = covers(&world);
+        world
+            .get_mut::<AtmosphereComponent>(sky)
+            .unwrap()
+            .cloud_storminess = 0.0;
+        go_on(&mut world, &mut session, 0.05);
+        until(&mut world, &mut session, 0.0, |world| is_there(world, sky));
+        assert!(off(&first, &covers(&world)) > 0.01, "another climate");
+    }
+}

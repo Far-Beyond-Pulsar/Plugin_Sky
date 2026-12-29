@@ -26,6 +26,7 @@ pub use rows::*;
 pub mod clouds;
 pub mod component;
 pub mod ground;
+pub mod weather;
 pub use ground::{AirPreset, same_sky, sky_for_air, sky_on_ground};
 
 pub use component::*;

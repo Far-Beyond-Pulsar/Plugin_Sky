@@ -27,11 +27,15 @@ use pulsar_scenedb::{Entity, World, component_methods};
 use pulsar_world_registry::SystemContext;
 
 use crate::AtmosphereComponent;
+use crate::weather::{Seen, WeatherInPlay};
 
 /// Seconds between two words on where the clouds are.
 const TOLD_EVERY: f64 = 10.0;
 /// Seconds between two pictures of changes that only fade.
 const FADES_EVERY: f64 = 0.25;
+/// The part of a step of the simulated weather that is a new picture: less than
+/// shows.
+const LATER_STEP: f32 = 1.0 / 64.0;
 /// Metres around a place that are changed at least: the weather has nothing
 /// finer.
 pub const NARROWEST: f64 = 200.0;
@@ -50,6 +54,9 @@ pub struct CloudsInPlay {
     epoch: u32,
     since_word: f64,
     since_picture: f64,
+    /// How far the simulated weather was from the earlier time of its map to
+    /// the later one in the last picture.
+    later: f32,
     /// Something changed since the last picture.
     changed: bool,
     /// Goes up with all that players are told ([`news`]), and what it was when
@@ -81,6 +88,8 @@ struct Sky {
     /// m/s under clouds without gaps, and the cover that it begins with.
     rain: f64,
     rain_from: f64,
+    /// The planet's weather, where it is simulated.
+    weather: Option<Seen>,
 }
 
 impl Sky {
@@ -106,6 +115,9 @@ impl Sky {
             water: f64::from(sky.cloud_water_g_per_m3.max(0.0)) * 1e-6,
             rain: f64::from(sky.rain_mm_per_hour.max(0.0)) * 0.001 / 3600.0,
             rain_from: f64::from(sky.rain_cloud_cover.clamp(0.0, 1.0)),
+            weather: world
+                .get::<WeatherInPlay>(instance)
+                .and_then(WeatherInPlay::seen),
         })
     }
 
@@ -145,7 +157,8 @@ impl Sky {
         changes: impl Iterator<Item = &'a Change>,
         point: DVec3,
     ) -> (f64, f32) {
-        let weather = weather::over(&self.row, carried, point);
+        let regions = self.weather.as_ref().map(Seen::regions);
+        let weather = weather::over(&self.row, carried, regions, point);
         let near = changes.map(|change| {
             let away = point.distance(self.on_shell(change.at)) / change.radius;
             (away as f32, change.amount as f32)
@@ -284,7 +297,8 @@ fn seen(world: &World, sky: &Sky, place: DVec3, radius: f64) -> Option<Clouds> {
 
 /// What rains on a place, in metres a second, for `pulsar_air`.
 pub fn rain(world: &World, place: DVec3) -> f64 {
-    let Some(sky) = Sky::over(world, place).filter(|sky| sky.rain > 0.0) else {
+    let Some(sky) = Sky::over(world, place).filter(|sky| sky.rain > 0.0 || sky.weather.is_some())
+    else {
         return 0.0;
     };
     // Over the clouds it does not rain.
@@ -294,7 +308,11 @@ pub fn rain(world: &World, place: DVec3) -> f64 {
     let Some(clouds) = world.get::<CloudsInPlay>(sky.instance) else {
         return 0.0;
     };
-    let (cover, _) = sky.at(&clouds.carried, clouds.changes.iter(), sky.point(place));
+    let point = sky.point(place);
+    let (cover, _) = sky.at(&clouds.carried, clouds.changes.iter(), point);
+    if let Some(weather) = &sky.weather {
+        return weather.rain(point, cover) * 0.001 / 3600.0;
+    }
     let past = (cover - sky.rain_from) / (1.0 - sky.rain_from).max(1e-3);
     sky.rain * past.clamp(0.0, 1.0)
 }
@@ -370,11 +388,14 @@ impl CloudsInPlay {
     }
 
     /// What the passes are told, when there is something to tell.
-    fn picture(&mut self, sky: u32, faded: bool) -> Option<CloudState> {
+    fn picture(&mut self, sky: u32, faded: bool, later: f32) -> Option<CloudState> {
         let word = self.epoch == 0 || self.since_word >= TOLD_EVERY;
-        if !word && !self.changed && !(faded && self.since_picture >= FADES_EVERY) {
+        // Back at 0 it is with another map, in this same frame.
+        let on = later < self.later || later - self.later >= LATER_STEP;
+        if !word && !self.changed && !on && !(faded && self.since_picture >= FADES_EVERY) {
             return None;
         }
+        self.later = later;
         if word {
             self.word = self.carried;
             self.version += 1;
@@ -386,6 +407,7 @@ impl CloudsInPlay {
         rows[0] = CloudStateRow {
             at: self.word.drift.as_vec3().to_array(),
             amount: self.word.phase as f32,
+            radius: later,
             sky,
             epoch: self.epoch,
             ..CloudStateRow::default()
@@ -468,7 +490,8 @@ impl AtmosphereComponent {
         Ok(clouds.map_or(0.0, |clouds| clouds.held * 1000.0))
     }
 
-    /// How much rains on `point` now, in millimetres an hour.
+    /// How much rains on `point` now, in millimetres an hour. With a simulated
+    /// weather that is what the weather says.
     #[world_method(pure, category = "Clouds")]
     fn rain_at(world: &World, entity: Entity, point: Vec3) -> Result<f64, String> {
         asked(world, entity, point)?;
@@ -539,7 +562,11 @@ pub fn step(ctx: &mut SystemContext<'_>) {
         };
         clouds.go_on(&sky.row, wind, last, f64::from(ctx.delta_seconds));
         let fades = last > 0.0 && !clouds.changes.is_empty();
-        let picture = clouds.picture(sky.instance.index() + 1, fades);
+        let later = sky
+            .weather
+            .as_ref()
+            .map_or(0.0, |weather| weather.regions().1);
+        let picture = clouds.picture(sky.instance.index() + 1, fades, later);
         drop(clouds);
         #[cfg(feature = "gpu")]
         if let Some(picture) = picture {
@@ -683,9 +710,9 @@ mod tests {
     fn the_passes_are_told_where_the_clouds_were_at_the_last_word() {
         let row = AtmosphereComponent::default().to_row();
         let mut clouds = CloudsInPlay::default();
-        let first = clouds.picture(3, false).expect("the first word");
+        let first = clouds.picture(3, false, 0.0).expect("the first word");
         assert_eq!((first.0[0].sky, first.0[0].epoch), (3, 1));
-        assert!(clouds.picture(3, false).is_none(), "nothing new");
+        assert!(clouds.picture(3, false, 0.0).is_none(), "nothing new");
 
         clouds.go_on(&row, DVec3::X * 100.0, 0.0, 5.0);
         let hole = Change {
@@ -694,7 +721,7 @@ mod tests {
             amount: -0.5,
         };
         clouds.put(None, hole);
-        let told = clouds.picture(3, false).expect("a change");
+        let told = clouds.picture(3, false, 0.0).expect("a change");
         assert_eq!(told.0[0], first.0[0], "the same word");
         // The passes carry it on by the 0.5 km since.
         assert!((told.0[1].at[0] - 6.5).abs() < 1e-3, "{:?}", told.0[1]);
@@ -702,7 +729,7 @@ mod tests {
         assert!(told.0[2..].iter().all(|row| row.sky == 0));
 
         clouds.go_on(&row, DVec3::X * 100.0, 0.0, 5.0);
-        let word = clouds.picture(3, false).expect("ten seconds later").0;
+        let word = clouds.picture(3, false, 0.0).expect("ten seconds later").0;
         assert_eq!((word[0].epoch, word[0].at[0]), (2, 1.0));
         assert!((word[1].at[0] - 7.5).abs() < 1e-3);
     }

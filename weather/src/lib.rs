@@ -1,0 +1,25 @@
+//! The weather of a planet as state that moves: two layers of air, the vapour
+//! and the cloud in the lower one, on a coarse grid round the planet.
+//!
+//! Air moves between the layers where it is heated or cools, pressure and the
+//! planet's turning make the winds, the winds carry the water, and where it is
+//! too much for the air it becomes cloud and rain. Nothing is drawn from a
+//! formula of place and time. The crate has no dependency and no engine type:
+//! it runs the same on a server without a GPU.
+//!
+//! Start at [`Weather`]. `MODEL.md` has the equations and what they leave out.
+
+mod flow;
+mod grid;
+mod kept;
+mod math;
+mod physics;
+mod sky;
+mod storms;
+mod weather;
+
+pub use grid::{Grid, cell_at, direction, place};
+pub use physics::{Climate, Ground};
+pub use sky::Sky;
+pub use storms::{Dice, Storm};
+pub use weather::{Air, Planet, Weather};
