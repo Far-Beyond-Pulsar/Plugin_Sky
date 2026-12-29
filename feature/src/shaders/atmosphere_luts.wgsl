@@ -339,7 +339,7 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
         layers.cloud_deck_shape_offsets[i] = vec4<f32>(
             fract(layers.cloud_deck_shape_offsets[i].xyz - blown / max(deck.shape_scale, 1e-3)), 0.0);
         layers.cloud_deck_detail_offsets[i] = vec4<f32>(fract(layers.cloud_deck_detail_offsets[i].xyz
-            - blown / (CLOUD_DETAIL_TILE * max(cloud_deck_wisps(own, deck), 1e-3))), 0.0);
+            - blown / (CLOUD_DETAIL_TILE * max(cloud_deck_wisps(deck), 1e-3))), 0.0);
     }
 }
 

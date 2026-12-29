@@ -46,7 +46,7 @@ fn carried(drift: vec3<f32>, phase: f32) {
         let blown = CLOUD_TURN * drift;
         layers.cloud_deck_shape_offsets[i] = vec4<f32>(fract(-blown / max(deck.shape_scale, 1e-3)), 0.0);
         layers.cloud_deck_detail_offsets[i] = vec4<f32>(
-            fract(-blown / (CLOUD_DETAIL_TILE * max(cloud_deck_wisps(own, deck), 1e-3))), 0.0);
+            fract(-blown / (CLOUD_DETAIL_TILE * max(cloud_deck_wisps(deck), 1e-3))), 0.0);
     }
 }
 

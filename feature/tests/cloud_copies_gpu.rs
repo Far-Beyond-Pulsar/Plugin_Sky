@@ -17,7 +17,7 @@ const SIDE: usize = 192;
 const MAP: &str = r#"
 @compute @workgroup_size(64)
 fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
-    clouds = cloud_layer_params(sky_frame.params, layers);
+    clouds = cloud_layer_params(sky_frame.params);
     let at = id.y * 64u + id.x;
     let ground = (vec2<f32>(f32(at % SIDE), f32(at / SIDE)) - 0.5 * f32(SIDE)) * STEP;
     depth[at] = vec4<f32>(seen(normalize(vec3<f32>(ground.x, clouds.planet_radius, ground.y))));
@@ -47,7 +47,7 @@ const BILLOWS: &str = "fn seen(up: vec3<f32>) -> f32 {
 const ROUND: &str = r#"
 @compute @workgroup_size(64)
 fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
-    clouds = cloud_layer_params(sky_frame.params, layers);
+    clouds = cloud_layer_params(sky_frame.params);
     let up = normalize(transpose(TURN)[1]);
     let east = normalize(cross(up, vec3<f32>(0.31, 0.12, 0.9)));
     let turned = (f32((id.y % 4u) * 64u + id.x) + 0.5) / 256.0 * 6.2831853;

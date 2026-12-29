@@ -2,12 +2,12 @@
 // planet's surface where the weather gathers clouds, billows shape them and
 // wisps erode their edges (after Schneider's Nubis, Horizon Zero Dawn), lit
 // by the sun through the air (`cloud_light.wgsl`), and a sheet of cirrus
-// above it. Needs the
-// `atmosphere` snippet and bindings named `cloud_planet_weather`
-// (texture_cube_array<f32>, `cloud_planet_weather.wgsl`'s maps), `cloud_weather`,
-// `cloud_shape`, `cloud_detail` (texture_3d<f32>, the noise
-// `cloud_noise.wgsl` builds), `cloud_noise_sampler` (linear, repeating,
-// mipmapped) and `cloud_changes` (`CloudChanges`). Positions are kilometres relative to the planet's centre,
+// above it. Needs the `atmosphere` snippet and bindings named `layers`
+// (`sky_layers.wgsl`), `cloud_planet_weather` (texture_cube_array<f32>,
+// `cloud_planet_weather.wgsl`'s maps), `cloud_weather`, `cloud_shape`,
+// `cloud_detail` (texture_3d<f32>, the noise `cloud_noise.wgsl` builds),
+// `cloud_noise_sampler` (linear, repeating, mipmapped) and `cloud_changes`
+// (`CloudChanges`). Positions are kilometres relative to the planet's centre,
 // like the atmosphere's.
 //
 // The cover is the weather at four scales: the planet's (its circulation
@@ -164,27 +164,26 @@ fn cloud_logistic(x: f32) -> f32 {
 
 // `p` is `SkyFrame.params`, not the frame: a function taking the whole frame
 // by value fails to link on Adreno drivers.
-fn cloud_layer_params(p: SkyMedium, layers: SkyLayersFrame) -> CloudLayerParams {
-    let l = layers.params;
+fn cloud_layer_params(p: SkyMedium) -> CloudLayerParams {
     var c: CloudLayerParams;
     c.deck = 0u;
     c.among = false;
     c.grid_first = 0.0;
     c.grid_levels = 32.0;
-    c.map_radius = p.bottom_radius + l.cloud_bottom;
+    c.map_radius = p.bottom_radius + layers.params.cloud_bottom;
     c.planet_radius = p.bottom_radius;
-    c.inner = p.bottom_radius + l.cloud_bottom;
-    c.outer = p.bottom_radius + max(l.cloud_top, l.cloud_bottom + 1e-3);
+    c.inner = p.bottom_radius + layers.params.cloud_bottom;
+    c.outer = p.bottom_radius + max(layers.params.cloud_top, layers.params.cloud_bottom + 1e-3);
     c.inv_thickness = 1.0 / (c.outer - c.inner);
-    c.coverage_logit = cloud_logit(l.cloud_coverage);
-    c.covered = l.cloud_coverage > 0.0;
-    c.kind = clamp(l.cloud_type, 0.0, 1.0);
-    c.extinction = max(l.cloud_extinction, 0.0);
-    c.erosion = clamp(l.cloud_erosion, 0.0, 1.0);
-    c.inv_groups = 1.0 / max(l.cloud_weather_scale, 1e-3);
-    c.inv_meso = 1.0 / max(l.cloud_mesoscale_scale, 1e-3);
-    c.inv_shape = 1.0 / max(l.cloud_shape_scale, 1e-3);
-    c.inv_detail = 1.0 / (CLOUD_DETAIL_TILE * max(l.cloud_detail_scale, 1e-3));
+    c.coverage_logit = cloud_logit(layers.params.cloud_coverage);
+    c.covered = layers.params.cloud_coverage > 0.0;
+    c.kind = clamp(layers.params.cloud_type, 0.0, 1.0);
+    c.extinction = max(layers.params.cloud_extinction, 0.0);
+    c.erosion = clamp(layers.params.cloud_erosion, 0.0, 1.0);
+    c.inv_groups = 1.0 / max(layers.params.cloud_weather_scale, 1e-3);
+    c.inv_meso = 1.0 / max(layers.params.cloud_mesoscale_scale, 1e-3);
+    c.inv_shape = 1.0 / max(layers.params.cloud_shape_scale, 1e-3);
+    c.inv_detail = 1.0 / (CLOUD_DETAIL_TILE * max(layers.params.cloud_detail_scale, 1e-3));
     c.meso_share = CLOUD_MESO_SHARE * smoothstep(1.0, 4.0, p.bottom_radius * c.inv_meso);
     c.groups_share = 1.0 - c.meso_share;
     c.groups_texels = c.inv_groups * CLOUD_WEATHER_TEXELS;
@@ -205,27 +204,27 @@ fn cloud_layer_params(p: SkyMedium, layers: SkyLayersFrame) -> CloudLayerParams 
     c.meso_fine_offset = layers.cloud_meso_fine_offset.xyz;
     c.shape_offset = layers.cloud_shape_offset.xyz;
     c.detail_offset = layers.cloud_detail_offset.xyz;
-    c.albedo = clamp(l.cloud_albedo, vec3<f32>(0.0), vec3<f32>(1.0));
-    c.cirrus_radius = p.bottom_radius + max(l.cloud_cirrus_height, l.cloud_top + 0.1);
-    c.cirrus = clamp(l.cloud_cirrus, 0.0, 1.0);
-    let pole = l.cloud_pole;
+    c.albedo = clamp(layers.params.cloud_albedo, vec3<f32>(0.0), vec3<f32>(1.0));
+    c.cirrus_radius = p.bottom_radius + max(layers.params.cloud_cirrus_height, layers.params.cloud_top + 0.1);
+    c.cirrus = clamp(layers.params.cloud_cirrus, 0.0, 1.0);
+    let pole = layers.params.cloud_pole;
     c.pole = select(vec3<f32>(0.0, 1.0, 0.0), normalize(pole), dot(pole, pole) > 1e-8);
-    c.voxel = max(l.cloud_voxel_size, 0.0);
-    c.fill = clamp(l.cloud_voxel_fill, 0.0, 1.0);
+    c.voxel = max(layers.params.cloud_voxel_size, 0.0);
+    c.fill = clamp(layers.params.cloud_voxel_fill, 0.0, 1.0);
     let dark = layers.night.x;
-    c.night_fill = CLOUD_NIGHT_TINT * max(l.night_cloud_light, 0.0) * dark;
-    c.moon_gain = exp2(max(l.cloud_moon_boost, 0.0) * dark);
+    c.night_fill = CLOUD_NIGHT_TINT * max(layers.params.night_cloud_light, 0.0) * dark;
+    c.moon_gain = exp2(max(layers.params.cloud_moon_boost, 0.0) * dark);
     return c;
 }
 
 // Deck `deck` of the sky (0: `cloud_layer_params`). Not `covered` where there is
 // none.
-fn cloud_deck_params(p: SkyMedium, layers: SkyLayersFrame, deck: u32) -> CloudLayerParams {
-    var c = cloud_layer_params(p, layers);
+fn cloud_deck_params(p: SkyMedium, deck: u32) -> CloudLayerParams {
+    var c = cloud_layer_params(p);
     var count = 0u;
     var before = 0u;
     for (var k = 0u; k <= CLOUD_MORE_DECKS; k++) {
-        if !cloud_deck_on(layers, k) { continue; }
+        if !cloud_deck_on(k) { continue; }
         count++;
         if k < deck { before++; }
     }
@@ -241,7 +240,7 @@ fn cloud_deck_params(p: SkyMedium, layers: SkyLayersFrame, deck: u32) -> CloudLa
     if deck == 0u { return c; }
     let own = layers.params.cloud_decks[deck - 1u];
     c.deck = deck;
-    c.covered = cloud_deck_on(layers, deck);
+    c.covered = cloud_deck_on(deck);
     c.inner = p.bottom_radius + max(own.bottom, 0.0);
     c.outer = p.bottom_radius + max(own.top, max(own.bottom, 0.0) + 1e-3);
     c.inv_thickness = 1.0 / (c.outer - c.inner);
@@ -250,7 +249,7 @@ fn cloud_deck_params(p: SkyMedium, layers: SkyLayersFrame, deck: u32) -> CloudLa
     c.extinction = max(own.extinction, 0.0);
     c.erosion = clamp(own.erosion, 0.0, 1.0);
     c.inv_shape = 1.0 / max(own.shape_scale, 1e-3);
-    c.inv_detail = 1.0 / (CLOUD_DETAIL_TILE * max(cloud_deck_wisps(layers.params, own), 1e-3));
+    c.inv_detail = 1.0 / (CLOUD_DETAIL_TILE * max(cloud_deck_wisps(own), 1e-3));
     c.shape_texels = c.inv_shape * CLOUD_SHAPE_TEXELS;
     c.detail_texels = c.inv_detail * CLOUD_DETAIL_TEXELS;
     c.albedo = clamp(own.albedo, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -265,12 +264,11 @@ fn cloud_deck_params(p: SkyMedium, layers: SkyLayersFrame, deck: u32) -> CloudLa
 }
 
 // The lowest bottom and the highest top of the sky's decks (radii, km).
-fn cloud_decks_span(p: SkyMedium, layers: SkyLayersFrame) -> vec2<f32> {
-    let own = layers.params;
-    var span = vec2<f32>(own.cloud_bottom, max(own.cloud_top, own.cloud_bottom + 1e-3));
+fn cloud_decks_span(p: SkyMedium) -> vec2<f32> {
+    var span = vec2<f32>(layers.params.cloud_bottom, max(layers.params.cloud_top, layers.params.cloud_bottom + 1e-3));
     for (var k = 1u; k <= CLOUD_MORE_DECKS; k++) {
-        if !cloud_deck_on(layers, k) { continue; }
-        let deck = own.cloud_decks[k - 1u];
+        if !cloud_deck_on(k) { continue; }
+        let deck = layers.params.cloud_decks[k - 1u];
         span = vec2<f32>(min(span.x, max(deck.bottom, 0.0)), max(span.y, deck.top));
     }
     return p.bottom_radius + span;

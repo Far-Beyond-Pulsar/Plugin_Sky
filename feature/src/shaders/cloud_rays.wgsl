@@ -71,7 +71,7 @@ fn shell_met(ray: SceneRay, inner: f32, outer: f32, end: f32, most: f32, seed: u
 // The nearest cloud `ray` meets before `end` metres, in metres (below 0:
 // none). `clouds.albedo` is then that cloud's.
 fn cloud_met(ray: SceneRay, end: f32) -> f32 {
-    if !sky_has_clouds(sky_frame.planet, layers) { return -1.0; }
+    if !sky_has_clouds(sky_frame.planet) { return -1.0; }
     var km = ray;
     km.origin = from_planet(ray.origin);
     let seed = medium_seed(ray, tracer.x);
@@ -80,15 +80,15 @@ fn cloud_met(ray: SceneRay, end: f32) -> f32 {
     var albedo = vec3<f32>(1.0);
     in_cirrus = false;
     for (var k = 0u; k <= CLOUD_MORE_DECKS; k++) {
-        if !cloud_deck_on(layers, k) { continue; }
-        clouds = cloud_deck_params(sky_frame.params, layers, k);
+        if !cloud_deck_on(k) { continue; }
+        clouds = cloud_deck_params(sky_frame.params, k);
         let t = shell_met(km, clouds.inner, clouds.outer, reach, clouds.extinction, frame_hash(seed + k));
         if t < 0.0 { continue; }
         met = t;
         reach = t;
         albedo = clouds.albedo;
     }
-    clouds = cloud_layer_params(sky_frame.params, layers);
+    clouds = cloud_layer_params(sky_frame.params);
     if clouds.cirrus > 0.0 {
         in_cirrus = true;
         let t = shell_met(km, clouds.cirrus_radius - CIRRUS_HALF, clouds.cirrus_radius + CIRRUS_HALF, reach,
