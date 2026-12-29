@@ -823,7 +823,7 @@ fn sky_table_kernel(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocat
             // integral of what a ray takes (`sky_radiance_eval`). The table's
             // local up is y.
             var l = textureSampleLevel(sky_radiance_lut, lut_sampler,
-                sky_radiance_uvw(p, r, d, f32(entry)), 0.0).rgb;
+                sky_radiance_uvw(sky_zenith_v(p, r, acos(clamp(d.y, -1.0, 1.0))), d, f32(entry)), 0.0).rgb;
             if frame.directional_light_count.z != 0u && hits_ground(p, r, d.y) {
                 l = vec3<f32>(0.0);
             }
