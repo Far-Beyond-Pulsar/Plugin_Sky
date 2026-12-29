@@ -362,6 +362,7 @@ pub type Amounts = [f64; SUBSTANCES];
 /// The last step, an hour of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Now {
+    pub rises: Amounts,
     pub falls: Amounts,
     pub grows: Amounts,
 }
