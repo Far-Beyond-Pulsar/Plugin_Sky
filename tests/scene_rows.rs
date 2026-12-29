@@ -236,8 +236,8 @@ fn atmospheres_follow_their_owner_and_their_enabled_state() {
     );
 }
 
-/// The level's wind reaches the sky's passes, and the clouds say whether they
-/// keep their own.
+/// The clouds say whether they keep their own wind, and drift while what
+/// carries them blows.
 #[test]
 fn the_levels_wind_carries_the_clouds() {
     use foliage_component::WindComponent;
@@ -266,18 +266,12 @@ fn the_levels_wind_carries_the_clouds() {
         device,
         queue,
     };
-    // The clouds' own flag, and the wind's velocity where the level has one.
-    let mut wind_of = |scene: &mut SceneDb| {
-        let out = join.run(scene);
-        for (sky, own) in [(joins, 0), (keeps, 1)] {
-            let row: AtmosphereRow = join.row(&out, "atmospheres", sky);
-            assert_eq!((row.cloud_own_wind, row.cloud_wind), (own, [0.0, 0.0, 7.0]));
-        }
-        let rows: Vec<helio_foliage_api::FoliageWindRow> = join.read(&out, "sky_wind");
-        assert_eq!(rows.len(), 1);
-        (rows[0]._pad[0] == 1.0).then_some(rows[0].direction_speed)
-    };
-    assert_eq!(wind_of(&mut scene), None, "a level without a wind");
+    let out = join.run(&mut scene);
+    for (sky, own) in [(joins, 0), (keeps, 1)] {
+        let row: AtmosphereRow = join.row(&out, "atmospheres", sky);
+        assert_eq!((row.cloud_own_wind, row.cloud_wind), (own, [0.0, 0.0, 7.0]));
+    }
+    assert!(clouds_drift(&scene.world), "a level without a wind");
 
     let object = place(&mut scene, "wind", at([0.0; 3]));
     let wind = WindComponent {
@@ -286,19 +280,18 @@ fn the_levels_wind_carries_the_clouds() {
         ..Default::default()
     };
     let wind = pulsar_world_registry::attach_value(&mut scene.world, object, wind).unwrap();
-    assert_eq!(wind_of(&mut scene), Some([1.0, 0.0, 0.0, 3.0]));
+    attachments::set_enabled(&mut scene.world, keeps, false);
+    assert!(clouds_drift(&scene.world), "with the level's");
 
     // A calm wind stills the clouds that join it.
     scene.world.get_mut::<WindComponent>(wind).unwrap().speed = 0.0;
-    assert_eq!(wind_of(&mut scene), Some([1.0, 0.0, 0.0, 0.0]));
-    assert!(clouds_drift(&scene.world), "the others drift");
-    attachments::set_enabled(&mut scene.world, keeps, false);
     assert!(!clouds_drift(&scene.world), "nothing moves");
+    attachments::set_enabled(&mut scene.world, keeps, true);
+    assert!(clouds_drift(&scene.world), "the others drift");
 
     scene.world.get_mut::<WindComponent>(wind).unwrap().enabled = false;
-    attachments::set_enabled(&mut scene.world, keeps, true);
-    assert_eq!(wind_of(&mut scene), None, "their own again");
-    assert!(clouds_drift(&scene.world));
+    attachments::set_enabled(&mut scene.world, keeps, false);
+    assert!(clouds_drift(&scene.world), "their own again");
 }
 
 /// What the game says of its clouds reaches the passes, each sky's own, and
@@ -398,7 +391,7 @@ fn a_skys_simulated_weather_reaches_it() {
     let map = |anomaly: f32| {
         let regions = |more: f32| -> Vec<Region> {
             let region = |cell: usize| Region {
-                anomaly: anomaly + more + cell as f32 * 0.01,
+                anomalies: [anomaly + more + cell as f32 * 0.01; 3],
                 ..Region::default()
             };
             (0..6 * SIDE * SIDE).map(region).collect()

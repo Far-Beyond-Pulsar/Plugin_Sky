@@ -1,7 +1,6 @@
 //! The sky's scene rows: the atmosphere components' rows (a row join, see
 //! `helio_scene_join::RowJoin`); a planet placed at its owner is centred on
-//! the owner's position. And the level's wind, which carries the clouds (the
-//! foliage api's wind rows, none without that plugin), packed into one row.
+//! the owner's position.
 use crate::changes::{CloudState, CloudStateRow};
 use helio_scene_join::{BufferKey, Placement, RowJoin, RowJoinKeys, RowTable};
 
@@ -43,16 +42,6 @@ pub fn scene_rows(
                 0,
             )
             .placed_by(ATMOSPHERE_PLACEMENT),
-            RowTable::new(
-                "Sky Rows Wind",
-                crate::atmosphere::LEVEL_WIND.key(),
-                BufferKey::of(helio_foliage_api::WIND_SOURCES_BUFFER),
-                helio_foliage_api::WIND_SOURCE_ROW_BYTES,
-                (helio_foliage_api::WIND_SOURCE_ROW_BYTES / 4) as u32,
-                0,
-            )
-            .gated_on(helio_foliage_api::GLOBAL_WIND_MARK_WORD)
-            .packed(1),
             RowTable::new(
                 "Sky Rows Clouds",
                 crate::atmosphere::CLOUD_STATE.key(),

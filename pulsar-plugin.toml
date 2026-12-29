@@ -8,14 +8,12 @@ description = "The level's sky: the atmosphere component (air, sun disc, clouds 
 enabled_by_default = true
 provides = [
   { id = "pulsar.sky.classes", kind = "class", members = ["AtmosphereComponent", "ClimateComponent"], version = 1 },
-  { id = "pulsar.sky.rows", kind = "buffer", members = ["atmospheres", "sky_wind", "sky_clouds"] },
+  { id = "pulsar.sky.rows", kind = "buffer", members = ["atmospheres", "sky_clouds"] },
 ]
 # Optional: the atmosphere runs without lights on the frame's stand-in.
 requires = [
   { id = "pulsar.lights.rows", optional = true },
   { id = "pulsar.lights.api", optional = true },
-  # The level's wind, which carries the clouds.
-  { id = "pulsar.foliage.api", optional = true },
 ]
 
 # The plugin's root crate (the package in this directory): the one place it

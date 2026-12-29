@@ -80,6 +80,7 @@ pub use helio_frame_api::lighting::sky::{
     SKY_TABLE_MARKER, SKY_TABLE_SNIPPET, SKY_VIEW, SKY_VIEW_SIZE,
 };
 use helio_frame_api::lighting::sun_transmittance;
+use helio_frame_api::wind;
 /// Graph key of the sky's own layers (`SkyLayersFrame` in
 /// `shaders/sky_layers.wgsl`): its clouds, the planet's weather, its night
 /// sky and panorama, and where the wind has carried the clouds. Resolved
@@ -111,12 +112,14 @@ pub const SKY_LAYERS_SNIPPET: helio_core::shader::ShaderSnippet =
 /// The snippets the LUT kernels' module (`shaders/atmosphere_luts.wgsl`) is
 /// built with: the pass's list, which its validation test uses as is (a
 /// snippet the shader uses but this list lacks fails the module on a device).
-pub const LUT_SNIPPETS: [helio_core::shader::ShaderSnippet; 4] = [
+pub const LUT_SNIPPETS: [helio_core::shader::ShaderSnippet; 5] = [
     SKY_SNIPPET,
     SKY_LAYERS_SNIPPET,
     helio_light_api::LIGHT_LIST_SNIPPET,
     // The clouds' shadow along the sun, for the aerial kernel.
     sun_transmittance::SNIPPET,
+    // What carries the clouds.
+    wind::SNIPPET,
 ];
 const _: () = assert!(
     std::mem::size_of::<AtmosphereRow>() as u64 == SKY_MEDIUM_BYTES + SKY_LAYERS_PARAMS_BYTES
@@ -167,7 +170,7 @@ impl Ports for AtmospherePorts {
         Self {
             atmospheres: io.scene(ATMOSPHERES),
             lights: io.scene(helio_light_api::DIRECTIONAL_LIGHTS_ROW),
-            wind: io.scene(LEVEL_WIND),
+            wind: io.optional(wind::FRAME.name, wind::FRAME),
             cloud_state: io.scene(CLOUD_STATE),
             weather_map: [io.scene(WEATHER_CELLS), io.scene(WEATHER_HANDLES)],
             frame: io.publish("sky_frame", SKY_FRAME),
@@ -264,11 +267,6 @@ pub const SKY_AIR_BYTES: u64 = 256;
 /// (a SceneDB component stored under this key, or a scene derivation).
 pub const ATMOSPHERES: helio_core::BufferContract<AtmosphereRow> =
     helio_core::BufferContract::new("atmospheres");
-
-/// The buffer the pass reads the level's wind from: one row, zero without a
-/// wind.
-pub const LEVEL_WIND: helio_core::BufferContract<helio_foliage_api::FoliageWindRow> =
-    helio_core::BufferContract::new("sky_wind");
 
 /// The buffer the pass reads the game's word on its clouds from
 /// ([`crate::CloudStateRow`]): none while nothing plays.
@@ -1020,7 +1018,7 @@ impl RenderPass for AtmospherePass {
         };
         let atmospheres = rows(self.io.atmospheres);
         let directional = rows(self.io.lights);
-        let wind = rows(self.io.wind);
+        let wind = ctx.buffer(self.io.wind);
         let key = [&atmospheres, &directional, &wind, ctx.camera].map(Clone::clone);
         if self.shared_key.as_ref() != Some(&key) {
             self.shared_group = Some(ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {

@@ -34,7 +34,8 @@ draw phases and api crates.
 - **Requires**: nothing. A project enables or disables the plugin in its
   `Pulsar.toml` (`[plugins]`); disabled, the kind is absent and the frame
   draws without it.
-- **Reads other kinds through**: `helio-light-api` (lights).
+- **Reads other kinds through**: `helio-light-api` (lights). The wind that carries the clouds is the frame's
+  (`helio_frame_api::wind`), whoever makes it.
 - **Its standalone hosts also compose**: `helio-pass-gi` (gi); `helio-light-api, helio-light-host` (lights); `helio-mats` (materials); `helio-mesh-api, helio-mesh-host, helio-pass-forward-lit` (meshes) (demos and GPU tests
   draw a whole scene; the plugin itself does not depend on these).
 
@@ -92,6 +93,21 @@ hydrosulphide and water of a gas giant.
 `decks_shade_each_other_as_path_traced` in `feature/tests/cloud_trace_gpu.rs` holds six skies to path traced ones: they
 are 10% to 22% off. Rain, what a game takes from the clouds and the weather it asks for are those of the layer alone.
 
+## The light under clouds
+
+What the clouds take from the sun they give to the air below in part, from every way down. The aerial volume asks the
+clouds' shadow map how deep they are over each step of the air (`air_under_clouds` in `atmosphere_luts.wgsl`), and two
+functions of `sky_layers.wgsl` how much gets through: `cloud_lets_sun_through` of the sun, `cloud_lets_through` of the
+light that the air had from all around. `feature/tests/closed_clouds_gpu.rs` holds both to paths followed through clouds
+of nine depths and colours, and the air under an overcast sky to being dim and not black.
+
+## The skies of the planets
+
+`feature/src/planets.rs` has the air and the clouds of Venus, Titan, Jupiter, Saturn and Neptune, beside
+`AtmosphereRow::earth` and `mars`. **Sky of** in the inspector (`SkyKind`, `component/src/planets.rs`) and the method
+`begin_from` write one of them into the component, whose numbers an author changes from there: the first change makes it
+Custom.
+
 ## How the clouds are lit
 
 Light turns hundreds of times inside a thick cloud before it reaches the eye, and most of a cloud's brightness comes
@@ -122,7 +138,7 @@ A network can only answer from what it is told about the cloud. That comes from 
 (`cloud_grid.wgsl`): four squares of cells about the camera, each wider than the one before, from the clouds overhead
 out to the horizon. A cell holds how dense its clouds are, how open the way is from them to each of the two brightest
 lights, and how open the sky is above them. Its coarser copies hold the same for a wider piece of the cloud. The squares
-lie on the planet's sphere, so they work on a small planet and from orbit too. `cloud_grid_build.wgsl` makes a sixteenth
+lie on the planet's sphere, so they work on a small planet and from orbit too. `cloud_grid_build.wgsl` makes 1/32
 of the grid each frame, more while the camera or a light moves fast, and all of it when the clouds change. Its cost does
 not depend on how many clouds the view shows. `feature/tests/cloud_grid_gpu.rs` holds it to the density, from the ground,
 from orbit and on a planet a hundred times smaller than Earth.
