@@ -535,6 +535,54 @@ fn decks_shade_each_other_as_path_traced() {
     }
 }
 
+/// Air that keeps some of one colour keeps it from the clouds behind it too: seen through the whole
+/// of an absorbing layer, from in the air and from space, clouds have the colour that they have from
+/// under it, less what the layer keeps of each channel.
+#[test]
+fn the_air_in_front_tints_the_clouds() {
+    if gpu().is_none() {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    }
+    // Per kilometre, in a tent from 10 to 40 km up: as much as 15 km of its peak.
+    let keeps = [0.004, 0.02, 0.05];
+    let through = keeps.map(|keeps: f32| (-15.0 * keeps).exp());
+    let row = AtmosphereRow {
+        ozone_absorption: keeps,
+        ozone_center: 25.0,
+        ozone_width: 30.0,
+        ..no_air()
+    }
+    .with_clouds(CloudLayer {
+        coverage: 1.0,
+        weather: PlanetWeather::calm(),
+        ..CloudLayer::overcast()
+    });
+    let view = View {
+        side: 32,
+        fov_y: 0.2,
+        pitch: -1.5,
+    };
+    let suns = [sun(70.0, 40.0, [10.0; 3])];
+    let [under, air, space] = [9.0e3, 45.0e3, 150.0e3].map(|eye| {
+        let drawn = seen(row, eye, view, &suns, white);
+        let light = |c: usize| drawn.iter().map(|pixel| pixel[0][c]).sum::<f32>();
+        [0, 1, 2].map(light)
+    });
+    for (from, seen) in [("the air", air), ("space", space)] {
+        for (c, name) in [(1, "green"), (2, "blue")] {
+            // To red: the clouds' own light is not the same over another part of them.
+            let tint = seen[c] / seen[0] / (under[c] / under[0]);
+            let right = through[c] / through[0];
+            println!("from {from}, {name} to red: {tint:.3}, {right:.3} by the air");
+            assert!(
+                (tint / right - 1.0).abs() < 0.03,
+                "from {from}: {tint}, {right}"
+            );
+        }
+    }
+}
+
 /// Clouds of a level by day, for the tests below.
 fn day() -> (AtmosphereRow, DirectionalLight) {
     let clouds = CloudLayer {

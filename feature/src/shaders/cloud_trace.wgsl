@@ -81,6 +81,8 @@ struct TraceParams {
 @group(0) @binding(32) var cloud_light: texture_3d<f32>;
 @group(0) @binding(33) var<storage, read> cloud_light_grid: CloudLightGrid;
 @group(0) @binding(34) var cloud_light_weather: texture_2d_array<f32>;
+// The transmittance per channel of the air in front (`SKY_AERIAL_TRANSMITTANCE`).
+@group(0) @binding(35) var aerial_transmittance_lut: texture_3d<f32>;
 // Active directional light IDs parallel to `directional_visibility` layers.
 @group(0) @binding(27) var<storage, read> directional_visibility_lights: array<u32>;
 // The frame's blue noise (`helio_frame_api::sampling`).
@@ -441,11 +443,11 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
     out.front = seen.depth_sum / seen.weight_sum;
     // The air between the eye and the clouds' front.
     var air_radiance: vec3<f32>;
-    var air_transmittance: f32;
+    var air_transmittance: vec3<f32>;
     if !on_screen || length(eye) > sky_frame.params.top_radius {
         let air_segment = sky_segment(sky_frame.params, eye, d, false);
         air_radiance = vec3<f32>(0.0);
-        air_transmittance = 1.0;
+        air_transmittance = vec3<f32>(1.0);
         let thick = sky_aerial_air(sky_frame.params, layers.params.aerial_extra_density);
         for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
             let base = i * 3u;
@@ -453,14 +455,12 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
                 transmittance_lut, multi_scattering_lut, lut_sampler, eye, d, air_segment.x,
                 max(min(out.front, air_segment.y), air_segment.x), CLOUD_SPACE_AIR_STEPS, false);
             air_radiance += air.radiance * sky_frame.directional_lights[base + 1u].rgb;
-            if i == 0u {
-                air_transmittance = dot(air.transmittance, vec3<f32>(1.0 / 3.0));
-            }
+            if i == 0u { air_transmittance = air.transmittance; }
         }
     } else {
-        let aerial = aerial_perspective_at(aerial_lut, lut_sampler, uv, out.front, sky_aerial_reach(sky_frame));
-        air_radiance = aerial.rgb;
-        air_transmittance = aerial.a;
+        let reach = sky_aerial_reach(sky_frame);
+        air_radiance = aerial_perspective_at(aerial_lut, lut_sampler, uv, out.front, reach).rgb;
+        air_transmittance = aerial_transmittance_at(aerial_transmittance_lut, lut_sampler, uv, out.front, reach);
     }
     out.color = vec4<f32>(seen.radiance * air_transmittance + air_radiance * (1.0 - seen.transmittance), 1.0 - seen.transmittance);
     return out;
