@@ -4,7 +4,7 @@
 // by the sun through the air with multiple scattering (Wrenninge's octaves,
 // as in Hillaire 2016), and a sheet of cirrus above it. Needs the
 // `atmosphere` snippet and bindings named `cloud_planet_weather`
-// (texture_cube<f32>, `cloud_planet_weather.wgsl`'s map), `cloud_weather`,
+// (texture_cube_array<f32>, `cloud_planet_weather.wgsl`'s maps), `cloud_weather`,
 // `cloud_shape`, `cloud_detail` (texture_3d<f32>, the noise
 // `cloud_noise.wgsl` builds), `cloud_noise_sampler` (linear, repeating,
 // mipmapped) and `cloud_changes` (`CloudChanges`). Positions are kilometres relative to the planet's centre,
@@ -295,9 +295,19 @@ fn cloud_remap(x: f32, lo: f32, hi: f32) -> f32 {
 // How high in the layer clouds of form `kind` reach (0..1).
 fn cloud_form_top(kind: f32) -> f32 { return mix(0.35, 1.0, kind); }
 
-// Density over the layer's height `h` (0 bottom, 1 top) for a form `kind`:
-// stratus is a thin sheet low in the layer, cumulus rises through it, flat
-// at the base and rounded at the crown.
+// How much of the layer's height clouds of form `kind` have whose base is
+// `lift` of it over its bottom: raised as they are, as far as the layer goes.
+fn cloud_tall(kind: f32, lift: f32) -> f32 { return min(cloud_form_top(kind), 1.0 - lift); }
+
+// The height `h` in the layer as one of clouds on its bottom: raised ones
+// under the layer's top are pressed together.
+fn cloud_height_from(h: f32, kind: f32, lift: f32) -> f32 {
+    return (h - lift) * cloud_form_top(kind) / cloud_tall(kind, lift);
+}
+
+// Density over the clouds' own height `h` (`cloud_height_from`; 0 bottom, 1 the
+// layer's top) for a form `kind`: stratus is a thin sheet low in the layer,
+// cumulus rises through it, flat at the base and rounded at the crown.
 fn cloud_height_profile(h: f32, kind: f32) -> f32 {
     let top = cloud_form_top(kind);
     let base = smoothstep(0.0, mix(0.08, 0.14, kind), h);
@@ -310,9 +320,13 @@ fn cloud_lod(footprint: f32, texels_per_km: f32) -> f32 {
     return max(log2(max(footprint * texels_per_km, 1e-6)), 0.0);
 }
 
-// The planet's weather over direction `anchor` (`cloud_planet_weather.wgsl`).
-fn cloud_planet_weather_at(anchor: vec3<f32>) -> vec4<f32> {
-    return textureSampleLevel(cloud_planet_weather, cloud_noise_sampler, anchor, 0.0);
+// The planet's weather over direction `anchor` (`cloud_planet_weather.wgsl`):
+// how much there is, and how it stands.
+fn cloud_planet_amounts_at(anchor: vec3<f32>) -> vec4<f32> {
+    return textureSampleLevel(cloud_planet_weather, cloud_noise_sampler, anchor, 0u, 0.0);
+}
+fn cloud_planet_stands_at(anchor: vec3<f32>) -> vec4<f32> {
+    return textureSampleLevel(cloud_planet_weather, cloud_noise_sampler, anchor, 1u, 0.0);
 }
 
 // The mesoscale's mix for cells as open as `open`: x the cells' weight
@@ -337,11 +351,12 @@ fn cloud_meso_field(t: vec4<f32>, cells: vec2<f32>) -> vec2<f32> {
 // probability of a cloud there (0 clear sky, 1 the billows' full extent),
 // y the local form, z how much the probability differs from place to place
 // under the footprint: 0 not at all, near a half as much as over the whole
-// planet (`cloud_cloudy_part`).
-fn cloud_weather_at(c: CloudLayerParams, anchor: vec3<f32>, footprint: f32) -> vec3<f32> {
-    if !c.covered { return vec3<f32>(0.0, c.kind, 0.0); }
-    let planet = cloud_planet_weather_at(anchor);
-    let cells = cloud_cells(planet.a);
+// planet (`cloud_cloudy_part`), w how far up the layer the clouds' base is.
+fn cloud_weather_at(c: CloudLayerParams, anchor: vec3<f32>, footprint: f32) -> vec4<f32> {
+    if !c.covered { return vec4<f32>(0.0, c.kind, 0.0, 0.0); }
+    let anomaly = cloud_planet_amounts_at(anchor)[min(c.deck, 2u)];
+    let stands = cloud_planet_stands_at(anchor);
+    let cells = cloud_cells(stands.g);
     // Two mesoscale lookups at incommensurate sizes, turned apart: their
     // sum never repeats.
     let waved = cloud_meso_wave(c, anchor);
@@ -370,11 +385,13 @@ fn cloud_weather_at(c: CloudLayerParams, anchor: vec3<f32>, footprint: f32) -> v
     // The share of sky the weather covers here, and the chance the local
     // field (its mean under the footprint, give or take what the footprint
     // hides) exceeds that share's quantile: the cover's logit.
-    let share = clamp(c.coverage_logit + CLOUD_WEATHER_CONTRAST * planet.r, -CLOUD_SHARE_LIMIT, CLOUD_SHARE_LIMIT);
+    let share = clamp(c.coverage_logit + CLOUD_WEATHER_CONTRAST * anomaly, -CLOUD_SHARE_LIMIT, CLOUD_SHARE_LIMIT);
     let s = sqrt(lost + CLOUD_EDGE * CLOUD_EDGE * spread);
     let cover = cloud_logistic(1.6 * (q - mean) / s + (sigma / s) * share);
-    let kind = clamp(c.kind + (planet.g - 0.5) * CLOUD_REGIME_SPAN + (groups.r - f.x) * 0.6, 0.0, 1.0);
-    return vec3<f32>(cloud_changed(anchor, cover), kind, 1.0 - CLOUD_EDGE * sigma / s);
+    let kind = clamp(c.kind + (stands.r - 0.5) * CLOUD_REGIME_SPAN + (groups.r - f.x) * 0.6, 0.0, 1.0);
+    // The other decks' bases are where their rows have them.
+    let lift = select(0.0, stands.b, c.deck == 0u);
+    return vec4<f32>(cloud_changed(anchor, cover), kind, 1.0 - CLOUD_EDGE * sigma / s, lift);
 }
 
 // The weather's `cover` over `anchor`, less what the game took from it and
@@ -411,7 +428,7 @@ fn cloud_soft_positive(mean: f32, sigma: f32) -> f32 {
 // weather's places holds clear sky and cloudy sky, not thin cloud all over. x:
 // the probability of a cloud (`cloud_weather_at`) in the cloudy part, y: the
 // share of the footprint it is.
-fn cloud_cloudy_part(weather: vec3<f32>) -> vec2<f32> {
+fn cloud_cloudy_part(weather: vec4<f32>) -> vec2<f32> {
     if weather.z < 1e-3 { return vec2<f32>(weather.x, 1.0); }
     // Under the footprint the probability's logit is spread about `mean` with
     // a logistic's scale `scale`: `cloud_weather_at` has made its mean of it.
@@ -437,9 +454,9 @@ fn cloud_unresolved(c: CloudLayerParams, footprint: f32) -> f32 {
 // so the clouds of a column hide what one of them does: `share` of what is
 // behind them, however thick they are. Spread evenly over the footprint the
 // same water would hide all of it.
-fn cloud_gathered(c: CloudLayerParams, within: f32, share: f32, form: f32) -> f32 {
+fn cloud_gathered(c: CloudLayerParams, within: f32, share: f32, weather: vec4<f32>) -> f32 {
     if share >= 0.9999 || within * c.extinction <= 0.0 { return within * share; }
-    let tall = CLOUD_STANDING * cloud_form_top(form) * c.extinction / c.inv_thickness;
+    let tall = CLOUD_STANDING * cloud_tall(weather.y, weather.w) * c.extinction / c.inv_thickness;
     return -log(1.0 - share * (1.0 - exp(-within * tall))) / tall;
 }
 
@@ -461,13 +478,13 @@ fn cloud_point(c: CloudLayerParams, x: vec3<f32>) -> vec3<f32> {
 // `x`, at height `h` in the layer (0..1), under `weather`
 // (`cloud_weather_at`), for a footprint of `footprint` km; the wisps only
 // when `detail`. The billows' carving is its mean under the footprint.
-fn cloud_density_under(c: CloudLayerParams, x: vec3<f32>, h: f32, weather: vec3<f32>, footprint: f32, detail: bool) -> f32 {
+fn cloud_density_under(c: CloudLayerParams, x: vec3<f32>, h: f32, weather: vec4<f32>, footprint: f32, detail: bool) -> f32 {
     return cloud_densities_under(c, x, h, weather, footprint, detail).x;
 }
 
 // The same, and the density within the billows alone (y): more, where they are
 // smaller than the footprint and there is clear air between them.
-fn cloud_densities_under(c: CloudLayerParams, x: vec3<f32>, h: f32, weather: vec3<f32>, footprint: f32, detail: bool) -> vec2<f32> {
+fn cloud_densities_under(c: CloudLayerParams, x: vec3<f32>, h: f32, weather: vec4<f32>, footprint: f32, detail: bool) -> vec2<f32> {
     if c.voxel <= 0.0 { return cloud_smooth_density(c, x, h, weather, footprint, detail); }
     // Voxels: the smooth density at the cell's centre, filled or empty
     // where the cells are large enough to see, blending into it where they
@@ -478,9 +495,10 @@ fn cloud_densities_under(c: CloudLayerParams, x: vec3<f32>, h: f32, weather: vec
     return mix(d, smoothstep(vec2<f32>(c.fill - 0.02), vec2<f32>(c.fill + 0.02), d), blocky);
 }
 
-fn cloud_smooth_density(c: CloudLayerParams, x: vec3<f32>, h: f32, weather: vec3<f32>, footprint: f32, detail: bool) -> vec2<f32> {
+fn cloud_smooth_density(c: CloudLayerParams, x: vec3<f32>, h: f32, weather: vec4<f32>, footprint: f32, detail: bool) -> vec2<f32> {
     if h <= 0.0 || h >= 1.0 || weather.x <= 1e-4 { return vec2<f32>(0.0); }
-    let profile = cloud_height_profile(h, weather.y);
+    let own = cloud_height_from(h, weather.y, weather.w);
+    let profile = cloud_height_profile(own, weather.y);
     if profile <= 0.0 { return vec2<f32>(0.0); }
     let lod = cloud_lod(footprint, c.shape_texels);
     let at = cloud_wave(x, c.billows_waves * x + c.billows_waves_offset, c.billows_heights);
@@ -503,19 +521,19 @@ fn cloud_smooth_density(c: CloudLayerParams, x: vec3<f32>, h: f32, weather: vec3
     let inside = mix(1.0, max(cloud_logistic(mean / max(sigma * 0.5513, 1e-5)), 1e-4), cloud_unresolved(c, footprint));
     if !detail {
         let within = min(d / inside, 1.0);
-        return vec2<f32>(cloud_gathered(c, within, cloudy * inside, weather.y), within * (1.0 - weather.z));
+        return vec2<f32>(cloud_gathered(c, within, cloudy * inside, weather), within * (1.0 - weather.z));
     }
     let detail_lod = cloud_lod(footprint, c.detail_texels);
     let n = textureSampleLevel(cloud_detail, cloud_noise_sampler,
         CLOUD_TURN * (at * c.inv_detail) + c.detail_offset, detail_lod);
     let wisps = n.r * 0.625 + n.g * 0.25 + n.b * 0.125;
     // Wispy at the base, billowing towards the crown.
-    let erode = mix(wisps, 1.0 - wisps, clamp(h * 4.0, 0.0, 1.0)) * c.erosion;
+    let erode = mix(wisps, 1.0 - wisps, clamp(own * 4.0, 0.0, 1.0)) * c.erosion;
     let eroded = clamp(cloud_remap(d, erode, 1.0), 0.0, 1.0);
     // Wisps finer than the footprint thin the clouds by their mean instead:
     // a threshold on a footprint's mean density would erase it.
     let within = min(mix(eroded, d * (1.0 - 0.5 * c.erosion), smoothstep(4.0, 6.0, detail_lod)) / inside, 1.0);
-    return vec2<f32>(cloud_gathered(c, within, cloudy * inside, weather.y), within * (1.0 - weather.z));
+    return vec2<f32>(cloud_gathered(c, within, cloudy * inside, weather), within * (1.0 - weather.z));
 }
 
 // The layer's height (0..1) of planet-relative point `x`.
@@ -528,7 +546,7 @@ fn cloud_height(c: CloudLayerParams, x: vec3<f32>) -> f32 {
 struct CloudSample {
     density: f32,
     height: f32,
-    weather: vec3<f32>,
+    weather: vec4<f32>,
 }
 
 // The clouds at `x` under its own weather (a voxel cell's, its centre's).
@@ -536,7 +554,7 @@ fn cloud_density(c: CloudLayerParams, point: vec3<f32>, footprint: f32, detail: 
     let x = cloud_point(c, point);
     let r = length(x);
     let h = (r - c.inner) * c.inv_thickness;
-    if h <= 0.0 || h >= 1.0 { return CloudSample(0.0, h, vec3<f32>(0.0)); }
+    if h <= 0.0 || h >= 1.0 { return CloudSample(0.0, h, vec4<f32>(0.0)); }
     let weather = cloud_weather_at(c, x * (c.inner / r), footprint);
     return CloudSample(cloud_density_under(c, x, h, weather, footprint, detail), h, weather);
 }
@@ -547,7 +565,7 @@ fn cloud_density(c: CloudLayerParams, point: vec3<f32>, footprint: f32, detail: 
 fn cirrus_depth(c: CloudLayerParams, x: vec3<f32>, footprint: f32) -> f32 {
     if c.cirrus <= 0.0 { return 0.0; }
     let up = normalize(x);
-    let amount = cloud_planet_weather_at(up).b * c.cirrus;
+    let amount = cloud_planet_amounts_at(up).a * c.cirrus;
     if amount <= 1e-3 { return 0.0; }
     let east = cross(c.pole, up);
     let along = select(vec3<f32>(1.0, 0.0, 0.0), east / sqrt(max(dot(east, east), 1e-12)), dot(east, east) > 1e-8);

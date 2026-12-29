@@ -73,7 +73,7 @@ struct TraceParams {
 @group(0) @binding(22) var sun_transmittance_map: texture_2d<f32>;
 @group(0) @binding(23) var directional_visibility: texture_2d_array<f32>;
 @group(0) @binding(24) var sun_visibility_out: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(25) var cloud_planet_weather: texture_cube<f32>;
+@group(0) @binding(25) var cloud_planet_weather: texture_cube_array<f32>;
 // The sky's own layers (`helio_pass_sky::SKY_LAYERS`).
 @group(0) @binding(26) var<storage, read> layers: SkyLayersFrame;
 @group(0) @binding(31) var<storage, read> cloud_changes: CloudChanges;
@@ -331,8 +331,8 @@ fn march_deck(
     // by one step only. Every step otherwise, or long grazing steps band it.
     let reuse = select(1.0, CLOUD_WEATHER_REUSE, dt * CLOUD_WEATHER_REUSE < 1.0 / c.groups_texels);
     let weather_span = reuse * dt;
-    var weather_behind = vec3<f32>(0.0);
-    var weather_ahead = vec3<f32>(0.0);
+    var weather_behind = vec4<f32>(0.0);
+    var weather_ahead = vec4<f32>(0.0);
     // Where along the ray `weather_ahead` is.
     var weather_t = -1.0;
     for (var i = 0.0; i < steps; i += 1.0) {

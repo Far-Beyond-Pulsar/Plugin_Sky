@@ -59,6 +59,13 @@ A wind in balance with its pressure (the second test of Williamson and others, 1
   holds that up (`Held`): the lower layer is pulled to that height too. A belt is a few cells wide, and the waves that
   the sides make of a slope between cells would wear its height down in a day. What the streams hold up is taken out of
   those waves, so it stands. With both, the belts of `gas_giant` blow at 14 to 27 m/s, and without at 1 to 5.
+- **What the deep gas brings** is not the same over belts and zones. In Juno's microwaves belts and zones change places
+  with depth, which is read as belts with little ammonia above 5 bar and much below 10 (Fletcher and others 2021,
+  "Jupiter's Temperate Belt/Zone Contrasts Revealed at Depth by Juno Microwave Observations"), carried by many cells of
+  air (Duer and others 2021, doi 10.1029/2021GL095651). Two layers of air cannot find such cells, so each substance has
+  a number for it (`Substance::in_belts`): where the deep gas sinks, it brings less of the substance and takes some
+  down. With -0.6 for ammonia and 0.6 for water, ammonia clouds hide the zones and water clouds the belts. With 0 for
+  all, the clouds of all three lie in the same places (0.9 alike).
 - **Water**, or methane, ammonia or acid, rises from the sea by wind and dryness. What is over the most that the air holds becomes cloud, and its
   heat lifts air into the upper layer, which draws in more: this is what makes rain gather in bands and fronts. The
   lift spreads over the cells around, otherwise one cell draws in all the water near it and stays a point of rain.
@@ -153,7 +160,7 @@ beyond about 60 degrees.
 | `desert` | Mars | Jets of 34 to 38 m/s at 45 degrees, 40 K from the equator to the poles, dust over a quarter to two thirds of the sky |
 | `methane` | Titan | Winds of 1 to 3 m/s, clouds and rain within 20 degrees of the equator, next to none at the poles |
 | `acid` | Venus | All the air goes round against the planet's turning, 92 m/s at the equator. Closed clouds within 30 degrees, 0.8 of the sky at the poles, where the real ones are closed by a haze that this has not |
-| `gas_giant` | Jupiter | A jet to the east of 56 m/s at the equator and 34 m/s above it, belts of 1 to 3 m/s elsewhere (Jupiter has 10 to 40), cloudy zones and clearer belts in three decks |
+| `gas_giant` | Jupiter | A jet to the east of 56 m/s at the equator and 34 m/s above it, belts of 1 to 3 m/s elsewhere (Jupiter has 10 to 40), high clouds over the zones and deep ones over the belts |
 | `one_face` | A planet that shows its sun one side | Air rises under the sun, clouds gather there and rain 4 mm a day, and the night side is clear |
 
 A gas giant's belts are given from below, not found: what makes them on Jupiter is still argued about, and it is much

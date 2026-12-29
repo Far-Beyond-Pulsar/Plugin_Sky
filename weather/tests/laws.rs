@@ -488,6 +488,47 @@ fn the_belts_of_a_gas_giant_blow() {
     assert!((0.4..1.3).contains(&share), "{share} of what streams below");
 }
 
+/// The high clouds of a gas giant are over its zones and the deep ones over its
+/// belts, as Juno found on Jupiter: belts have little ammonia high up and much
+/// deep down. What the deep gas takes back is not lost.
+#[test]
+fn the_deep_clouds_of_a_gas_giant_are_in_its_belts() {
+    let world = World::gas_giant();
+    let days = world.settles_days();
+    let mut weather = Weather::new(16, world.planet, world.climate, 5, |_| world.ground);
+    let seconds = weather.longest_step();
+    let holds = |weather: &Weather, i: usize| {
+        whole(weather, |cell| {
+            let air = &weather.air[cell];
+            air.vapour[i] + air.cloud[i] + weather.fallen[cell][i] - weather.risen[cell][i]
+        })
+    };
+    let began = [0, 1, 2].map(|i| holds(&weather, i));
+    while weather.seconds < days * 86_400.0 {
+        weather.step(seconds);
+    }
+    for (i, began) in began.into_iter().enumerate() {
+        let now = holds(&weather, i);
+        assert!((now / began - 1.0).abs() < 1.0e-10, "{i}: {began} {now}");
+        assert!(weather.air.iter().all(|air| air.vapour[i] >= 0.0));
+    }
+    // The middle of a belt and of a zone, north and south.
+    let cover = |deck: usize, latitudes: std::ops::Range<f64>| {
+        let is_there = |cell: usize| {
+            let latitude = weather.grid.up(cell)[1].asin().to_degrees().abs();
+            f64::from(u8::from(latitudes.contains(&latitude)))
+        };
+        let clouds = |cell| is_there(cell) * weather.sky(cell).decks[deck].cover;
+        whole(&weather, clouds) / whole(&weather, is_there)
+    };
+    let (belt, zone) = (28.0..36.0, 42.0..48.0);
+    let [high, _, deep] = [0, 1, 2].map(|i| cover(i, belt.clone()) - cover(i, zone.clone()));
+    assert!(
+        high < -0.4 && deep > 0.4,
+        "{high} high up, {deep} deep down"
+    );
+}
+
 #[test]
 fn every_kind_of_planet_goes_on() {
     for world in [
@@ -524,6 +565,7 @@ fn any_planet_an_author_writes_goes_on() {
             falling_hours: times(water.falling_hours),
             stays_below: times(water.stays_below),
             hides: times(water.hides),
+            in_belts: times(1.0),
             ..water
         };
         let substances = vec![
@@ -616,6 +658,36 @@ fn air_at_the_ground_is_as_damp_as_its_clouds_are_low() {
     let decks = (0..weather.grid.cells()).map(|cell| weather.sky(cell).decks[0]);
     let storm = decks.max_by(|a, b| a.rises.total_cmp(&b.rises)).unwrap();
     assert!(storm.rises > storm.falls && storm.amount > 0.0, "{storm:?}");
+}
+
+/// Clouds stand higher over dry air than over damp air, and over mountains than
+/// over the sea: a sky draws them there.
+#[test]
+fn clouds_stand_higher_over_dry_air_and_mountains() {
+    let earth = World::earth();
+    let ground = |up: [f64; 3]| Ground {
+        height: if up[0] > 0.5 { 2_000.0 } else { 0.0 },
+        ..earth.ground
+    };
+    let mut weather = Weather::new(12, earth.planet.clone(), earth.climate.clone(), 3, ground);
+    while weather.seconds < 5.0 * 86_400.0 {
+        weather.step(weather.longest_step());
+    }
+    let (high, low): (Vec<_>, Vec<_>) = (0..weather.grid.cells())
+        .map(|cell| (weather.ground(cell).height > 0.0, weather.sky(cell)))
+        .partition(|(high, _)| *high);
+    let lift = |of: &[(bool, weather_sim::Sky)]| {
+        of.iter().map(|(_, sky)| sky.decks[0].lift).sum::<f64>() / of.len() as f64
+    };
+    let mut low = low;
+    low.sort_by(|a, b| a.1.damp.total_cmp(&b.1.damp));
+    let third = low.len() / 3;
+    let (dry, damp) = (lift(&low[..third]), lift(&low[low.len() - third..]));
+    assert!(dry > 2.0 * damp, "{dry} over dry air, {damp} over damp air");
+    let deck = &earth.climate.substances[0].deck;
+    let mountain = 2_000.0 / (deck.dry + deck.sheet + deck.heap);
+    let high = lift(&high);
+    assert!(high > lift(&low) + 0.5 * mountain, "{high} over mountains");
 }
 
 /// Every hour of a day, as the angle that the planet has turned since noon.

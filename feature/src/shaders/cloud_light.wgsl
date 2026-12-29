@@ -24,7 +24,7 @@ const CLOUD_LIGHT_COARSE_GROWTH: f32 = 4.4;
 const CLOUD_LIGHT_WISPS: f32 = 0.15;
 
 // The optical depth towards a light, for the octaves.
-fn light_optical_depth(c: CloudLayerParams, x: vec3<f32>, weather: vec3<f32>, footprint: f32, toward_light: vec3<f32>) -> f32 {
+fn light_optical_depth(c: CloudLayerParams, x: vec3<f32>, weather: vec4<f32>, footprint: f32, toward_light: vec3<f32>) -> f32 {
     let coarse = footprint * c.inv_thickness > CLOUD_LIGHT_COARSE;
     let count = select(CLOUD_LIGHT_STEPS, CLOUD_LIGHT_COARSE_STEPS, coarse);
     let growth = select(CLOUD_LIGHT_GROWTH, CLOUD_LIGHT_COARSE_GROWTH, coarse);
@@ -65,7 +65,7 @@ const CLOUD_AHEAD_WIDE: vec3<f32> = vec3<f32>(0.12, 0.3, 0.8);
 struct CloudLightPoint {
     density: f32,
     h: f32,
-    weather: vec3<f32>,
+    weather: vec4<f32>,
     ahead: array<vec4<f32>, 3>,
 }
 
@@ -82,7 +82,7 @@ fn cloud_grid_ahead(c: CloudLayerParams, x: vec3<f32>, view: vec3<f32>, ahead: f
 
 // The point at `x`, seen along `view`.
 fn cloud_light_point(
-    c: CloudLayerParams, x: vec3<f32>, view: vec3<f32>, density: f32, h: f32, weather: vec3<f32>,
+    c: CloudLayerParams, x: vec3<f32>, view: vec3<f32>, density: f32, h: f32, weather: vec4<f32>,
 ) -> CloudLightPoint {
     let ahead = CLOUD_AHEAD / c.inv_thickness;
     let wide = CLOUD_AHEAD_WIDE / c.inv_thickness;

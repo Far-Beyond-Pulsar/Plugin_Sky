@@ -325,6 +325,26 @@ impl AtmosphereRow {
         self
     }
 
+    /// Whether it draws deck `deck`: 0 the cloud layer, then
+    /// [`Self::cloud_decks`] (`cloud_deck_on` in `shaders/sky_layers.wgsl`).
+    pub fn has_deck(&self, deck: usize) -> bool {
+        let (bottom, top, coverage, extinction) = match deck.checked_sub(1) {
+            None => (
+                self.cloud_bottom,
+                self.cloud_top,
+                self.cloud_coverage,
+                self.cloud_extinction,
+            ),
+            Some(more) => {
+                let Some(own) = self.cloud_decks.get(more) else {
+                    return false;
+                };
+                (own.bottom, own.top, own.coverage, own.extinction)
+            }
+        };
+        self.clouds_enabled != 0 && coverage > 0.0 && extinction > 0.0 && top > bottom
+    }
+
     /// This atmosphere paired with the directional light at `row` (`None`
     /// selects the brightest directional light automatically).
     pub fn with_sun_light(mut self, row: Option<u32>) -> Self {

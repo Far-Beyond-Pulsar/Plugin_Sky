@@ -185,7 +185,7 @@ impl LightGrid {
                     (buffer(1, read_only), clouds.layers.as_entire_binding()),
                     (buffer(2, read_only), clouds.changes.as_entire_binding()),
                     (
-                        sampled(3, wgpu::TextureViewDimension::Cube),
+                        sampled(3, wgpu::TextureViewDimension::CubeArray),
                         view(clouds.planet_weather),
                     ),
                     (sampled(4, d3), view(clouds.weather)),

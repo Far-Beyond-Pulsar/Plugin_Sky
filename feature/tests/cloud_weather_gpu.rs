@@ -7,9 +7,9 @@ use std::sync::atomic::Ordering;
 use glam::{DQuat, DVec3};
 use helio_frame_api::rays::stream::SceneRay;
 use helio_pass_sky::changes::{changed, CloudStateRow};
-use helio_pass_sky::weather::{over, Carried, Weather};
+use helio_pass_sky::weather::{deck_over, over, Carried, Weather};
 use helio_pass_sky::weather_map::{Faces, Fine, Region, WeatherMap};
-use helio_pass_sky::{AtmosphereRow, CloudLayer, PlanetWeather};
+use helio_pass_sky::{AtmosphereRow, CloudDeck, CloudLayer, PlanetWeather, MORE_DECKS};
 
 mod common;
 use common::quadrature::Quadrature;
@@ -30,18 +30,19 @@ fn places(sky: &AtmosphereRow) -> Vec<DVec3> {
     whole.chain(near).map(|up| up * shell).collect()
 }
 
-/// What the passes draw over `places` of a sky of which a game says `rows`,
-/// and whose weather it simulates if there is a `map`.
+/// What the passes draw of deck `deck` over `places` of a sky of which a game says
+/// `rows`, and whose weather it simulates if there is a `map`.
 fn drawn(
     sky: AtmosphereRow,
+    deck: usize,
     places: &[DVec3],
     rows: &[CloudStateRow],
     maps: &[Option<&WeatherMap>],
-) -> Vec<[f32; 2]> {
+) -> Vec<[f32; 3]> {
     let gpu = gpu().expect("checked by the caller");
     let points: Vec<_> = places
         .iter()
-        .map(|at| SceneRay::new(at.as_vec3().to_array(), 1.0, [0.0, 1.0, 0.0], 0))
+        .map(|at| SceneRay::new(at.as_vec3().to_array(), 1.0, [deck as f32, 1.0, 0.0], 0))
         .collect();
     let points = storage(gpu, "places", bytemuck::cast_slice(&points));
     let weather = Quadrature::weather(&gpu.device, &points, places.len() as u32 / 64);
@@ -64,19 +65,21 @@ fn drawn(
     for _ in 0..30 * u32::from(maps.is_empty()) {
         frames.frame(|_| ());
     }
-    read(gpu, &out).iter().map(|at| [at[0], at[1]]).collect()
+    let read = read(gpu, &out);
+    read.iter().map(|at| [at[0], at[1], at[2]]).collect()
 }
 
 /// The planet's weather is a map in the passes, and exact here: a front is a
 /// little softer there. A software renderer blends the noise's texels to eight
 /// bits, half a step of which moves the cover by about 0.005.
 #[track_caller]
-fn agree(drawn: &[[f32; 2]], known: &[Weather]) {
+fn agree(drawn: &[[f32; 3]], known: &[Weather]) {
     let off = |i: usize| {
         let (drawn, known) = (drawn[i], known[i]);
         [
             (drawn[0] - known.cover).abs(),
             (drawn[1] - known.kind).abs(),
+            (drawn[2] - known.lift).abs(),
         ]
     };
     let all: Vec<_> = (0..known.len()).map(off).collect();
@@ -85,10 +88,10 @@ fn agree(drawn: &[[f32; 2]], known: &[Weather]) {
         wgpu::DeviceType::Cpu => 0.005,
         _ => 0.0,
     };
-    for k in 0..2 {
+    for k in 0..3 {
         let mean = all.iter().map(|off| off[k]).sum::<f32>() / all.len() as f32;
         let most = all.iter().map(|off| off[k]).fold(0.0, f32::max);
-        println!("{}: mean {mean}, most {most}", ["cover", "kind"][k]);
+        println!("{}: mean {mean}, most {most}", ["cover", "kind", "lift"][k]);
         assert!(
             mean < 0.01 + blended && most < 0.1,
             "{k}: mean {mean}, most {most}"
@@ -127,7 +130,7 @@ fn a_game_knows_the_weather_that_is_drawn() {
             .iter()
             .map(|at| over(&sky, &Carried::default(), None, *at))
             .collect();
-        agree(&drawn(sky, &places, &[], &[]), &known);
+        agree(&drawn(sky, 0, &places, &[], &[]), &known);
     }
 }
 
@@ -185,7 +188,7 @@ fn the_clouds_are_drawn_as_the_game_says() {
                 }
             })
             .collect();
-        agree(&drawn(sky, &places, &rows, &[]), &known);
+        agree(&drawn(sky, 0, &places, &rows, &[]), &known);
     }
 }
 
@@ -205,10 +208,11 @@ fn the_weather_that_a_game_simulates_is_drawn() {
         let one = |cell: usize, k: f32| ((cell as f32 + salt) * k).sin();
         (0..grid.cells())
             .map(|cell| Region {
-                anomaly: 1.5 * one(cell, 1.3),
+                anomalies: [1.3, 0.9, 2.9].map(|k| 1.5 * one(cell, k)),
                 regime: 0.5 + 0.5 * one(cell, 2.1),
                 cirrus: 0.5 + 0.5 * one(cell, 0.7),
                 open: 0.5 + 0.5 * one(cell, 3.7),
+                lift: 0.35 + 0.35 * one(cell, 1.9),
             })
             .collect()
     };
@@ -246,7 +250,30 @@ fn the_weather_that_a_game_simulates_is_drawn() {
         .iter()
         .map(|at| over(&sky, &Carried::default(), Some((&map, 0.3)), *at))
         .collect();
-    agree(&drawn(sky, &places, &[word], &[Some(&map)]), &known);
+    agree(&drawn(sky, 0, &places, &[word], &[Some(&map)]), &known);
+
+    // Each deck beside the layer is where the weather has its own substance.
+    let deck = CloudDeck {
+        coverage: 0.5,
+        kind: 0.4,
+        extinction: 20.0,
+        shape_scale: 2.0,
+        ..CloudDeck::default()
+    };
+    let decks: [_; MORE_DECKS] = std::array::from_fn(|k| CloudDeck {
+        bottom: 8.0 + 6.0 * k as f32,
+        top: 12.0 + 6.0 * k as f32,
+        ..deck
+    });
+    let many = sky.with_cloud_decks(&decks);
+    for deck in 1..=MORE_DECKS {
+        let known: Vec<_> = places
+            .iter()
+            .map(|at| deck_over(&many, deck, &Carried::default(), Some((&map, 0.3)), *at))
+            .collect();
+        assert!(known.iter().all(|weather| weather.lift == 0.0));
+        agree(&drawn(many, deck, &places, &[word], &[Some(&map)]), &known);
+    }
 
     // Once nobody simulates it, the clouds are as if nobody had, also where
     // the settings hold the weather still.
@@ -255,5 +282,8 @@ fn the_weather_that_a_game_simulates_is_drawn() {
         .iter()
         .map(|at| over(&sky, &Carried::default(), None, *at))
         .collect();
-    agree(&drawn(sky, &places, &[word], &[Some(&map), None]), &known);
+    agree(
+        &drawn(sky, 0, &places, &[word], &[Some(&map), None]),
+        &known,
+    );
 }

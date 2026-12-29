@@ -16,7 +16,7 @@
 @group(0) @binding(0) var<storage, read> frame: SkyFrame;
 @group(0) @binding(1) var<storage, read> layers: SkyLayersFrame;
 @group(0) @binding(2) var<storage, read> cloud_changes: CloudChanges;
-@group(0) @binding(3) var cloud_planet_weather: texture_cube<f32>;
+@group(0) @binding(3) var cloud_planet_weather: texture_cube_array<f32>;
 @group(0) @binding(4) var cloud_weather: texture_3d<f32>;
 @group(0) @binding(5) var cloud_shape: texture_3d<f32>;
 @group(0) @binding(6) var cloud_detail: texture_3d<f32>;
@@ -206,13 +206,13 @@ fn level_height(c: CloudLayerParams, level: u32) -> f32 {
 fn cloud_grid_columns(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = level_deck(block_level(id.z));
     let ring = block_level(id.z) / u32(CLOUD_GRID_LEVELS);
-    textureStore(weather_out, id.xy, cloud_grid_square(ring, c.deck), vec4<f32>(column_weather(c, ring, id.xy), 0.0));
+    textureStore(weather_out, id.xy, cloud_grid_square(ring, c.deck), column_weather(c, ring, id.xy));
 }
 
 // The weather over column `at` of square `ring`.
-fn column_weather(c: CloudLayerParams, ring: u32, at: vec2<u32>) -> vec3<f32> {
+fn column_weather(c: CloudLayerParams, ring: u32, at: vec2<u32>) -> vec4<f32> {
     let up = cloud_grid_up(c, cell_place(ring, at));
-    if up.w <= 0.0 { return vec3<f32>(0.0); }
+    if up.w <= 0.0 { return vec4<f32>(0.0); }
     return cloud_weather_at(c, up.xyz * c.inner, cloud_light_grid.rings[ring].z);
 }
 

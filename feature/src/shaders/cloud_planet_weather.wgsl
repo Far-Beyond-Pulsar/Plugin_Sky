@@ -1,19 +1,26 @@
 //!use frame_sky
 //!use sky_layers
 //!use frame_hash
-// The planet's weather (`clouds` module docs): a cube map over the
+// The planet's weather (`clouds` module docs): two cube maps over the
 // directions from the planet's centre, the large scales of the clouds'
 // cover, which `clouds_common.wgsl` refines with the mesoscale cells, the
 // cumulus groups and the billows.
 //
-// - r: the weather's anomaly, about -1..1: how much cloudier (positive) or
-//   clearer than the layer's mean coverage the region is.
-// - g: the regime, 0..1 about 0.5: stratiform (decks, fronts, polar stratus)
+// The first says how much there is:
+// - rgb: the weather's anomaly, about -1..1: how much cloudier (positive) or
+//   clearer than its mean coverage the region is, of the cloud layer, of the
+//   first deck beside it and of the others. A planet's substances (ammonia over
+//   water, say) are each a deck.
+// - a: the cirrus the weather brings, 0..1.
+// The second says how it stands:
+// - r: the regime, 0..1 about 0.5: stratiform (decks, fronts, polar stratus)
 //   below, convective (cumulus fields, the tropical convergence) above.
-// - b: the cirrus the weather brings, 0..1.
-// - a: how open the mesoscale cells are: 0 closed (cloudy cells parted by
+// - g: how open the mesoscale cells are: 0 closed (cloudy cells parted by
 //   clear lanes, as stratocumulus decks), 1 open (clear cells ringed by
 //   cumulus, as the cold air behind fronts).
+// - b: how far up its band the layer's base is, 0..1: dry air and high ground
+//   lift it.
+// - a: 0.
 //
 // Three scales make it, after Earth's (the latitudes of each set by the
 // number of circulation cells, the sizes by the synoptic scale):
@@ -35,7 +42,7 @@
 // have none: their weather fades to the layer's mean.
 //
 // A game that simulates the weather (`helio_pass_sky::weather_map`) tells the
-// same four values for each cell of a coarse grid at two times. Then the map is
+// same values for each cell of a coarse grid at two times. Then the maps are
 // a smooth surface through those, and nothing of the above is in it. What is
 // finer than a cell is noise over where the air of each place was some days ago,
 // which the game tells too: so its wind stirs the clouds.
@@ -58,9 +65,9 @@ struct WeatherBake {
 // What `resolve` planned (`SkyPlan`): whether the whole map is rebuilt.
 @group(0) @binding(4) var<storage, read> plan: SkyPlan;
 // The game's weather (`WeatherMap` in `weather_map.rs`), all skies': of each a
-// head, then two rows for each cell, with its region at both times, and where the
-// air of both patterns was at both. And where a sky's are (first, count), by its
-// row.
+// head, then three rows for each cell, with its region at the earlier and at the
+// later time, and where the air of both patterns was at both. And where a sky's
+// are (first, count), by its row.
 @group(0) @binding(5) var<storage, read> weather_cells: array<vec4<u32>>;
 @group(0) @binding(6) var<storage, read> weather_handles: array<vec2<u32>>;
 
@@ -68,9 +75,13 @@ struct WeatherBake {
 const WEATHER_BORDER: u32 = 2u;
 // Rows before its cells.
 const WEATHER_HEAD: u32 = 2u;
+// Rows of each cell.
+const WEATHER_ROWS: u32 = 3u;
 // The largest anomaly it holds, and what the largest come to.
 const WEATHER_ANOMALY: f32 = 4.0;
 const WEATHER_MOST: f32 = 1.1;
+// The highest the clouds' base is in its band.
+const WEATHER_LIFT: f32 = 0.6;
 // How much the finer patterns add to it, and to the cirrus.
 const WEATHER_FINE: f32 = 0.65;
 const WEATHER_STREAKS: f32 = 0.8;
@@ -140,6 +151,12 @@ fn cube_direction(face: u32, id: vec2<u32>, size: u32) -> vec3<f32> {
         default: { d = vec3<f32>(-uv.x, -uv.y, -1.0); }
     }
     return normalize(d);
+}
+
+// What the maps have of a place: the first's texel, and the second's.
+struct Region {
+    amounts: vec4<f32>,
+    stands: vec4<f32>,
 }
 
 struct Weather {
@@ -261,7 +278,7 @@ fn systems(w: Weather, n: vec3<f32>) -> Systems {
 // weather drifts with; `tropics` weighs the tropical regimes. The
 // circulation's terms scale with `w.circulation`, the systems' with
 // `w.storminess`.
-fn weather_at(w: Weather, n: vec3<f32>, tropics: f32) -> vec4<f32> {
+fn weather_at(w: Weather, n: vec3<f32>, tropics: f32) -> Region {
     let s = systems(w, n);
     let shell = w.radius / w.synoptic;
     let lat = asin(clamp(dot(n, w.pole), -1.0, 1.0));
@@ -294,7 +311,7 @@ fn weather_at(w: Weather, n: vec3<f32>, tropics: f32) -> vec4<f32> {
         + jets * jets * jets * 0.35 * max(w.storminess, w.circulation), 0.0, 1.0);
     // Neutral (0.5: neither) without a reason for either.
     let open = clamp(0.5 + 0.7 * s.cold + 0.4 * convergence - 0.7 * decks + 0.3 * regional * w.storminess, 0.0, 1.0);
-    return vec4<f32>(anomaly, regime, cirrus, open);
+    return Region(vec4<f32>(vec3<f32>(anomaly), cirrus), vec4<f32>(regime, open, 0.0, 0.0));
 }
 
 // Where the frame's sky has its cells, and how many along a face with its
@@ -303,7 +320,7 @@ fn told_cells() -> vec2<u32> {
     if plan.row == 0u || plan.row > arrayLength(&weather_handles) { return vec2<u32>(0u); }
     let cells = weather_handles[plan.row - 1u];
     if cells.y == 0u || cells.x + cells.y > arrayLength(&weather_cells) { return vec2<u32>(0u); }
-    return vec2<u32>(cells.x, u32(round(sqrt(f32((cells.y - WEATHER_HEAD) / 12u)))));
+    return vec2<u32>(cells.x, u32(round(sqrt(f32((cells.y - WEATHER_HEAD) / (6u * WEATHER_ROWS))))));
 }
 
 // The direction that is laid flat at `p` (`weather_sim::round`).
@@ -333,7 +350,7 @@ fn through(t: f32) -> vec4<f32> {
 
 // The game's weather at `uv` (-1..1) of cube face `face`. Its cells divide the
 // face in equal angles.
-fn told_weather(cells: vec2<u32>, face: u32, uv: vec2<f32>) -> vec4<f32> {
+fn told_weather(cells: vec2<u32>, face: u32, uv: vec2<f32>) -> Region {
     let wide = cells.y;
     let side = f32(wide - 2u * WEATHER_BORDER);
     let at = (atan(uv) * (4.0 / PI) + 1.0) * 0.5 * side + f32(WEATHER_BORDER) - 0.5;
@@ -341,18 +358,18 @@ fn told_weather(cells: vec2<u32>, face: u32, uv: vec2<f32>) -> vec4<f32> {
     let across = through(fract(at.x));
     let down = through(fract(at.y));
     let later = layers.cloud_meso_fine_offset.w;
-    var sum = vec4<f32>(0.0);
+    var sum = Region(vec4<f32>(0.0), vec4<f32>(0.0));
     var origin_a = vec3<f32>(0.0);
     var origin_b = vec3<f32>(0.0);
     for (var k = 0u; k < 16u; k++) {
         let i = vec2<u32>(k & 3u, k >> 2u);
-        let row = cells.x + WEATHER_HEAD + 2u * ((face * wide + first.y + i.y) * wide + first.x + i.x);
+        let row = cells.x + WEATHER_HEAD + WEATHER_ROWS * ((face * wide + first.y + i.y) * wide + first.x + i.x);
         let part = across[i.x] * down[i.y];
-        let c = weather_cells[row];
-        let earlier = vec4<f32>(unpack2x16snorm(c.x), unpack2x16snorm(c.y));
-        let now = vec4<f32>(unpack2x16snorm(c.z), unpack2x16snorm(c.w));
-        sum += part * mix(earlier, now, later);
-        let o = weather_cells[row + 1u];
+        let earlier = told_region(weather_cells[row]);
+        let now = told_region(weather_cells[row + 1u]);
+        sum.amounts += part * mix(earlier.amounts, now.amounts, later);
+        sum.stands += part * mix(earlier.stands, now.stands, later);
+        let o = weather_cells[row + 2u];
         origin_a += part * mix(unfolded(unpack2x16snorm(o.x)), unfolded(unpack2x16snorm(o.y)), later);
         origin_b += part * mix(unfolded(unpack2x16snorm(o.z)), unfolded(unpack2x16snorm(o.w)), later);
     }
@@ -363,10 +380,21 @@ fn told_weather(cells: vec2<u32>, face: u32, uv: vec2<f32>) -> vec4<f32> {
     var fine = 0.0;
     if shows.x > 0.0 { fine += shows.x * fine_at(normalize(origin_a), waves, head.y); }
     if shows.y > 0.0 { fine += shows.y * fine_at(normalize(origin_b), waves, head.z); }
-    let anomaly = WEATHER_MOST * tanh(sum.x * WEATHER_ANOMALY / WEATHER_MOST) + WEATHER_FINE * fine;
-    let told = clamp(sum.yzw, vec3<f32>(0.0), vec3<f32>(1.0));
-    let cirrus = clamp(told.y * (1.0 + WEATHER_STREAKS * fine), 0.0, 1.0);
-    return vec4<f32>(anomaly, told.x, cirrus, told.z);
+    // One wind stirs them all.
+    let anomalies = WEATHER_MOST * tanh(sum.amounts.xyz * WEATHER_ANOMALY / WEATHER_MOST) + WEATHER_FINE * fine;
+    let cirrus = clamp(clamp(sum.amounts.w, 0.0, 1.0) * (1.0 + WEATHER_STREAKS * fine), 0.0, 1.0);
+    return Region(vec4<f32>(anomalies, cirrus), clamp(sum.stands, vec4<f32>(0.0), vec4<f32>(1.0, 1.0, WEATHER_LIFT, 1.0)));
+}
+
+// A row of the game's weather: eight numbers of -1..1 in 16 bits each.
+fn told_region(row: vec4<u32>) -> Region {
+    return Region(vec4<f32>(unpack2x16snorm(row.x), unpack2x16snorm(row.y)),
+                  vec4<f32>(unpack2x16snorm(row.z), unpack2x16snorm(row.w)));
+}
+
+fn store(at: vec2<u32>, face: u32, region: Region) {
+    textureStore(weather_out, at, face, region.amounts);
+    textureStore(weather_out, at, 6u + face, region.stands);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -382,7 +410,7 @@ fn planet_weather(@builtin(global_invocation_id) id: vec3<u32>) {
     let told = told_cells();
     if told.y != 0u {
         let uv = (vec2<f32>(vec2<u32>(id.x, row)) + 0.5) / f32(size) * 2.0 - 1.0;
-        textureStore(weather_out, vec2<u32>(id.x, row), id.z, told_weather(told, id.z, uv));
+        store(vec2<u32>(id.x, row), id.z, told_weather(told, id.z, uv));
         return;
     }
     let p = frame.params;
@@ -412,7 +440,9 @@ fn planet_weather(@builtin(global_invocation_id) id: vec3<u32>) {
     let turn = 2.0 * PI * w.phase;
     var weather = weather_at(w, rotate(n, w.pole, -turn), 0.0);
     if tropics > 0.0 {
-        weather = mix(weather, weather_at(w, rotate(n, w.pole, turn), tropics), tropics);
+        let trades = weather_at(w, rotate(n, w.pole, turn), tropics);
+        weather.amounts = mix(weather.amounts, trades.amounts, tropics);
+        weather.stands = mix(weather.stands, trades.stands, tropics);
     }
-    textureStore(weather_out, vec2<u32>(id.x, row), id.z, weather);
+    store(vec2<u32>(id.x, row), id.z, weather);
 }

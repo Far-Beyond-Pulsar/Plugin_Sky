@@ -81,8 +81,8 @@ inspector), each a substance that condenses at its own height: sheets over cumul
 hydrosulphide and water of a gas giant.
 
 - **A deck is a layer to every reader.** `cloud_deck_params` gives one in the form the density reads, so the march, the
-  shadow maps, the light grid and the rays go through the decks one after the other. All follow the same weather map and
-  wind. Each has its own band, cover, form, billows, density and colour.
+  shadow maps, the light grid and the rays go through the decks one after the other. All follow the same wind. Each has
+  its own band, cover, form, billows, density and colour, and in simulated weather its own substance's clouds.
 - **They shade each other.** The light grid's 32 levels are shared among the decks, in blocks of eight, and what a cell
   knows of a light goes through every deck on the way. With more than one deck the networks light the clouds whatever
   **Cloud Lighting** says, because the approximation has no light from other decks. An upper deck is also lit from below
