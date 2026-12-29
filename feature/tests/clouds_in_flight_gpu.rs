@@ -17,17 +17,28 @@ const FIRST: usize = 24;
 /// Frames flown.
 const FLOWN: u32 = 32;
 
-/// The voxel planet's clouds over its unlit ground, in `view` from `eye`
-/// (metres), come to by `flown` a frame, lit by `lighting`.
-fn seen(lighting: CloudLighting, view: View, eye: Vec3, flown: Vec3) -> Vec<[f32; 4]> {
-    let gpu = gpu().expect("checked by the caller");
-    let row = AtmosphereRow::earth().with_clouds(CloudLayer {
+/// The voxel planet's clouds.
+fn clouds() -> CloudLayer {
+    CloudLayer {
         weather: PlanetWeather {
             seed: 2,
             ..PlanetWeather::earth()
         },
         ..CloudLayer::cumulus()
-    });
+    }
+}
+
+/// `clouds` over the planet's unlit ground, in `view` from `eye` (metres), come
+/// to by `flown` a frame, lit by `lighting`.
+fn seen(
+    clouds: CloudLayer,
+    lighting: CloudLighting,
+    view: View,
+    eye: Vec3,
+    flown: Vec3,
+) -> Vec<[f32; 4]> {
+    let gpu = gpu().expect("checked by the caller");
+    let row = AtmosphereRow::earth().with_clouds(clouds);
     let suns = [sun(35.0, 30.0, [20.0; 3])];
     let drawing = CloudDrawing {
         lighting,
@@ -68,10 +79,10 @@ fn clouds_stay_whole_while_the_eye_flies() {
     };
     let eye = Vec3::Y * 40_000.0;
     for lighting in LIGHTINGS {
-        let still = seen(lighting, view, eye, Vec3::ZERO);
+        let still = seen(clouds(), lighting, view, eye, Vec3::ZERO);
         let bright: f32 = still.iter().map(|pixel| pixel[1]).sum();
         for flown in [Vec3::NEG_Y * 1000.0, Vec3::NEG_Y * 4000.0, Vec3::X * 2000.0] {
-            let picture = seen(lighting, view, eye, flown);
+            let picture = seen(clouds(), lighting, view, eye, flown);
             let pixels = picture.iter().zip(&still);
             let off = pixels.map(|(a, b)| (a[1] - b[1]).abs()).sum::<f32>() / bright;
             println!("{lighting:?}, {flown} m a frame: off by {off}");
@@ -95,17 +106,22 @@ fn a_cloud_is_as_bright_on_either_side_of_where_its_light_is_coarser() {
         fov_y: 0.8,
         pitch: -0.45,
     };
+    let clouds = CloudLayer {
+        coverage: 0.9,
+        ..clouds()
+    };
     for lighting in LIGHTINGS {
-        let picture = seen(lighting, view, Vec3::Y * 8000.0, Vec3::ZERO);
-        // One cloud fills these rows; the change is between them.
+        let picture = seen(clouds, lighting, view, Vec3::Y * 8000.0, Vec3::ZERO);
+        // Clouds fill these rows; the change is between them.
         let bright = |rows: std::ops::Range<usize>| {
-            let rows = rows.flat_map(|y| &picture[y * 640..][..200]);
+            let rows = rows.flat_map(|y| &picture[y * 640..][..640]);
             rows.map(|pixel| pixel[1]).sum::<f32>()
         };
         let step = bright(96..108) / bright(126..138);
         println!("{lighting:?}: {step} times as bright beyond");
-        // 0.99 as it is, 1.40 when the far steps were two;
-        // with the near clouds' steps everywhere 1.04.
+        // By octaves 1.01 as it is, 1.23 with two far steps no longer than the
+        // near ones; with the near clouds' steps everywhere 1.02. By the
+        // networks 0.88, with the near steps everywhere too.
         assert!((0.85..1.15).contains(&step), "{lighting:?}: {step}");
     }
 }
@@ -126,8 +142,8 @@ fn a_clouds_edge_is_smooth_while_the_eye_flies() {
     let eye = Vec3::Y * 9000.0;
     // One cloud and the ground around it.
     let cloud = |flown| {
-        let picture = seen(CloudLighting::Octaves, view, eye, flown);
-        let rows = (290..418).flat_map(|y| picture[y * 512..][..192].to_vec());
+        let picture = seen(clouds(), CloudLighting::Octaves, view, eye, flown);
+        let rows = (150..278).flat_map(|y| picture[y * 512..][96..288].to_vec());
         rows.map(|pixel| pixel[1]).collect::<Vec<_>>()
     };
     let still = cloud(Vec3::ZERO);
@@ -137,7 +153,7 @@ fn a_clouds_edge_is_smooth_while_the_eye_flies() {
         let trail = picture.iter().zip(&still);
         let trail = trail.filter(|(a, b)| *a - *b > 0.2 * mean).count();
         println!("{flown} m a frame: {trail} pixels trail the cloud");
-        // None as it is; 303 and 120 with the last frame looked up behind the
+        // 10 and 22 as it is; 636 and 123 with the last frame looked up behind the
         // cloud's edge.
         assert!(trail < 30, "{flown} m a frame: {trail} pixels");
     }

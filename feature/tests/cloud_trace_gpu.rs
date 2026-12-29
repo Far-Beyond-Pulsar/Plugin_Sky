@@ -233,7 +233,7 @@ fn clouds_are_as_thick_and_as_far_as_their_density_says() {
     };
     let clouds = CloudLayer {
         kind: 0.85,
-        coverage: 0.6,
+        coverage: 0.75,
         ..bank()
     };
     let row = AtmosphereRow::earth().with_clouds(clouds);
@@ -271,7 +271,7 @@ fn clouds_are_as_thick_and_as_far_as_their_density_says() {
     let mean = off.iter().sum::<f32>() / off.len() as f32;
     println!("{} pixels, off by {mean}", off.len());
     assert!(off.len() > 500);
-    // 0.014 of it is the march's own steps; with the weather a step late, 0.031.
+    // 0.013 of it is the march's own steps; with the weather a step late, 0.030.
     assert!(mean < 0.02, "{mean}");
 }
 
@@ -305,7 +305,7 @@ fn the_side_of_a_cloud_shows_no_steps() {
         };
         let drawn = drawn_as(drawing, SETTLED, row, 5000.0, view, &suns, white);
         // On the nearest cloud, which ends beyond them.
-        let (across, down) = (1..50u32, 142..164u32);
+        let (across, down) = (150..199u32, 205..227u32);
         let at = |x: u32, y: u32| drawn[(y * view.side / 2 + x) as usize][0];
         let mut bent = [0.0; 2];
         for y in down {

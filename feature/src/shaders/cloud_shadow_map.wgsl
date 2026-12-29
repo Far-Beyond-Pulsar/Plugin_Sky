@@ -151,7 +151,7 @@ fn cloud_shadow_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var i = 0u; i < CLOUD_SHADOW_STEPS; i++) {
         let s = hi - (f32(i) + 0.5) * dt;
         // The wisps too: without their erosion the shadows outgrow the clouds.
-        let sigma = cloud_density(c, o + sun * s, texel, true).x * c.extinction;
+        let sigma = cloud_density(c, o + sun * s, texel, true).density * c.extinction;
         if sigma > 0.0 {
             if !found { first = s + 0.5 * dt; found = true; }
             last = s - 0.5 * dt;
