@@ -32,7 +32,8 @@ use pulsar_scene_model::attachments;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::SystemContext;
 use weather_sim::{
-    Day, Ground, Land, Pattern, SUBSTANCES, Source, Weather, World as Planet, around, at_hour,
+    Day, Ground, Land, Pattern, SUBSTANCES, Source, Substance, Weather, World as Planet, around,
+    at_hour,
 };
 
 use crate::{AtmosphereComponent, ClimateComponent, climate, clouds};
@@ -83,7 +84,7 @@ impl Asked {
     /// simulated.
     fn by(sky: &AtmosphereComponent, climate: Option<&ClimateComponent>) -> Option<(Self, f64)> {
         let speed = f64::from(sky.weather_speed);
-        if !(speed > 0.0 && speed.is_finite() && sky.clouds_enabled && sky.enabled) {
+        if !(speed > 0.0 && speed.is_finite() && sky.enabled) {
             return None;
         }
         let radius = f64::from(sky.planet_radius_km).max(1.0e-3) * 1000.0;
@@ -103,6 +104,15 @@ impl Asked {
                 + (earth.low_at_coldest - earth.low_at_warmest) * share(sky.cloud_circulation);
         }
         planet.planet.axis = sky.cloud_pole.map(f64::from);
+        if !sky.clouds_enabled {
+            // Where nothing makes clouds nothing rains: a dry planet's wind, heat
+            // and dust are left.
+            let rises = |substance: &Substance| matches!(substance.source, Source::Rises(_));
+            planet
+                .climate
+                .substances
+                .retain(|substance| !rises(substance));
+        }
         let planet = planet.sound();
         // None on planets too small for a few storms.
         let storm = 0.5 * planet.climate.storm_size;
@@ -466,14 +476,15 @@ impl Seen {
     }
 
     /// The weather `height` metres over the planet's ground towards `up` from its
-    /// centre, where the clouds hide `cover` of the sky, and `mean` of it in the
-    /// mean of the country round it. `storms` is what rains there from storms (mm an
-    /// hour): without them all of the rain is the clouds'.
+    /// centre, where the clouds hide a share of the sky, and another in the mean of
+    /// the country round it (`covers`, none for a sky without clouds). `storms` is
+    /// what rains there from storms (mm an hour): without them all of the rain is the
+    /// clouds'.
     pub fn near(
         &self,
         up: DVec3,
         height: f64,
-        (cover, mean): (f64, f32),
+        covers: Option<(f64, f32)>,
         storms: Option<f64>,
     ) -> pulsar_air::weather::Weather {
         let (from, to) = (&self.span.from.near, &self.span.to.near);
@@ -501,7 +512,9 @@ impl Seen {
         let snows = (0.5 * (near.freezes - warmth) + 0.5).clamp(0.0, 1.0);
         // Rain falls and dust is where the clouds are, as much under each share of
         // the sky that they hide: over the country it is what the weather has.
-        let clouded = cover as f32 / mean.max(0.05);
+        let (cover, clouded) = covers.map_or((0.0, 1.0), |(cover, mean)| {
+            (cover as f32, cover as f32 / mean.max(0.05))
+        });
         // kg/m² of water are mm, and those of all else are taken as water.
         let wet = match storms {
             Some(storms) => (near.wet - near.showers).max(0.0) * clouded + storms as f32,
@@ -521,7 +534,7 @@ impl Seen {
             dust_reaches: near.reaches,
             lifts: near.lifts * clouded / 3600.0,
             settles: near.settles * clouded / 3600.0,
-            cover: cover as f32,
+            cover,
             soaked: near.soaked,
             lies: near.lies,
             runs: self.runs,
@@ -1423,12 +1436,45 @@ mod tests {
         assert!(off(&edited, &covers(&world)) < 0.01);
     }
 
-    /// A dust storm has an edge where its cloud has one, and over the planet there
-    /// is as much dust as the weather lifted.
+    /// Without clouds nothing rains, but the wind blows, it is warmer at one place
+    /// than at another, and what the wind lifts is in the air.
     #[test]
-    fn dust_is_where_its_clouds_are() {
-        let ((mut world, sky), mut session) = (level(), scope(SessionKind::Editor));
-        let owner = attachments::owner_of(&world, sky).unwrap();
+    fn a_sky_without_clouds_has_the_weather_of_a_dry_planet() {
+        let ((mut world, sky), mut session) = (level(), scope(SessionKind::Standalone));
+        world
+            .get_mut::<AtmosphereComponent>(sky)
+            .unwrap()
+            .clouds_enabled = false;
+        world.remove::<CloudsInPlay>(sky);
+        let look = |world: &mut World, session: &mut SessionScope| {
+            until(world, session, 0.0, |world| is_there(world, sky));
+            let mut all = Vec::new();
+            clouds::weather_at(world, &places(), &mut all);
+            let all: Vec<_> = all.into_iter().flatten().collect();
+            assert_eq!(all.len(), places().len());
+            for near in &all {
+                assert_eq!((near.rain, near.snow, near.cover), (0.0, 0.0, 0.0));
+                assert_eq!((near.soaked, near.lies), (0.0, 0.0), "{near:?}");
+            }
+            all
+        };
+        let all = look(&mut world, &mut session);
+        let most = |of: &dyn Fn(&pulsar_air::weather::Weather) -> f32| {
+            all.iter().map(of).fold(f32::MIN, f32::max)
+        };
+        assert!(most(&|near| near.wind.length()) > 5.0);
+        assert!(most(&|near| near.warmth) + most(&|near| -near.warmth) > 5.0);
+        assert!(places().iter().all(|at| clouds::rain(&world, *at) == 0.0));
+
+        make_desert(&mut world, sky);
+        go_on(&mut world, &mut session, 0.0);
+        assert!(!is_there(&world, sky), "another weather");
+        let dusty = look(&mut world, &mut session);
+        assert!(dusty.iter().any(|near| near.dims > 0.05));
+    }
+
+    fn make_desert(world: &mut World, sky: Entity) {
+        let owner = attachments::owner_of(world, sky).unwrap();
         let mut desert = ClimateComponent {
             kind: crate::ClimateKind::Desert,
             ..ClimateComponent::default()
@@ -1438,6 +1484,14 @@ mod tests {
         world.insert(climate, attachments::ComponentOwner::new(owner, true));
         world.insert(climate, desert);
         world.insert(owner, attachments::ComponentAttachments(vec![sky, climate]));
+    }
+
+    /// A dust storm has an edge where its cloud has one, and over the planet there
+    /// is as much dust as the weather lifted.
+    #[test]
+    fn dust_is_where_its_clouds_are() {
+        let ((mut world, sky), mut session) = (level(), scope(SessionKind::Editor));
+        make_desert(&mut world, sky);
         until(&mut world, &mut session, 0.0, |world| is_there(world, sky));
         let mut all = Vec::new();
         clouds::weather_at(&world, &places(), &mut all);

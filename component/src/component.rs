@@ -375,7 +375,8 @@ pub struct AtmosphereComponent {
     /// that follow them. 1 is real time, where a storm takes days to pass; 100
     /// lets it pass in half an hour. Then it rains where the weather says. 0:
     /// the weather is laid out by the settings here and stays as it is, or
-    /// changes as `cloud_evolution` says.
+    /// changes as `cloud_evolution` says. A sky without clouds has the weather of a
+    /// dry planet: wind, warmth and dust, and nothing rains.
     #[property(
         min = 0.0,
         max = 10000.0,
