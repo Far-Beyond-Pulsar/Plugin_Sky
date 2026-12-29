@@ -85,9 +85,8 @@ hydrosulphide and water of a gas giant.
   shadow maps, the light grid and the rays go through the decks one after the other. All follow the same wind. Each has
   its own band, cover, form, billows, density and colour, and in simulated weather its own substance's clouds.
 - **They shade each other.** The light grid's 32 levels are shared among the decks, in blocks of eight, and what a cell
-  knows of a light goes through every deck on the way. With more than one deck the networks light the clouds whatever
-  **Cloud Lighting** says, because the approximation has no light from other decks. An upper deck is also lit from below
-  by the ones it hides the ground with (`cloud_decks_under`).
+  knows of a light goes through every deck on the way. An upper deck is also lit from below by the ones it hides the
+  ground with (`cloud_decks_under`).
 - **Where two overlap**, what gets through both is exact, and the nearer one's light is taken whole before the other's.
 
 `decks_shade_each_other_as_path_traced` in `feature/tests/cloud_trace_gpu.rs` holds six skies to path traced ones: they
@@ -111,28 +110,22 @@ Custom.
 ## How the clouds are lit
 
 Light turns hundreds of times inside a thick cloud before it reaches the eye, and most of a cloud's brightness comes
-from that. The project setting **Cloud Lighting** (`cloud_lighting` in the `sky` group) chooses how the march finds
-that light:
-
-- **Approximate** (`octaves`, the default) adds a few scaled copies of the light scattered once. It is the usual
-  method, and it leaves thick clouds too dark, above all under a low sun.
-- **Path Traced Fit** (`network`) asks three small networks: one for the sun, one for the light of the sky and one for
-  the light of the ground. They were fitted to clouds that were path traced through the plugin's own cloud density.
+from that. The march asks three small networks for that light: one for the sun, one for the light of the sky and one for
+the light of the ground. They were fitted to clouds that were path traced through the plugin's own cloud density.
 
 The table gives how far a picture of the clouds is from the path traced one, as a share of its light. The clouds are
 seen from the ground and lit by the sun alone, in skies that the networks never saw. The path traced picture has about
 4% of noise of its own.
 
-| Sun above the horizon | Droplets keep | Approximate | Path Traced Fit |
-|---|---|---|---|
-| 55 degrees | 0.9999 (water) | 61% | 14% |
-| 25 degrees | 0.9999 (water) | 79% | 14% |
-| 9 degrees | 0.9999 (water) | 86% | 19% |
-| 25 degrees | 0.96 (brown) | 72% | 13% |
+| Sun above the horizon | Droplets keep | Off the path traced light |
+|---|---|---|
+| 55 degrees | 0.9999 (water) | 14% |
+| 25 degrees | 0.9999 (water) | 14% |
+| 9 degrees | 0.9999 (water) | 19% |
+| 25 degrees | 0.96 (brown) | 13% |
 
 Each row of water is the mean of six skies, from a tenth to nine tenths of the view covered, and the brown row is one
-sky. The furthest from the path tracer is a nearly clear sky under a sun 9 degrees up, where the networks are 32% off and
-the approximation 62%.
+sky. The furthest from the path tracer is a nearly clear sky under a sun 9 degrees up, where the networks are 32% off.
 
 A network can only answer from what it is told about the cloud. That comes from the **light grid**
 (`cloud_grid.wgsl`): four squares of cells about the camera, each wider than the one before, from the clouds overhead

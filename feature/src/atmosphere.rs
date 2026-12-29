@@ -502,11 +502,11 @@ impl AtmospherePass {
     }
 
     /// The pass writing the clouds' shadow into the graph's sun transmittance
-    /// (`sun_transmittance::request`), their march and light as `clouds` says.
+    /// (`sun_transmittance::request`), their march as fine as `clouds` says.
     /// It is the only writer of the frame's sun transmittance.
     pub fn shadowing(
         device: &wgpu::Device,
-        clouds: crate::CloudDrawing,
+        clouds: crate::CloudQuality,
         sun: sun_transmittance::Maps,
     ) -> Self {
         let module = helio_core::shader::module_with(

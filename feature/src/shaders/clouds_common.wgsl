@@ -1,8 +1,8 @@
 // The atmosphere's cloud layer (`CloudLayer`): a band of altitudes over the
 // planet's surface where the weather gathers clouds, billows shape them and
 // wisps erode their edges (after Schneider's Nubis, Horizon Zero Dawn), lit
-// by the sun through the air with multiple scattering (Wrenninge's octaves,
-// as in Hillaire 2016), and a sheet of cirrus above it. Needs the
+// by the sun through the air (`cloud_light.wgsl`), and a sheet of cirrus
+// above it. Needs the
 // `atmosphere` snippet and bindings named `cloud_planet_weather`
 // (texture_cube_array<f32>, `cloud_planet_weather.wgsl`'s maps), `cloud_weather`,
 // `cloud_shape`, `cloud_detail` (texture_3d<f32>, the noise
@@ -622,16 +622,8 @@ fn cloud_hg(cos_theta: f32, g: f32) -> f32 {
     return (1.0 - g2) / (4.0 * SKY_PI * pow(max(1.0 + g2 - 2.0 * g * cos_theta, 1e-4), 1.5));
 }
 
-// Light scattered towards the eye at a point whose optical depth towards
-// the sun is `od`, per unit of scattering and of sun: Wrenninge's multiple
-// scattering octaves (each bounce weaker, less extinguished and less
-// forward), over a phase of a strong forward lobe and a backward one (the
+// How light turns at a droplet: a strong forward lobe and a backward one (the
 // silver lining and the darkened back of a cloud seen against the sun).
-// Four octaves, each 0.6 of the last's light, 0.3 of its extinction: thick
-// clouds keep most of a diffuse reflector's light (seen from above, their
-// tops are brighter than the ground) at the price of thin ones scattering
-// about twice their single scattering.
-const CLOUD_OCTAVES: u32 = 4u;
 // The phase's lobes (their mean cosines) and the backward one's share.
 const CLOUD_FORWARD: f32 = 0.8;
 const CLOUD_BACK: f32 = -0.3;
@@ -642,12 +634,19 @@ fn cloud_phase(cos_theta: f32, narrow: f32) -> f32 {
     return mix(cloud_hg(cos_theta, CLOUD_FORWARD * narrow), cloud_hg(cos_theta, CLOUD_BACK * narrow), CLOUD_BACK_SHARE);
 }
 
-fn cloud_sun_scattering(cos_theta: f32, od: f32) -> f32 {
+// Light the sheet of cirrus scatters towards the eye, whose optical depth
+// towards the sun is `od`, per unit of scattering and of sun: octaves of the
+// light scattered once (Wrenninge), each bounce weaker, less extinguished and
+// less forward. A sheet has no inside for the light to get lost in, which is
+// what they miss in a thick cloud (`cloud_light.wgsl` has those).
+const CIRRUS_OCTAVES: u32 = 4u;
+
+fn cirrus_sun_scattering(cos_theta: f32, od: f32) -> f32 {
     var total = 0.0;
     var a = 1.0;
     var b = 1.0;
     var c = 1.0;
-    for (var k = 0u; k < CLOUD_OCTAVES; k++) {
+    for (var k = 0u; k < CIRRUS_OCTAVES; k++) {
         total += a * cloud_phase(cos_theta, c) * exp(-od * b);
         a *= 0.6;
         b *= 0.3;

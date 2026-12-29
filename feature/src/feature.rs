@@ -77,7 +77,7 @@ impl Feature for SkyFeature {
                     sampling::request(build)?;
                     let settings = sky_settings(build.env);
                     let pass =
-                        CloudTracePass::drawing(build.env.device, settings.clouds);
+                        CloudTracePass::with_quality(build.env.device, settings.clouds);
                     build.graph.add_pass(Box::new(pass));
                     media::join_layer(
                         build.env,
