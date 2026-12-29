@@ -151,6 +151,12 @@ fn own_air(uv: vec2<f32>, d: vec3<f32>, limit: f32) -> Scattering {
     return out;
 }
 
+// Where the clouds' picture holds what a pixel at `raster_uv` looks at: it lies
+// on the unjittered screen, the pixel's ray on the jittered one.
+fn clouds_uv(raster_uv: vec2<f32>) -> vec2<f32> {
+    return raster_uv - cameras[0].jitter_frame.xy * vec2<f32>(0.5, -0.5);
+}
+
 // The clouds in front of a pixel at `raster_uv`, towards `d`, whose geometry is
 // `distance` km away (CLOUD_UNLIMITED: sky): rgb their light, a their opacity. Of the four
 // half-resolution texels around it, those whose footprint reached at least
@@ -159,9 +165,7 @@ fn own_air(uv: vec2<f32>, d: vec3<f32>, limit: f32) -> Scattering {
 // geometry.
 fn clouds_in_front(raster_uv: vec2<f32>, d: vec3<f32>, distance: f32) -> vec4<f32> {
     if !sky_has_clouds(frame.planet) || layers.night.y <= 0.0 { return vec4<f32>(0.0); }
-    // The clouds' picture lies on the unjittered screen, this pixel's ray on
-    // the jittered one.
-    let uv = raster_uv - cameras[0].jitter_frame.xy * vec2<f32>(0.5, -0.5);
+    let uv = clouds_uv(raster_uv);
     let size = vec2<i32>(textureDimensions(cloud_color));
     let at = uv * vec2<f32>(size) - 0.5;
     let base = vec2<i32>(floor(at));
@@ -762,8 +766,9 @@ fn vs_flash(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> F
     return out;
 }
 
-// How far the front of the clouds at screen `uv` is, km.
-fn cloud_front(uv: vec2<f32>) -> f32 {
+// How far the front of the clouds at a pixel at `raster_uv` is, km.
+fn cloud_front(raster_uv: vec2<f32>) -> f32 {
+    let uv = clouds_uv(raster_uv);
     let size = vec2<i32>(textureDimensions(cloud_color));
     let at = uv * vec2<f32>(size) - 0.5;
     let base = vec2<i32>(floor(at));
