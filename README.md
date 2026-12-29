@@ -62,6 +62,18 @@ table). Both tables are rebuilt only when the atmosphere's rows change. The
 contract that a miss's sky equals the drawn sky over the whole sphere is
 `feature/tests/sky_radiance_gpu.rs`.
 
+## Where the clouds are
+
+One density (`cloud_density` in `feature/src/shaders/clouds_common.wgsl`) serves the march, the light grid, the shadow
+maps and the rays, from the ground to orbit:
+
+- **A footprint wider than the clouds** holds cloudy and clear sky. `cloud_cloudy_part` finds the share of it that is
+  cloudy, and `cloud_gathered` the density that hides as much as clouds of that share do.
+  `feature/tests/cloud_far_gpu.rs` holds footprints of 3, 12 and 50 km to the clouds seen close.
+- **The noise repeats, the clouds do not.** Its volumes are turned (`CLOUD_TURN`) and read along slow waves
+  (`cloud_wave`). Read along the ground they would show the same clouds a few kilometres away, and rings from orbit.
+  `feature/tests/cloud_copies_gpu.rs` holds both. `feature/src/weather.rs` is the CPU's twin of the cover.
+
 ## How the clouds are lit
 
 Light turns hundreds of times inside a thick cloud before it reaches the eye, and most of a cloud's brightness comes

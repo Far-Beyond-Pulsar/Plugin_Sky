@@ -184,13 +184,13 @@ fn cell_place(ring: u32, at: vec2<u32>) -> vec2<f32> {
 fn cloud_grid_columns(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = cloud_layer_params(frame.params, layers);
     let ring = block_level(id.z) / u32(CLOUD_GRID_LEVELS);
-    textureStore(weather_out, id.xy, ring, vec4<f32>(column_weather(c, ring, id.xy), 0.0, 0.0));
+    textureStore(weather_out, id.xy, ring, vec4<f32>(column_weather(c, ring, id.xy), 0.0));
 }
 
 // The weather over column `at` of square `ring`.
-fn column_weather(c: CloudLayerParams, ring: u32, at: vec2<u32>) -> vec2<f32> {
+fn column_weather(c: CloudLayerParams, ring: u32, at: vec2<u32>) -> vec3<f32> {
     let up = cloud_grid_up(c, cell_place(ring, at));
-    if up.w <= 0.0 { return vec2<f32>(0.0); }
+    if up.w <= 0.0 { return vec3<f32>(0.0); }
     return cloud_weather_at(c, up.xyz * c.inner, cloud_light_grid.rings[ring].z);
 }
 

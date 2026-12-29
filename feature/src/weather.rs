@@ -19,11 +19,16 @@ const CLOUD_REGIME_SPAN: f32 = 0.9;
 const CLOUD_MESO_SHARE: f32 = 0.6;
 const CLOUD_CELLS_SHARE: f32 = 0.65;
 const CLOUD_EDGE: f32 = 0.55;
+const CLOUD_MESO_SLOPE: f64 = 0.5;
+const CLOUD_GROUPS_SLOPE: f64 = 0.8;
+const CLOUD_MESO_WAVES: f64 = 0.23;
+const CLOUD_WAVES_LIMIT: f64 = 0.2;
 const CLOUD_MESO_RATIO: f64 = std::f64::consts::GOLDEN_RATIO;
 const CLOUD_MESO_TURN_A: DMat3 =
     DMat3::from_cols_array(&[0.0, 0.8, 0.6, -0.8, 0.36, -0.48, -0.6, -0.48, 0.64]);
 const CLOUD_MESO_TURN_B: DMat3 =
     DMat3::from_cols_array(&[0.64, -0.6, 0.48, 0.48, 0.8, 0.36, -0.6, 0.0, 0.8]);
+const CLOUD_TURN: DMat3 = CLOUD_MESO_TURN_B;
 const OCTAVE_TURN: Mat3 =
     Mat3::from_cols_array(&[0.0, 0.8, 0.6, -0.8, 0.36, -0.48, -0.6, -0.48, 0.64]);
 const SYSTEM_SPACING: f32 = 1.6;
@@ -86,11 +91,24 @@ pub fn over(
         let cell = if open { cells } else { 1.0 - cells };
         lerp(noise, cell, weight)
     };
+    let mesoscale = f64::from(sky.cloud_mesoscale_scale.max(1e-3));
+    let radius = anchor.length();
+    // How far up or down noise is read along three waves of a `slope`, `long`
+    // km from crest to crest, `at` cycles through them (`cloud_wave`).
+    let rise = |slope: f64, long: f64, at: DVec3| {
+        let highest = (2.0f64 / 3.0).sqrt() / std::f64::consts::TAU * long;
+        let waves = (at * std::f64::consts::TAU).map(f64::sin).element_sum();
+        up * (slope * highest.min(CLOUD_WAVES_LIMIT * radius) * waves)
+    };
     let from = anchor - carried.drift;
-    let meso = from / f64::from(sky.cloud_mesoscale_scale.max(1e-3));
-    let a = volume(CLOUD_MESO_TURN_A * meso);
+    let long = mesoscale / CLOUD_MESO_WAVES;
+    let waved = rise(CLOUD_MESO_SLOPE, long, CLOUD_MESO_TURN_B * (anchor / long));
+    let meso = (from + waved) / mesoscale;
+    let meso_at = CLOUD_MESO_TURN_A * meso;
+    let a = volume(meso_at);
     let b = volume(CLOUD_MESO_TURN_B * (meso * CLOUD_MESO_RATIO));
-    let groups = volume(from / f64::from(sky.cloud_weather_scale.max(1e-3)))[0];
+    let groups_at = CLOUD_TURN * (from + rise(CLOUD_GROUPS_SLOPE, mesoscale, meso_at));
+    let groups = volume(groups_at / f64::from(sky.cloud_weather_scale.max(1e-3)))[0];
 
     let across = sky.bottom_radius / sky.cloud_mesoscale_scale.max(1e-3);
     let meso_share = CLOUD_MESO_SHARE * smoothstep(1.0, 4.0, across);

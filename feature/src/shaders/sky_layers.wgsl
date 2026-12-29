@@ -306,14 +306,16 @@ fn sky_has_clouds(planet: vec4<f32>, layers: SkyLayersFrame) -> bool {
 // The period the planet's weather evolves over (s): its systems' lives and
 // drift repeat after it, so its phase wraps without a seam.
 const WEATHER_PERIOD_S: f32 = 2592000.0;
-// The mesoscale's two lookups (`clouds_common.wgsl`): turned apart (and
-// from the groups' axes), the second CLOUD_MESO_RATIO times finer, so the
-// noise never repeats in their sum.
+// The mesoscale's two lookups (`clouds_common.wgsl`): turned apart, the
+// second CLOUD_MESO_RATIO times finer, so the noise never repeats in their
+// sum.
 const CLOUD_MESO_TURN_A: mat3x3<f32> = mat3x3<f32>(0.0, 0.8, 0.6, -0.8, 0.36, -0.48, -0.6, -0.48, 0.64);
 const CLOUD_MESO_TURN_B: mat3x3<f32> = mat3x3<f32>(0.64, -0.6, 0.48, 0.48, 0.8, 0.36, -0.6, 0.0, 0.8);
 const CLOUD_MESO_RATIO: f32 = 1.618034;
 // The wisps' volume spans this many detail scales, so its repeat holds
-// 8^3 of the widest wisps, and is turned from the layer: seen from above, a
-// volume of few cells lying along it shows as a weave over the cloud tops.
+// 8^3 of the widest wisps.
 const CLOUD_DETAIL_TILE: f32 = 4.0;
-const CLOUD_DETAIL_TURN: mat3x3<f32> = CLOUD_MESO_TURN_B;
+// How the groups', the billows' and the wisps' volumes are turned from the
+// layer: seen from above, a volume lying along it shows as rows of the same
+// clouds, and one of few cells as a weave over their tops.
+const CLOUD_TURN: mat3x3<f32> = CLOUD_MESO_TURN_B;

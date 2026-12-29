@@ -47,7 +47,7 @@ fn from_planet(p: vec3<f32>) -> vec3<f32> {
 // Per km: the walk below is in km from the planet's centre.
 fn medium_extinction(x: vec3<f32>) -> f32 {
     if in_cirrus { return cirrus_depth(clouds, x, 0.0) / (2.0 * CIRRUS_HALF); }
-    return cloud_density(clouds, x, 0.0, true).x * clouds.extinction;
+    return cloud_density(clouds, x, 0.0, true).density * clouds.extinction;
 }
 
 // Where `ray` (km) meets the medium between the spheres of radii `inner` and

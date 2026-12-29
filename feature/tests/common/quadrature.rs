@@ -35,7 +35,7 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
     var far = 0.0;
     for (var i = 0u; i < POINTS; i++) {
         let t = (f32(id.x * POINTS + i) + 0.5) * part;
-        let density = cloud_density(clouds, o + ray.dir * t, 0.0, true).x;
+        let density = cloud_density(clouds, o + ray.dir * t, 0.0, true).density;
         sum += density;
         far += density * t;
     }
@@ -59,7 +59,7 @@ const WEATHER: &str = r#"
 fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
     clouds = cloud_layer_params(sky_frame.params, layers);
     let at = id.y * ROWS + id.x;
-    depth[at] = vec4<f32>(cloud_weather_at(clouds, rays[at].origin, 0.0), 0.0, 1.0);
+    depth[at] = vec4<f32>(cloud_weather_at(clouds, rays[at].origin, 0.0).xy, 0.0, 1.0);
 }
 "#;
 

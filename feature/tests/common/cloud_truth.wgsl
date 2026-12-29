@@ -31,7 +31,7 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
         let within = draw() < 0.3;
         let h = select(select(1.0, 0.0, view.y > 0.0), draw(), within);
         p = normalize(vec3<f32>(across.x, clouds.inner, across.y)) * (clouds.inner + h / clouds.inv_thickness);
-        if within && cloud_density(clouds, p, 0.0, true).x > 0.0 { continue; }
+        if within && cloud_density(clouds, p, 0.0, true).density > 0.0 { continue; }
         let walked = truth_walk(p, view, TRUTH_NEAR);
         p = walked.xyz;
         met = walked.w == 0.0;
@@ -42,9 +42,9 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
     // finer than the noise.
     let footprint = select(exp2(mix(-9.0, -1.0, draw())), 0.0, draw() < 0.5);
     let seen = cloud_density(clouds, p, footprint, true);
-    if seen.x <= 0.0 { return; }
+    if seen.density <= 0.0 { return; }
     let up = normalize(p);
-    let at = cloud_light_point(clouds, p, view, seen.x, seen.y, seen.zw);
+    let at = cloud_light_point(clouds, p, view, seen.density, seen.height, seen.weather);
     let sine = dot(up, toward_sun);
     let od = cloud_sun_depth(clouds, p, at, footprint, toward_sun, 0u, sine);
     let cos_theta = dot(view, toward_sun);
@@ -65,7 +65,7 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
     depth[row + 7u] = light.sun;
     depth[row + 8u] = light.sky;
     depth[row + 9u] = light.ground;
-    let octaves = cloud_sun_scattering(cos_theta, light_optical_depth(clouds, p, seen.zw, footprint, toward_sun));
+    let octaves = cloud_sun_scattering(cos_theta, light_optical_depth(clouds, p, seen.weather, footprint, toward_sun));
     let once = cloud_phase(cos_theta, 1.0) * vec2<f32>(light.lit, exp(-od));
     depth[row + 10u] = vec4<f32>(once, octaves, 1.0 + noise);
 }
