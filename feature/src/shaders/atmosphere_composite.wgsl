@@ -153,7 +153,7 @@ fn own_air(uv: vec2<f32>, d: vec3<f32>, limit: f32) -> Scattering {
 // a texel's clouds count only where their front is nearer than the
 // geometry.
 fn clouds_in_front(uv: vec2<f32>, d: vec3<f32>, distance: f32) -> vec4<f32> {
-    if !sky_has_clouds(frame.planet, layers) || layers.night.y <= 0.0 { return vec4<f32>(0.0); }
+    if !sky_has_clouds(frame.planet) || layers.night.y <= 0.0 { return vec4<f32>(0.0); }
     let size = vec2<i32>(textureDimensions(cloud_color));
     let at = uv * vec2<f32>(size) - 0.5;
     let base = vec2<i32>(floor(at));
