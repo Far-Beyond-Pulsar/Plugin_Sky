@@ -95,8 +95,10 @@ fn ground(up: [f64; 3]) -> Ground {
     };
     Ground {
         height: 200.0 + ridge,
-        wet: 0.3,
+        wet: 0.0,
         loose: 0.0,
+        soaks: 150.0,
+        moist: 0.5,
     }
 }
 

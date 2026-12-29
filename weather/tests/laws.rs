@@ -20,8 +20,10 @@ fn a_continent(up: [f64; 3]) -> Ground {
     let height = if east < 15.0 { 2500.0 } else { 300.0 };
     Ground {
         height,
-        wet: 0.1,
+        wet: 0.0,
         loose: 0.0,
+        soaks: 100.0,
+        moist: 0.1,
     }
 }
 
@@ -208,7 +210,7 @@ fn weather_goes_on_from_its_bytes() {
         weather.step(seconds);
     }
     let bytes = weather.write();
-    assert!(bytes.len() < 25 * weather.grid.cells(), "{}", bytes.len());
+    assert!(bytes.len() < 31 * weather.grid.cells(), "{}", bytes.len());
     let read =
         |bytes: &[u8]| Weather::read(bytes, Planet::earth(), Climate::default(), a_continent);
     let mut again = read(&bytes).expect("it is weather");
@@ -219,6 +221,16 @@ fn weather_goes_on_from_its_bytes() {
         let most = numbers.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
         assert!(most < 1.0e-4, "{most} of the planet's radius");
     }
+    let soils = |w: &Weather| -> Vec<f64> {
+        let cells = 0..w.grid.cells();
+        let soils = cells.map(|cell| *w.soil(w.grid.up(cell)));
+        soils
+            .flat_map(|s| [s.top[0], s.deep[0], s.snow[0]])
+            .collect()
+    };
+    let (was, is) = (soils(&weather), soils(&again));
+    assert!(was.iter().sum::<f64>() > 0.0);
+    assert!(was.iter().zip(&is).all(|(a, b)| (a - b).abs() < 0.01));
     for _ in 0..100 {
         weather.step(seconds);
         again.step(seconds);
@@ -265,6 +277,14 @@ fn weather_goes_on_in_smaller_cells() {
         "{} {}",
         cover(&fine),
         cover(&rough)
+    );
+    // Every coast begins as wet as the land behind it.
+    let wet = |w: &Weather| mean(w, &|cell| w.soil(w.grid.up(cell)).deep[0]);
+    assert!(
+        (wet(&fine) / wet(&rough) - 1.0).abs() < 0.1,
+        "{} {}",
+        wet(&fine),
+        wet(&rough)
     );
     // A day later it blows as hard as it does in the large cells.
     let day = |weather: &mut Weather| {
@@ -319,6 +339,47 @@ fn no_climate_breaks_it() {
             .fold(0.0, f64::max);
         assert!(fastest < 200.0, "{fastest} m/s in {climate:?}");
     }
+}
+
+/// Where the dry season leaves dust, rain ends it: wind lifts none from wet
+/// ground or through snow.
+#[test]
+fn rain_lays_the_dust() {
+    let sand = Ground {
+        height: 0.0,
+        wet: 0.0,
+        loose: 1.0,
+        soaks: 60.0,
+        moist: 0.0,
+    };
+    let climate = |water: f64| Climate {
+        substances: vec![
+            Substance {
+                source: Source::Blown {
+                    over: 2.0,
+                    lifts: 1.5e-3,
+                },
+                ..Substance::dust()
+            },
+            Substance {
+                holds: water,
+                ..Substance::water()
+            },
+        ],
+        ..Climate::default()
+    };
+    let lifted = |water: f64| {
+        let mut weather = Weather::new(10, Planet::earth(), climate(water), 4, |_| sand);
+        // All the water there is falls on it once.
+        weather.air.iter_mut().for_each(|air| air.cloud[1] = water);
+        let seconds = weather.longest_step();
+        while weather.seconds < 86_400.0 {
+            weather.step(seconds);
+        }
+        whole(&weather, |cell| weather.risen[cell][0]) / whole(&weather, |_| 1.0)
+    };
+    let (dry, wet) = (lifted(0.0), lifted(50.0));
+    assert!(dry > 1.0e-3 && wet < 0.3 * dry, "{wet} of {dry} kg/m²");
 }
 
 /// Every planet that has a name, and any that an author may write: the wind is
@@ -481,6 +542,7 @@ fn any_planet_an_author_writes_goes_on() {
                 low_at_warmest: times(climate.low_at_warmest),
                 low_at_coldest: times(climate.low_at_coldest),
                 warming_days: times(climate.warming_days),
+                loses: times(climate.loses),
                 ground_days: times(climate.ground_days),
                 aloft_days: times(climate.aloft_days),
                 below: Stream {
@@ -498,6 +560,9 @@ fn any_planet_an_author_writes_goes_on() {
             },
             ground: Ground {
                 loose: 1.0,
+                wet: times(0.5),
+                soaks: times(100.0),
+                moist: times(0.5),
                 ..earth.ground
             },
         };

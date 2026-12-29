@@ -173,6 +173,10 @@ struct Near {
     /// kg/m² of dust in the air, and what settles of it an hour.
     dust: f32,
     settles: f32,
+    /// The share of the ground that is soil, and what the weather left there.
+    land: f32,
+    soaked: f32,
+    lies: f32,
 }
 
 impl Near {
@@ -193,6 +197,9 @@ impl Near {
                 near.settles += deck.falls as f32;
             }
         }
+        let ground = weather.lies(cell);
+        near.land = ground.land as f32;
+        (near.soaked, near.lies) = (ground.wet as f32, ground.snow as f32);
         near.freezes = (freezes / wet.max(1.0e-12)) as f32;
         near.wet = (wet / sky.cover.max(0.1)) as f32;
         near
@@ -208,6 +215,10 @@ impl Near {
             freezes: self.freezes * self.wet * part,
             dust: self.dust * part,
             settles: self.settles * part,
+            land: self.land * part,
+            // The sea beside it says nothing of a coast.
+            soaked: self.soaked * self.land * part,
+            lies: self.lies * self.land * part,
         }
     }
 
@@ -221,8 +232,13 @@ impl Near {
             all.freezes += near.freezes;
             all.dust += near.dust;
             all.settles += near.settles;
+            all.land += near.land;
+            all.soaked += near.soaked;
+            all.lies += near.lies;
         }
         all.freezes /= all.wet.max(1.0e-12);
+        all.soaked /= all.land.max(1.0e-12);
+        all.lies /= all.land.max(1.0e-12);
         all
     }
 }
@@ -347,6 +363,8 @@ impl Seen {
             dust: near.dust,
             settles: near.settles / 3600.0,
             cover: cover as f32,
+            soaked: near.soaked,
+            lies: near.lies,
         }
     }
 }

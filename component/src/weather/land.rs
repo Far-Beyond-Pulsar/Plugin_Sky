@@ -23,20 +23,22 @@ const ROWS: u32 = 8;
 /// How far the middles of a planet and its sky, or its sea, may be from each
 /// other, as a share of its radius.
 const SAME_MIDDLE: f64 = 0.01;
-/// How wet land is that does not say what it is made of, at most.
-const PLAIN: f64 = 0.3;
+/// Rain that land takes which does not say what it is made of (kg/m²), and how
+/// full of that it begins, at most.
+const PLAIN: [f64; 2] = [100.0, 0.3];
 
-/// How wet and how loose the ground of a surface type is. None: it is no soil
+/// Rain that the ground of a surface type takes (kg/m²), how full of that it is
+/// before any weather, and how loose it is when it is dry. None: it is no soil
 /// that is known here.
-fn soil(surface: &str) -> Option<[f64; 2]> {
+fn soil(surface: &str) -> Option<[f64; 3]> {
     Some(match surface {
-        "grass" => [0.5, 0.0],
-        "mud" => [0.8, 0.0],
-        "dirt" => [0.3, 0.1],
-        "snow" | "ice" => [0.4, 0.0],
-        "sand" => [0.03, 1.0],
-        "gravel" => [0.05, 0.1],
-        "stone" => [0.05, 0.0],
+        "grass" => [150.0, 0.5, 0.0],
+        "mud" => [200.0, 0.9, 0.0],
+        "dirt" => [120.0, 0.4, 0.1],
+        "snow" | "ice" => [150.0, 0.5, 0.0],
+        "sand" => [60.0, 0.05, 1.0],
+        "gravel" => [30.0, 0.1, 0.1],
+        "stone" => [5.0, 0.2, 0.0],
         _ => return None,
     })
 }
@@ -173,7 +175,7 @@ impl Planets {
 struct Top {
     /// From the planet's middle, m.
     height: f64,
-    soil: Option<[f64; 2]>,
+    soil: Option<[f64; 3]>,
 }
 
 /// The ground of a planet, as it was asked for.
@@ -242,18 +244,25 @@ impl Tops {
         let level = under.sea.unwrap_or(self.radius);
         let ground = |top: &Option<Top>| {
             let height = top.map_or(0.0, |top| top.height);
-            let [wet, loose] = if !from_soil {
-                [else_.wet, else_.loose]
+            let ground = if !from_soil {
+                else_
             } else if height <= sea {
-                [Ground::SEA.wet, Ground::SEA.loose]
+                Ground::SEA
             } else {
-                let soil = top.and_then(|top| top.soil);
-                soil.unwrap_or([else_.wet.min(PLAIN), else_.loose])
+                let [takes, full] = PLAIN;
+                let plain = [takes, else_.wet.min(full), else_.loose];
+                let [soaks, moist, loose] = top.and_then(|top| top.soil).unwrap_or(plain);
+                Ground {
+                    wet: 0.0,
+                    loose,
+                    soaks,
+                    moist,
+                    ..else_
+                }
             };
             Ground {
                 height: (height - level).max(0.0),
-                wet,
-                loose,
+                ..ground
             }
         };
         let ways = areas().flat_map(|area| {
@@ -367,6 +376,8 @@ mod tests {
         height: 0.0,
         wet: 1.0,
         loose: 0.25,
+        soaks: 0.0,
+        moist: 0.0,
     };
 
     #[test]
@@ -396,18 +407,26 @@ mod tests {
         assert_eq!(land.at(back), Ground::SEA);
         let sand = land.at(beside);
         assert!((sand.height - 300.0).abs() < 1e-6, "{sand:?}");
-        let [wet, loose] = soil("sand").unwrap();
-        assert!((sand.wet - wet).abs() < 1e-9 && sand.loose == loose);
+        let is = |ground: Ground, [soaks, moist, loose]: [f64; 3]| {
+            let all = [
+                ground.soaks - soaks,
+                ground.moist - moist,
+                ground.loose - loose,
+            ];
+            assert!(all.iter().all(|off| off.abs() < 1e-9), "{ground:?}");
+            assert_eq!(ground.wet, 0.0);
+        };
+        is(sand, soil("sand").unwrap());
         // Nobody knows what granite is.
         let rock = land.at(top);
         assert!((rock.height - 4000.0).abs() < 1e-6, "{rock:?}");
-        assert!((rock.wet - PLAIN).abs() < 1e-9 && (rock.loose - ELSE.loose).abs() < 1e-9);
+        is(rock, [PLAIN[0], PLAIN[1], ELSE.loose]);
 
         // Without a sea its deep half is mud, and no lower than the planet is.
         let land = tops.land(&dry, ELSE, true).unwrap();
         let mud = land.at(back);
-        assert_eq!((mud.height, mud.loose), (0.0, 0.0));
-        assert!((mud.wet - soil("mud").unwrap()[0]).abs() < 1e-9);
+        assert_eq!(mud.height, 0.0);
+        is(mud, soil("mud").unwrap());
         // A flood leaves the rock.
         let flood = look(vec![sea(1000.0, false)]);
         let land = tops.land(&flood, ELSE, true).unwrap();

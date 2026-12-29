@@ -39,10 +39,21 @@ A wind in balance with its pressure (the second test of Williamson and others, 1
 
 - **Warmth.** The sun and the night sky pull the lower layer to a thickness by latitude: thin (warm) at the equator,
   thick (cold) at the poles. The winds that hold that slope are the jets.
+- **Loss of heat.** Air loses heat to space, and on Earth the clouds give it back as they form: 80 W/m² on average, the
+  heat of 2.7 mm of rain a day. `Climate::loses` is that at the warmest place, 120 W/m². It moves air from the upper to
+  the lower layer, which makes it colder. The sea keeps its own warmth and gives water to air that is colder than itself,
+  which becomes cloud there. One without the other does not do: with the loss alone the air was 15 to 25 K colder and it
+  rained 0.5 mm.
 - **The ground** stops the lower wind within days. Land gives less water than the sea. Mountains stand in the lower
   air's way, up to 1200 m of it, and the air over high ground holds less vapour: so it rains where the wind comes up
   to them, and less behind them. A cell has the mean of many places in it (`Land`), and the ground may change while
   the weather goes on (`Weather::lay`): the lower air then ends as high as before.
+- **The soil** (`Soil`) keeps what falls on it. Its top takes 5 mm, which sink within two days as far as there is room
+  below. What is below is a bucket (Manabe, 1969): it gives as much as a sea until it is less than three quarters full,
+  then less in proportion, and what it cannot take runs off and is gone. Snow lies, melts by 4 mm a day for each degree
+  over freezing, and gives a fifth of what wet ground does. Wind lifts dust only from ground that is neither wet on top
+  nor under snow. A planet begins with 5 mm of snow for each degree under freezing, 200 at most: a winter is longer than
+  weather takes to settle.
 - **What lies below** a planet without ground is not still. It streams in belts, and the lower wind is pulled to those
   streams instead of to rest. The streams are warm on one side and cold on the other, as far as the planet's turning
   holds that up (`Held`): the lower layer is pulled to that height too. A belt is a few cells wide, and the waves that
@@ -70,7 +81,7 @@ There are two patterns, each laid anew when it is as old as the planet's storms 
 goes from 0 to 1 and back in that time, and the other one is half of it behind. Air that goes round like a wheel brings
 its pattern along to within a sixth of a cell after half a turn, over all edges of the faces.
 
-It takes about 3 ms a step with 48 cells a side, and 8 of the 24 bytes a cell that are saved.
+It takes about 3 ms a step with 48 cells a side, and 8 of the 24 bytes a cell that are saved (30 where the planet has soil).
 
 ## What comes of it
 
@@ -78,17 +89,22 @@ It takes about 3 ms a step with 48 cells a side, and 8 of the 24 bytes a cell th
 
 | Latitude | Wind below, from the west | Wind above | Cover |
 |---|---|---|---|
-| 65 north | -9 m/s | -12 m/s | 0.50 |
-| 45 north | 0 | 20 | 0.33 |
-| 25 north | -3 | 11 | 0.11 |
-| Equator | -4 | -16 | 0.60 |
-| 25 south | -5 | 7 | 0.20 |
-| 45 south | 0 | 23 | 0.32 |
-| 65 south | -9 | -9 | 0.59 |
+| 65 north | -9 m/s | -11 m/s | 0.52 |
+| 45 north | 2 | 21 | 0.45 |
+| 25 north | -5 | 11 | 0.21 |
+| 5 north | -9 | -11 | 0.58 |
+| 5 south | -9 | -10 | 0.58 |
+| 25 south | -10 | 4 | 0.34 |
+| 45 south | 2 | 22 | 0.51 |
+| 65 south | -5 | -3 | 0.63 |
 
-Trade winds, jets, clear subtropics and cloudy storm tracks are where Earth has them. What is not like Earth: it
-rains 1.0 mm a day (Earth about 2.7), the upper wind at the equator blows from the east at 16 m/s, and the wind near
-the ground under the jets is weak (Earth has about 5 m/s from the west there).
+It rains 2.9 mm a day (Earth about 2.7), most of it in a narrow belt at the equator. Trade winds, jets, clear subtropics
+and cloudy storm tracks are where Earth has them. What is not like Earth: the upper wind at the equator blows from the
+east at 10 m/s, and the wind near the ground under the jets is weak (Earth has about 5 m/s from the west there).
+
+On the engine's voxel Earth, 40 days after 15 to settle, it rains 3.0 mm a day. Deserts come to lie beside the equator's
+belt, where the soil is empty at the end, and it is full under the belt and in the middle latitudes. Snow lies on land
+beyond about 60 degrees.
 
 ## Other planets
 
@@ -101,7 +117,7 @@ the ground under the jets is weak (Earth has about 5 m/s from the west there).
 | `methane` | Titan | Winds of 1 to 3 m/s, clouds and rain within 20 degrees of the equator, next to none at the poles |
 | `acid` | Venus | All the air goes round against the planet's turning, 92 m/s at the equator. Closed clouds within 30 degrees, 0.8 of the sky at the poles, where the real ones are closed by a haze that this has not |
 | `gas_giant` | Jupiter | A jet to the east of 56 m/s at the equator and 34 m/s above it, belts of 1 to 3 m/s elsewhere (Jupiter has 10 to 40), cloudy zones and clearer belts in three decks |
-| `one_face` | A planet that shows its sun one side | Air rises under the sun, clouds gather there, and the night side is clear |
+| `one_face` | A planet that shows its sun one side | Air rises under the sun, clouds gather there and rain 4 mm a day, and the night side is clear |
 
 A gas giant's belts are given from below, not found: what makes them on Jupiter is still argued about, and it is much
 finer than a cell here.
@@ -112,6 +128,7 @@ make winds that outrun a step, that step goes in parts.
 
 ## What it leaves out
 
+- Rivers and lakes: what runs off the land is gone. Snow does not make the land colder.
 - Heights within a layer: which clouds are deep comes from how full the air is, how it rises and how warm it is.
 - Clouds smaller than a cell. The cover of a cell is a share (Sundqvist's), and what shape that share has is for
   whoever draws it.

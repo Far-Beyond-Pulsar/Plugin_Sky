@@ -4,7 +4,7 @@
 //! where in it the game is ([`CLOCK_EVERY`]), and once a day of the weather
 //! ([`STATE_EVERY`]) all of it, in parts, since the machines of players round a
 //! little differently and weather makes much of little. Who joins late begins
-//! with that. All of it is some 220 KB.
+//! with that. All of it is some 330 KB, and 410 KB where the planet has soil.
 
 use std::sync::Arc;
 

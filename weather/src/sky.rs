@@ -65,7 +65,7 @@ impl Weather {
         let unstable = 0.065 * (colder - climate.colder_at(self.tops[cell]));
         // How much of its own heat what condenses has to give: 1 on a warm sea.
         let warm = (-0.065 * colder).exp();
-        let warmth = self.planet.warmest - colder - self.planet.lapse() * ground.height.max(0.0);
+        let warmth = self.planet.warmth(colder, ground);
 
         let mut sky = Sky {
             warmth,
@@ -107,7 +107,7 @@ impl Weather {
                     + deck.heap * form
                     + deck.tower * deep * warm.min(1.0).sqrt(),
                 falls,
-                snow: (0.5 * (substance.freezes - warmth) + 0.5).clamp(0.0, 1.0),
+                snow: substance.snows(warmth),
                 grows: (grows / (0.3 * scale)).clamp(-1.0, 1.0),
             };
             clear *= 1.0 - cover;
