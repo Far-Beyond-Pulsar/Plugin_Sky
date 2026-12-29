@@ -106,9 +106,8 @@ fn march_air(medium: SkyMedium, aerial_extra: f32, sun_lut: texture_2d<f32>, mul
         if segment.z > 0.5 {
             let n = normalize(eye + d * segment.y);
             let mu_s = dot(n, light_dir);
-            out.radiance += s.transmittance * energy
-                * sky_sun_transmittance_lut(p, sun_lut, lut_sampler, p.bottom_radius, mu_s)
-                * max(mu_s, 0.0) * p.ground_albedo / SKY_PI;
+            out.radiance += s.transmittance * energy * p.ground_albedo
+                * sky_ground_light(p, sun_lut, multi_lut, lut_sampler, mu_s);
         }
     }
     if segment.z > 0.5 { out.transmittance = vec3<f32>(0.0); }

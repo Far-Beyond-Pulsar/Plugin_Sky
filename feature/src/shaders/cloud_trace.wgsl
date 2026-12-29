@@ -203,18 +203,18 @@ struct CloudTrace {
 }
 
 // Irradiance / pi the planet's sunlit ground gives a surface facing down at
-// radius `r` under local up `up`: a flat Lambertian ground lit by each sun.
+// radius `r` under local up `up`: a flat Lambertian ground lit by each sun and its sky.
 fn cloud_ground_light(r: f32, up: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
     let p = sky_frame.params;
     var light = vec3<f32>(0.0);
     for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
         let base = i * 3u;
         let mu_s = dot(up, sky_frame.directional_lights[base].xyz);
-        light += sky_sun_transmittance_lut(p, transmittance_lut, lut_sampler, p.bottom_radius, mu_s)
-            * max(mu_s, 0.0) * sky_frame.directional_lights[base + 1u].rgb;
+        light += sky_ground_light(p, transmittance_lut, multi_scattering_lut, lut_sampler, mu_s)
+            * sky_frame.directional_lights[base + 1u].rgb;
     }
     let above = max(r / p.bottom_radius, 1.0);
-    return light * albedo / (SKY_PI * above * above);
+    return light * albedo / (above * above);
 }
 
 // How much more light the decks under deck `c` give back than the ground they

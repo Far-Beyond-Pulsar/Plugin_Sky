@@ -425,75 +425,207 @@ fn transmittance_lut_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     let o = vec3<f32>(0.0, r_mu.x, 0.0);
     let d = vec3<f32>(sqrt(max(1.0 - r_mu.y * r_mu.y, 0.0)), r_mu.y, 0.0);
     let length_top = max(ray_sphere(o, d, p.top_radius).y, 0.0);
+    // Steps grow away from where the ray is lowest, where the air is densest.
+    let lowest = clamp(-r_mu.x * r_mu.y, 0.0, length_top);
+    let before = sqrt(lowest / max(length_top, 1e-6));
+    let after = sqrt(1.0 - lowest / max(length_top, 1e-6));
     let steps = 40.0;
-    let dt = length_top / steps;
     var depth = vec3<f32>(0.0);
-    for (var i = 0.0; i < steps; i += 1.0) {
-        let x = o + d * (i + 0.5) * dt;
-        depth += medium_at(p, length(x) - p.bottom_radius).extinction * dt;
+    var mie = 0.0;
+    var t_prev = 0.0;
+    for (var i = 1.0; i <= steps; i += 1.0) {
+        let x = mix(-before, after, i / steps);
+        let t = min(lowest + sign(x) * x * x * length_top, length_top);
+        let height = length(o + d * 0.5 * (t_prev + t)) - p.bottom_radius;
+        depth += medium_at(p, height).extinction * (t - t_prev);
+        mie += exp(-max(height, 0.0) / p.mie_scale_height) * (t - t_prev);
+        t_prev = t;
     }
-    textureStore(transmittance_out, vec2<i32>(id.xy), vec4<f32>(exp(-depth), 1.0));
+    // Beside it the haze on the way, in kilometres of the ground's.
+    textureStore(transmittance_out, vec2<i32>(id.xy), vec4<f32>(exp(-depth), mie));
 }
 
-// Second-order scattering transfer (Hillaire's psi_ms): the light reaching
-// a point after any number of isotropic bounces, for a unit sun.
+// What haze sends on (`sky_sun_onwards_lut`) counts as not scattered, which is
+// all that matters for light scattered many times: the multiple scattering
+// LUT is built in this air, of the scattering that turns light and what stops
+// it.
+struct Turning {
+    scattering: vec3<f32>,
+    extinction: vec3<f32>,
+}
+
+fn turning_at(p: SkyMedium, r: f32) -> Turning {
+    let m = medium_at(p, r - p.bottom_radius);
+    let onwards = m.mie * p.mie_g;
+    return Turning(m.scattering - onwards, m.extinction - onwards);
+}
+
+fn sun_onwards(p: SkyMedium, r: f32, mu_s: f32) -> vec3<f32> {
+    return sky_sun_onwards_lut(p, transmittance_lut, lut_sampler, r, mu_s)[1];
+}
+
+// The sun cosine of the multiple scattering LUT's column `x`, and the radius
+// of its row `y`.
+fn multi_scattering_mu(x: u32) -> f32 {
+    return (f32(x) + 0.5) / MULTI_SCATTERING_SIZE * 2.0 - 1.0;
+}
+
+fn multi_scattering_radius(p: SkyMedium, y: u32) -> f32 {
+    let x = (f32(y) + 0.5) / MULTI_SCATTERING_SIZE;
+    return mix(p.bottom_radius, p.top_radius, x * x);
+}
+
+// Cells of a column of air from the ground to the top, thinnest at the ground.
+const COLUMN_CELLS: u32 = 96u;
+
+fn column_height(p: SkyMedium, cell: f32) -> f32 {
+    let x = cell / f32(COLUMN_CELLS);
+    return (p.top_radius - p.bottom_radius) * x * x;
+}
+
+// The light in deep air: in each column of the multiple scattering LUT the
+// mean radiance of the light the air has turned, for a unit sun, and in the
+// last row what of it falls on the ground (irradiance / pi). Light turned
+// many times diffuses: its flux F up runs from bright to dim against the air
+// between, F = -4 pi / (3 extinction) dJ/dz, and what a layer turns out of the
+// sun's light and does not absorb leaves it, dF/dz = scattering * sun -
+// 4 pi absorption * J. No light comes in at the top (F = 2 pi J) and the ground gives
+// back its albedo of what falls on it. The column is a chain of resistances,
+// solved exactly in one pass up and one down.
+@compute @workgroup_size(8)
+fn deep_light_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = u32(MULTI_SCATTERING_SIZE);
+    if lut_air.medium.enabled == 0u || id.x >= size || id.y > 0u { return; }
+    let p = lut_air.medium;
+    let mu_s = multi_scattering_mu(id.x);
+    let one = vec3<f32>(1.0);
+    // What the ground gives to the air: `given` less `taken` for each J above it.
+    let white = p.ground_albedo;
+    let ground_given = 2.0 * white * max(mu_s, 0.0) * sun_onwards(p, p.bottom_radius, mu_s) / (one + white);
+    let ground_taken = 2.0 * SKY_PI * (one - white) / (one + white);
+    // The same of all below each cell and the cell itself, and the resistance
+    // from its middle to the next one's.
+    var given: array<vec3<f32>, COLUMN_CELLS>;
+    var taken: array<vec3<f32>, COLUMN_CELLS>;
+    var resistance: array<vec3<f32>, COLUMN_CELLS>;
+    var below = vec3<f32>(0.0);
+    var g = ground_given;
+    var k = ground_taken;
+    for (var i = 0u; i < COLUMN_CELLS; i++) {
+        let low = column_height(p, f32(i));
+        let height = column_height(p, f32(i) + 1.0) - low;
+        let r = p.bottom_radius + low + 0.5 * height;
+        let air = turning_at(p, r);
+        let half = 3.0 / (8.0 * SKY_PI) * air.extinction * height;
+        let between = below + half;
+        if i > 0u { resistance[i - 1u] = between; }
+        let through = one / (one + k * between);
+        g = g * through + air.scattering * sun_onwards(p, r, mu_s) * height;
+        k = k * through + 4.0 * SKY_PI * (air.extinction - air.scattering) * height;
+        given[i] = g;
+        taken[i] = k;
+        below = half;
+    }
+    var light = g / (k + one / (below + 0.5 / SKY_PI));
+    given[COLUMN_CELLS - 1u] = light;
+    for (var i = COLUMN_CELLS - 1u; i > 0u; i--) {
+        light = (given[i - 1u] * resistance[i - 1u] + light) / (taken[i - 1u] * resistance[i - 1u] + one);
+        given[i - 1u] = light;
+    }
+    for (var y = 0u; y < size; y++) {
+        let height = multi_scattering_radius(p, y) - p.bottom_radius;
+        let cell = clamp(sqrt(height / (p.top_radius - p.bottom_radius)) * f32(COLUMN_CELLS) - 0.5,
+            0.0, f32(COLUMN_CELLS) - 1.001);
+        let at = u32(cell);
+        textureStore(multi_scattering_out, vec2<u32>(id.x, y),
+            vec4<f32>(mix(given[at], given[at + 1u], fract(cell)), 1.0));
+    }
+    let half = 3.0 / (8.0 * SKY_PI) * turning_at(p, p.bottom_radius).extinction * column_height(p, 1.0);
+    let up = (ground_given - ground_taken * light) / (one + ground_taken * half);
+    let falls = max(light + half * up - up / (2.0 * SKY_PI), vec3<f32>(0.0));
+    textureStore(multi_scattering_out, vec2<u32>(id.x, size), vec4<f32>(falls, 1.0));
+}
+
+// The most a sweep adds of the light that bounces on about a point: in thicker
+// air it leaves, and `deep_light_kernel` has it already.
+const MOST_BOUNCES: f32 = 2.0;
+
+// The light reaching a point after any number of bounces, for a unit sun:
+// what one sweep over all directions gathers from the sun and from the table
+// before it (`multi_scattering_lut`), and where that is not what the table
+// held, the rest bouncing on about the point (Hillaire's psi_ms). It runs twice,
+// first on the deep light: that is right where the air is thick, and each
+// sweep makes it so where the air is thin or ends. The last row gathers the
+// light on the ground.
 @compute @workgroup_size(8, 8)
 fn multi_scattering_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
-    if lut_air.medium.enabled == 0u || any(vec2<f32>(id.xy) >= vec2<f32>(MULTI_SCATTERING_SIZE)) { return; }
+    let size = u32(MULTI_SCATTERING_SIZE);
+    if lut_air.medium.enabled == 0u || id.x >= size || id.y > size { return; }
     let p = lut_air.medium;
-    let uv = (vec2<f32>(id.xy) + 0.5) / MULTI_SCATTERING_SIZE;
-    let mu_s = uv.x * 2.0 - 1.0;
-    let r = p.bottom_radius + clamp(uv.y, 0.002, 0.998) * (p.top_radius - p.bottom_radius);
+    let ground = id.y == size;
+    let mu_s = multi_scattering_mu(id.x);
+    let r = select(multi_scattering_radius(p, id.y), p.bottom_radius * 1.000001, ground);
     let o = vec3<f32>(0.0, r, 0.0);
     let sun = vec3<f32>(sqrt(max(1.0 - mu_s * mu_s, 0.0)), mu_s, 0.0);
     let directions = 64u;
-    var second = vec3<f32>(0.0);
-    var transfer = vec3<f32>(0.0);
+    // The mean over all directions, or over the sky as it falls on the
+    // ground: of the sun's and the table's light, and of an even light of one.
+    var gathered = vec3<f32>(0.0);
+    var bounced = vec3<f32>(0.0);
+    var falls = vec3<f32>(0.0);
+    var bounced_falls = vec3<f32>(0.0);
     for (var n = 0u; n < directions; n++) {
         // Fibonacci sphere.
         let z = 1.0 - (f32(n) + 0.5) * 2.0 / f32(directions);
         let a = f32(n) * 2.39996323;
         let s = sqrt(max(1.0 - z * z, 0.0));
         let d = vec3<f32>(s * cos(a), z, s * sin(a));
-        let ground = ray_sphere(o, d, p.bottom_radius);
-        let top = ray_sphere(o, d, p.top_radius);
-        var t_max = max(top.y, 0.0);
-        let hit = ground.x > 0.0;
-        if hit { t_max = ground.x; }
-        let steps = 20.0;
-        let dt = t_max / steps;
+        let segment = sky_segment(p, o, d, true);
+        let steps = 24.0;
         var throughput = vec3<f32>(1.0);
         var light = vec3<f32>(0.0);
         var bounce = vec3<f32>(0.0);
-        for (var i = 0.0; i < steps; i += 1.0) {
-            let x = o + d * (i + 0.5) * dt;
+        var t_prev = 0.0;
+        for (var i = 1.0; i <= steps; i += 1.0) {
+            let share = i / steps;
+            let t = segment.y * share * share * share;
+            let dt = t - t_prev;
+            let air = turning_at(p, length(o + d * (t_prev + 0.5 * dt)));
+            let x = o + d * (t_prev + sky_step_depth(air.extinction, dt));
             let rx = length(x);
-            let m = medium_at(p, rx - p.bottom_radius);
-            let step_t = exp(-m.extinction * dt);
-            let integral = (vec3<f32>(1.0) - step_t) / max(m.extinction, vec3<f32>(1e-7));
-            let lit = sky_sun_transmittance_lut(p, transmittance_lut, lut_sampler, rx, dot(x / rx, sun));
-            light += throughput * m.scattering * lit / (4.0 * SKY_PI) * integral;
-            bounce += throughput * m.scattering * integral;
+            let mu_x = dot(x / rx, sun);
+            let step_t = exp(-air.extinction * dt);
+            let turned = throughput * air.scattering
+                * (vec3<f32>(1.0) - step_t) / max(air.extinction, vec3<f32>(1e-7));
+            light += turned * (sun_onwards(p, rx, mu_x) / (4.0 * SKY_PI)
+                + sky_multi_scattering_lut(p, multi_scattering_lut, lut_sampler, rx, mu_x));
+            bounce += turned;
             throughput *= step_t;
+            t_prev = t;
         }
-        if hit {
-            let x = o + d * t_max;
-            let n_ground = normalize(x);
-            let lit = sky_sun_transmittance_lut(p, transmittance_lut, lut_sampler, p.bottom_radius, dot(n_ground, sun));
-            light += throughput * lit * max(dot(n_ground, sun), 0.0) * p.ground_albedo / SKY_PI;
+        if segment.z > 0.5 {
+            let mu_x = dot(normalize(o + d * segment.y), sun);
+            let back = throughput * p.ground_albedo;
+            light += back * sky_ground_light(p, transmittance_lut, multi_scattering_lut, lut_sampler, mu_x);
+            bounce += back;
         }
         // Uniform phase over the sphere: each direction weighs 1 / count.
-        second += light / f32(directions);
-        transfer += bounce / f32(directions);
+        gathered += light / f32(directions);
+        bounced += bounce / f32(directions);
+        falls += light * max(z, 0.0) * 4.0 / f32(directions);
+        bounced_falls += bounce * max(z, 0.0) * 4.0 / f32(directions);
     }
-    let psi = second / max(vec3<f32>(1.0) - transfer, vec3<f32>(1e-3));
-    textureStore(multi_scattering_out, vec2<i32>(id.xy), vec4<f32>(psi, 1.0));
+    let held = sky_multi_scattering_lut(p, multi_scattering_lut, lut_sampler, r, mu_s);
+    let more = (gathered - held) * min(vec3<f32>(1.0) / max(vec3<f32>(1.0) - bounced, vec3<f32>(1e-3)),
+        vec3<f32>(MOST_BOUNCES));
+    let light = select(held + more, falls + more * bounced_falls, ground);
+    textureStore(multi_scattering_out, vec2<i32>(id.xy), vec4<f32>(max(light, vec3<f32>(0.0)), 1.0));
 }
 
 // The sky's radiance along `d` from `o` (planet-relative, inside the air)
 // for a unit sun towards `sun`: the air's scattering and, where `d` meets
 // the planet's analytic ground (where no geometry draws it), the
-// Lambertian ground lit by the sun, through the air. The sky-view LUT and
+// Lambertian ground lit by the sun and the air, through the air. The sky-view LUT and
 // the radiance table are both this, so a ray's sky is the drawn sky.
 fn sky_along(o: vec3<f32>, d: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     let p = frame.params;
@@ -504,8 +636,8 @@ fn sky_along(o: vec3<f32>, d: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     if segment.z > 0.5 {
         let n = normalize(o + d * segment.y);
         let mu_s = dot(n, sun);
-        radiance += s.transmittance * sun_transmittance(p.bottom_radius, mu_s)
-            * max(mu_s, 0.0) * p.ground_albedo / SKY_PI;
+        radiance += s.transmittance * p.ground_albedo
+            * sky_ground_light(p, transmittance_lut, multi_scattering_lut, lut_sampler, mu_s);
     }
     return radiance;
 }
