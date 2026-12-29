@@ -16,7 +16,7 @@ use crate::weather::{Planet, Weather};
 const STIRRED: f64 = 1000.0;
 /// Of the warmth of a day, what goes into drying soil that is wet all through,
 /// and what a closed sky keeps away by day and holds back by night.
-const DRIES: f64 = 0.5;
+const DRIES: f64 = 0.3;
 const UNDER_CLOUD: f64 = 0.7;
 /// Hours in which the air that warm ground stirs gets deep enough for towers.
 const DEEPENS: f64 = 3.0;
@@ -74,9 +74,12 @@ impl Day {
     /// The same moment, some way on from `was`. A sun that goes round the other
     /// way than the planet's turning has it makes its mornings evenings.
     pub fn after(self, was: &Self) -> Self {
-        // Less is no movement, and more is another time.
-        const MOVES: std::ops::Range<f64> = 1.0e-7..0.5;
-        let past = dot(self.axis, cross(self.sun, was.sun));
+        // Radians in a frame. Less is no movement, and more is another time: a
+        // day that is over in four seconds goes slower.
+        const MOVES: std::ops::Range<f64> = 1.0e-7..0.03;
+        let across = |v: V3| sub(v, scale(self.axis, dot(self.axis, v)));
+        let (now, before) = (across(self.sun), across(was.sun));
+        let past = dot(self.axis, cross(now, before)).atan2(dot(now, before));
         let later = if MOVES.contains(&past.abs()) {
             past.signum()
         } else {
@@ -126,26 +129,31 @@ impl Day {
 
 /// Of what cold air cannot hold any more, the share that stays in it as mist.
 /// The rest is dew.
-const STAYS: f64 = 0.15;
+const STAYS: f64 = 0.3;
 /// m/s of the lower air's wind that mixes most mist into the drier air above.
 const MIXES: f64 = 10.0;
 /// How much nearer to full the air in low, sheltered land is than in the mean
 /// of the country, as a power of e: cold air and water gather there.
-const GATHERS: f64 = 0.1;
+const GATHERS: f64 = 0.04;
 
 /// The dampness near the ground at an hour that is `warmer` than the mean of its
-/// day (K), and the mist in its low land, kg/m³. In the mean it is so `damp` with what the
-/// air holds less by the share `each_degree` with each degree less, of which
-/// `mists` kg/m³ hang in it where there would be e times too much.
-pub fn at_hour([damp, each_degree, mists]: [f64; 3], warmer: f64, wind: f64) -> (f64, f64) {
+/// day (K), and so much `in_gaps` of the clouds, and the mist in the low land,
+/// kg/m³. In the mean it is so `damp` with what the air holds less by the share
+/// `each_degree` with each degree less, of which `mists` kg/m³ hang in it where
+/// there would be e times too much.
+pub fn at_hour(
+    [damp, each_degree, mists]: [f64; 3],
+    [warmer, in_gaps]: [f64; 2],
+    wind: f64,
+) -> (f64, f64) {
     if damp <= 0.0 {
         return (0.0, 0.0);
     }
-    let over = damp.ln() - each_degree * warmer;
+    let over = |warmer: f64| damp.ln() - each_degree * warmer;
     let calm = (-(wind / MIXES).powi(2)).exp();
     (
-        over.exp().min(1.0),
-        mists * (over + GATHERS).max(0.0) * calm,
+        over(warmer).exp().min(1.0),
+        mists * (over(in_gaps) + GATHERS).max(0.0) * calm,
     )
 }
 
@@ -184,16 +192,17 @@ impl Swung {
 
 impl Weather {
     /// K by which the ground of `cell` gets warmer by day and colder by night
-    /// where the sun is overhead at noon: less where it is wet, or under
-    /// clouds, and nothing at sea.
-    pub fn swings(&self, cell: usize) -> f64 {
+    /// where the sun is overhead at noon, in the mean and in the gaps of its
+    /// clouds: less where it is wet, and nothing at sea.
+    pub fn swings(&self, cell: usize) -> [f64; 2] {
         let ground = &self.ground[cell];
         let dry = 1.0 - ground.wet;
         if dry <= 0.0 || self.climate.swings == 0.0 {
-            return 0.0;
+            return [0.0; 2];
         }
         let dries = 1.0 - DRIES * self.soil[cell].gives_now(ground);
-        self.climate.swings * dry * dries * (1.0 - UNDER_CLOUD * self.cover(cell))
+        let clear = self.climate.swings * dry * dries;
+        [clear * (1.0 - UNDER_CLOUD * self.cover(cell)), clear]
     }
 
     /// K that the air which the warm ground of `cell` stirs is warmer than in
@@ -210,7 +219,7 @@ impl Weather {
             return;
         };
         let now: Vec<f64> = (0..self.grid.cells())
-            .map(|cell| self.swings(cell) * day.warmer(self.grid.up[cell]))
+            .map(|cell| self.swings(cell)[0] * day.warmer(self.grid.up[cell]))
             .collect();
         let swung = &mut self.swung;
         if swung.was.len() != now.len() {

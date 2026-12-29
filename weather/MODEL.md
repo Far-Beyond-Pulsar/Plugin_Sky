@@ -78,7 +78,7 @@ The ground is as warm as heat that goes down into it leaves it. For a wave of su
 of its length late, and smaller the quicker it is. `Day` has the two slowest waves of a day's sunshine, for any latitude
 and season: warmest at a quarter past two, coldest a little before the sun rises. A test computes the ground layer by
 layer and is within 0.07 of a swing that goes from -0.47 to 0.63. `Climate::swings` is how many degrees one is. Soil that
-is wet through takes half of it, a closed sky 0.7, and the sea all.
+is wet through takes 0.3 of it, a closed sky 0.7, and the sea all.
 
 - **The air** gets as much warmer up to 1000 m. It is lifted between the layers by what the ground changed since the last
   step, so a day leaves nothing behind, and a sun that stands still does nothing.
@@ -86,19 +86,21 @@ is wet through takes half of it, a closed sky 0.7, and the sea all.
 - **Towers.** The air that warm ground stirs gets deeper for hours (3 of them). What rises in it gets 0.4 as much colder
   than the air around as the ground is warmer, so it becomes cloud sooner, and a tower rains out up to five times as fast
   as a sheet. It brings down gusts, which lift dust.
-- **Mist** is what the night makes too cold for its vapour. The heat of that slows the cooling, 15 % of it stays in the
-  air, and wind mixes it away. Low land is a tenth damper than the country's mean.
+- **Mist** is what the night makes too cold for its vapour. The heat of that slows the cooling, 30 % of it stays in the
+  air, and wind mixes it away. It forms under the gaps of the clouds, where the ground cools as under a clear sky, and in
+  low land, which is 4 % damper than the country's mean.
 
 `examples/day.rs`, 24 cells a side, 8 days, mm of rain a day:
 
 | Hour | Land to 30 degrees | Land from 24 to 64 degrees | Sea to 30 degrees | Land with mist |
 |---|---|---|---|---|
-| 5 | 4.5 | 1.0 | 4.6 | 9 % and 6 % |
-| 9 | 4.1 | 0.7 | 4.6 | 0 |
-| 12 | 4.9 | 0.8 | 4.7 | 0 |
-| 15 | 6.5 | 1.1 | 4.4 | 0 |
-| 17 | 5.5 | 1.2 | 4.2 | 0 |
-| 20 | 3.8 | 1.0 | 4.2 | 0 |
+| 5 | 4.6 | 1.0 | 4.5 | 17 % and 17 % |
+| 7 | 4.4 | 0.8 | 4.6 | 4 % and 4 % |
+| 9 | 4.0 | 0.7 | 4.6 | 0 |
+| 12 | 5.1 | 0.7 | 4.6 | 0 |
+| 15 | 7.2 | 1.2 | 4.3 | 0 |
+| 17 | 5.9 | 1.3 | 4.1 | 0 |
+| 20 | 3.9 | 1.0 | 4.1 | 0 |
 
 Over 30 days it rains 2.1 mm a day on land with these hours and 2.0 without, and 2.8 at sea with both.
 

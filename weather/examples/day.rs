@@ -49,13 +49,15 @@ fn main() {
             let hour = (12.0 + east.to_degrees() / 15.0).rem_euclid(24.0) as usize;
             let sky = weather.sky(cell);
             let of = &mut hours[hour.min(23)][usize::from(weather.ground(cell).wet > 0.0)];
-            let off = day.map_or(0.0, |day| weather.swings(cell) * day.warmer(up));
+            let off = day.map_or([0.0; 2], |day| {
+                weather.swings(cell).map(|swing| swing * day.warmer(up))
+            });
             let wind = sky.wind[0].iter().map(|v| v * v).sum::<f64>().sqrt();
             let (_, mist) = at_hour([sky.damp, sky.each_degree, sky.mists], off, wind);
             for (sum, v) in of.iter_mut().zip([
                 sky.decks[0].falls * 24.0,
                 sky.cover,
-                off,
+                off[0],
                 weather.air[cell].thick[0],
                 1.0,
                 f64::from(mist > 2.0e-5),

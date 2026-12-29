@@ -710,6 +710,11 @@ fn a_sun_that_goes_back_has_its_mornings_in_the_west() {
     assert_eq!(now.after(&before), now);
     let back = before.after(&now);
     assert!(before.warmer(up) > 0.5 && back.warmer(up) < 0.1);
+    // One that is set to another hour did not go there, however near to the
+    // other side of the planet that is.
+    let set = sun_at(0.0, 0.70 + PI - 0.1);
+    assert_eq!(set.after(&before), set);
+    assert_eq!(before.after(&set), before);
     // One that stands still goes on as it did.
     assert_eq!(before.after(&back), back);
 }
@@ -717,14 +722,15 @@ fn a_sun_that_goes_back_has_its_mornings_in_the_west() {
 /// Mist comes before the sun does, in damp and calm air, and the day has none.
 #[test]
 fn mist_is_there_at_dawn() {
-    let mist = |damp: f64, warmer: f64, wind: f64| at_hour([damp, 0.065, 6.0e-4], warmer, wind).1;
+    let mist =
+        |damp: f64, warmer: f64, wind: f64| at_hour([damp, 0.065, 6.0e-4], [warmer; 2], wind).1;
     // One sees 100 m to 1 km through it: 0.02 to 0.2 g in a cubic metre.
     assert!((2.0e-5..2.0e-4).contains(&mist(0.85, -5.0, 3.0)));
     assert_eq!(mist(0.85, 5.0, 3.0), 0.0);
     assert_eq!(mist(0.6, -5.0, 3.0), 0.0);
     assert!(mist(0.85, -5.0, 20.0) < 0.05 * mist(0.85, -5.0, 3.0));
-    assert_eq!(at_hour([0.0, 0.065, 6.0e-4], -20.0, 0.0), (0.0, 0.0));
-    let damp = |warmer: f64| at_hour([0.6, 0.065, 6.0e-4], warmer, 3.0).0;
+    assert_eq!(at_hour([0.0, 0.065, 6.0e-4], [-20.0; 2], 0.0), (0.0, 0.0));
+    let damp = |warmer: f64| at_hour([0.6, 0.065, 6.0e-4], [warmer; 2], 3.0).0;
     assert!((damp(0.0) - 0.6).abs() < 1.0e-12 && damp(-5.0) > 0.8 && damp(5.0) < 0.45);
 }
 

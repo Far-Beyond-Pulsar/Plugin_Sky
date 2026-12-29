@@ -29,8 +29,9 @@ pub struct Sky {
     pub each_degree: f64,
     pub mists: f64,
     /// K by which the hour makes the ground warmer and colder than `warmth`,
-    /// which is the mean of a day ([`Day::warmer`](crate::Day::warmer)).
-    pub swings: f64,
+    /// which is the mean of a day ([`Day::warmer`](crate::Day::warmer)), and as
+    /// much in the gaps of the clouds.
+    pub swings: [f64; 2],
     /// m/s, in the planet's axes: near the ground, and where high clouds are.
     pub wind: [V3; 2],
 }
@@ -188,6 +189,8 @@ impl Weather {
                 thin *= (-(falls + grows.max(0.0)) / (0.5 * scale)).exp() * (1.0 - 0.3 * hidden);
             }
         }
+        // It forms under the open sky.
+        sky.mists *= clear;
         sky.cover = 1.0 - clear;
         sky.high = 1.0 - thin;
         sky

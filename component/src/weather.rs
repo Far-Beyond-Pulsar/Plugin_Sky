@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use editor_task_queue::{ServiceDescription, ServiceHandle, TaskContext, ThreadRole};
-use glam::{DVec3, Vec3};
+use glam::{DVec2, DVec3, Vec2, Vec3};
 use helio_pass_sky::weather_map::{Faces, Fine, Region, WeatherMap, shown};
 use parking_lot::{Condvar, Mutex};
 use pulsar_class::replication::has_authority;
@@ -172,7 +172,7 @@ struct Near {
     /// How the hours of a day change that ([`weather_sim::Sky`]).
     each_degree: f32,
     mists: f32,
-    swings: f32,
+    swings: Vec2,
     /// m/s, in the world's axes.
     wind: Vec3,
     /// kg/m² an hour that fall under each share of the sky that is hidden, as
@@ -199,7 +199,7 @@ impl Near {
             damp: sky.damp as f32,
             each_degree: sky.each_degree as f32,
             mists: sky.mists as f32,
-            swings: sky.swings as f32,
+            swings: DVec2::from_array(sky.swings).as_vec2(),
             wind: DVec3::from_array(sky.wind[0]).as_vec3(),
             warmth: (sky.warmth + weather.planet.lapse() * weather.ground(cell).height.max(0.0))
                 as f32,
@@ -393,13 +393,13 @@ impl Seen {
         );
         // The hour is that of now, however long ago the weather was computed.
         let shares = self.day.map_or(0.0, |day| day.warmer(up.to_array()));
-        let warmer = shares * f64::from(near.swings);
+        let warmer = near.swings.as_dvec2() * shares;
         let (damp, mist) = at_hour(
             [near.damp, near.each_degree, near.mists].map(f64::from),
-            warmer,
+            warmer.to_array(),
             f64::from(near.wind.length()),
         );
-        let warmth = near.warmth + warmer as f32 - self.span.lapse * height as f32;
+        let warmth = near.warmth + warmer.x as f32 - self.span.lapse * height as f32;
         let snows = (0.5 * (near.freezes - warmth) + 0.5).clamp(0.0, 1.0);
         // kg/m² of water are mm, and those of all else are taken as water.
         let falls = near.wet * cover as f32 * 0.001 / 3600.0;
@@ -825,7 +825,8 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
         };
         let day = asked.day(sun);
         weather.day = match (day, &weather.day) {
-            (Some(day), Some(was)) => Some(day.after(was)),
+            // In the editor it is set, and does not go.
+            (Some(day), Some(was)) if plays => Some(day.after(was)),
             (day, _) => day,
         };
         if comes {
