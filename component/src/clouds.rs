@@ -167,13 +167,13 @@ impl Sky {
     }
 
     /// The clouds at a point ([`Self::point`]) with `changes`: how much of the
-    /// sky they hide, and their form.
+    /// sky they hide, and what they are without them.
     fn at<'a>(
         &self,
         carried: &Carried,
         changes: impl Iterator<Item = &'a Change>,
         point: DVec3,
-    ) -> (f64, f32) {
+    ) -> (f64, weather::Weather) {
         let regions = self.weather.as_ref().map(Seen::regions);
         let weather = weather::over(&self.row, carried, regions, point);
         let near = changes.map(|change| {
@@ -181,7 +181,7 @@ impl Sky {
             (away as f32, change.amount as f32)
         });
         let cover = changes::changed(weather.cover, near);
-        (f64::from(cover), weather.kind)
+        (f64::from(cover), weather)
     }
 
     /// The wind blows straight on and the layer is round.
@@ -214,12 +214,12 @@ impl Sky {
             let point = middle + (right * cos + ahead * sin) * (share * change.radius);
             let others = clouds.changes.iter().enumerate();
             let others = others.filter_map(|(i, other)| (Some(i) != index).then_some(other));
-            let (without, kind) = self.at(&clouds.carried, others, point);
+            let (without, whole) = self.at(&clouds.carried, others, point);
             let weight = inside(share);
             let with = [(share as f32, change.amount as f32)];
             cover += f64::from(changes::changed(without as f32, with.into_iter())) * weight;
-            most += without * weight * self.full(1.0, kind);
-            room += (1.0 - without) * weight * self.full(1.0, kind);
+            most += without * weight * self.full(1.0, whole.kind);
+            room += (1.0 - without) * weight * self.full(1.0, whole.kind);
             all += weight;
         }
         // The mean of `inside` over a disc is a third.
@@ -326,9 +326,9 @@ pub fn rain(world: &World, place: DVec3) -> f64 {
         return 0.0;
     };
     let point = sky.point(place);
-    let (cover, _) = sky.at(&clouds.carried, clouds.changes.iter(), point);
+    let (cover, whole) = sky.at(&clouds.carried, clouds.changes.iter(), point);
     if let Some(weather) = &sky.weather {
-        let near = weather.near(point.normalize(), sky.height(place), cover);
+        let near = weather.near(point.normalize(), sky.height(place), (cover, whole.around));
         return f64::from(near.rain + near.snow);
     }
     let past = (cover - sky.rain_from) / (1.0 - sky.rain_from).max(1e-3);
@@ -349,8 +349,8 @@ pub fn weather_at(world: &World, places: &[DVec3], into: &mut Vec<Option<Weather
         let weather = sky.weather.as_ref()?;
         let clouds = world.get::<CloudsInPlay>(sky.instance).unwrap_or(&none);
         let point = sky.point(*place);
-        let (cover, _) = sky.at(&clouds.carried, clouds.changes.iter(), point);
-        let mut near = weather.near(point.normalize(), sky.height(*place), cover);
+        let (cover, whole) = sky.at(&clouds.carried, clouds.changes.iter(), point);
+        let mut near = weather.near(point.normalize(), sky.height(*place), (cover, whole.around));
         if !sky.is_under(*place) {
             (near.rain, near.snow, near.cover) = (0.0, 0.0, 0.0);
         }

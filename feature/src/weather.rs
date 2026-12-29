@@ -10,6 +10,7 @@ use std::f32::consts::PI;
 
 use glam::{DMat3, DVec3, Mat3, Quat, Vec3};
 
+use crate::volume::{volume, FIELD};
 use crate::weather_map::{Region, WeatherMap};
 use crate::AtmosphereRow;
 
@@ -37,10 +38,6 @@ pub const WEATHER_PERIOD_S: f64 = 2_592_000.0;
 /// How much faster the wind blows where clouds are than near the ground
 /// (`atmosphere_luts.wgsl`).
 pub const WIND_ALOFT: f32 = 4.0;
-/// Texels along a side of the weather's volume.
-const TEXELS: i32 = 64;
-/// The mean and spread of the volume's fractal noise, and of its cells.
-const FIELD: [f32; 4] = [0.5, 0.0919, 0.5189, 0.1356];
 
 /// Where the wind has carried a sky's clouds, and its planet's weather.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -56,6 +53,9 @@ pub struct Carried {
 pub struct Weather {
     /// How likely a cloud is there: 0 a clear sky, 1 clouds without gaps.
     pub cover: f32,
+    /// The mean of that over the country round it, whose clouds have their gaps
+    /// and edges here and there.
+    pub around: f32,
     /// Their form: 0 a flat sheet, 1 heaps that fill the layer.
     pub kind: f32,
 }
@@ -74,6 +74,7 @@ pub fn over(
     if sky.clouds_enabled == 0 || sky.cloud_coverage <= 0.0 {
         return Weather {
             cover: 0.0,
+            around: 0.0,
             kind: mean_kind,
         };
     }
@@ -124,8 +125,12 @@ pub fn over(
         .clamp(-CLOUD_SHARE_LIMIT, CLOUD_SHARE_LIMIT);
     let s = CLOUD_EDGE * spread.sqrt();
     let x = 1.6 * (q - mean) / s + (sigma / s) * share;
+    // The mean of `cover` over all that the field is, which is spread like a bell.
+    let mean_share = share / CLOUD_EDGE.hypot(1.0);
+    let logistic = |x: f32| 1.0 / (1.0 + (-x.clamp(-30.0, 30.0)).exp());
     Weather {
-        cover: 1.0 / (1.0 + (-x.clamp(-30.0, 30.0)).exp()),
+        cover: logistic(x),
+        around: logistic(mean_share),
         kind: (mean_kind + (planet.regime - 0.5) * CLOUD_REGIME_SPAN + (groups - noise_mean) * 0.6)
             .clamp(0.0, 1.0),
     }
@@ -136,7 +141,7 @@ fn logit(p: f32) -> f32 {
     (q / (1.0 - q)).ln()
 }
 
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
+pub(crate) fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
@@ -145,87 +150,34 @@ fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-// ── The weather's volume (`cloud_noise.wgsl`) ───────────────────────────────
+// ── Noise ───────────────────────────────────────────────────────────────────
 
-/// Its fractal noise and its cells at `p`, as its texture is sampled there: it
-/// repeats, and blends the eight texels round `p`.
-fn volume(p: DVec3) -> [f32; 2] {
-    let texel = (p - p.floor()) * f64::from(TEXELS) - 0.5;
-    let first = texel.floor().as_ivec3();
-    let [x, y, z] = (texel - texel.floor()).as_vec3().to_array();
-    let mut out = [0.0; 2];
-    for k in 0..8 {
-        let o = [k & 1, (k >> 1) & 1, (k >> 2) & 1];
-        let weight = |o: i32, t: f32| if o == 1 { t } else { 1.0 - t };
-        let weight = weight(o[0], x) * weight(o[1], y) * weight(o[2], z);
-        let at = [first.x + o[0], first.y + o[1], first.z + o[2]];
-        let value = volume_texel(at.map(|v| v.rem_euclid(TEXELS)));
-        for (out, value) in out.iter_mut().zip(value) {
-            *out += weight * value;
-        }
-    }
-    out
+/// Which way a lattice cell rises, from its random number.
+pub(crate) fn slope(random: Vec3) -> Vec3 {
+    (random * 2.0 - 1.0 + 1e-4).normalize()
 }
 
-/// `weather_kernel`, as eight bits hold it.
-fn volume_texel(id: [i32; 3]) -> [f32; 2] {
-    let t = Vec3::from_array(id.map(|v| (v as f32 + 0.5) / TEXELS as f32));
-    let cells = worley(t * 4.0, 4, 23) * 0.75 + worley(t * 8.0, 8, 29) * 0.25;
-    [perlin_fbm(t, 4, 4, 11), cells].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0)
-}
-
-fn lattice_random(cell: [i32; 3], period: i32, seed: u32) -> Vec3 {
-    let [x, y, z] = cell.map(|v| v.rem_euclid(period) as u32);
-    let add = |v: u32, by: u32| v.wrapping_add(seed.wrapping_mul(by));
-    unit(hash3([add(x, 1), add(y, 7), add(z, 13)]))
-}
-
-fn perlin(p: Vec3, period: i32, seed: u32) -> f32 {
-    gradients(p, |cell| lattice_random(cell, period, seed))
-}
-
-/// Gradient noise, about -1..1, from a random number of each lattice cell.
-fn gradients(p: Vec3, random: impl Fn([i32; 3]) -> Vec3) -> f32 {
+/// Gradient noise, about -1..1, from the [`slope`] of each lattice cell.
+pub(crate) fn gradients(p: Vec3, slope: impl Fn([i32; 3]) -> Vec3) -> f32 {
     let i = p.floor().as_ivec3();
     let f = p - p.floor();
     let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
     let corner = |k: i32| {
         let o = [k & 1, (k >> 1) & 1, (k >> 2) & 1];
-        let g = random([i.x + o[0], i.y + o[1], i.z + o[2]]) * 2.0 - 1.0 + 1e-4;
-        g.normalize().dot(f - Vec3::from_array(o.map(|v| v as f32)))
+        slope([i.x + o[0], i.y + o[1], i.z + o[2]]).dot(f - Vec3::from_array(o.map(|v| v as f32)))
     };
     let edge = |k| lerp(corner(k), corner(k + 1), u.x);
     let face = |k| lerp(edge(k), edge(k + 2), u.y);
     lerp(face(0), face(4), u.z) * 1.6
 }
 
-fn worley(p: Vec3, period: i32, seed: u32) -> f32 {
-    let i = p.floor().as_ivec3();
-    let f = p - p.floor();
-    let nearest = around([i.x, i.y, i.z])
-        .map(|(o, cell)| (o + lattice_random(cell, period, seed)).distance_squared(f))
-        .fold(1e9, f32::min);
-    nearest.sqrt().min(1.0)
-}
-
 /// A cell and the 26 round it, each with where it is from the first.
-fn around(cell: [i32; 3]) -> impl Iterator<Item = (Vec3, [i32; 3])> {
+pub(crate) fn around(cell: [i32; 3]) -> impl Iterator<Item = (Vec3, [i32; 3])> {
     (0..27).map(move |k| {
         let o = [k % 3 - 1, (k / 3) % 3 - 1, k / 9 - 1];
         let at = [cell[0] + o[0], cell[1] + o[1], cell[2] + o[2]];
         (Vec3::from_array(o.map(|v| v as f32)), at)
     })
-}
-
-fn perlin_fbm(t: Vec3, cells: i32, octaves: u32, seed: u32) -> f32 {
-    let (mut sum, mut total, mut amplitude, mut n) = (0.0, 0.0, 0.5, cells);
-    for octave in 0..octaves {
-        sum += perlin(t * n as f32, n, seed + octave) * amplitude;
-        total += amplitude;
-        amplitude *= 0.5;
-        n *= 2;
-    }
-    (sum / total * 0.5 + 0.5).clamp(0.0, 1.0)
 }
 
 // ── The planet's weather (`cloud_planet_weather.wgsl`) ──────────────────────
@@ -426,7 +378,7 @@ fn weather_at(w: &Planet, n: Vec3, tropics: f32) -> PlanetWeather {
 pub(crate) fn gradient_noise(p: Vec3, seed: u32) -> f32 {
     gradients(p, |cell| {
         let [x, y, z, _] = random4(cell, seed);
-        Vec3::new(x, y, z)
+        slope(Vec3::new(x, y, z))
     })
 }
 
@@ -448,7 +400,7 @@ fn fract(x: f32) -> f32 {
 // ── The frame's hash (`helio_frame_api::sampling`), which a server is without ─
 
 /// Its top 24 bits as numbers in 0..1.
-fn unit(v: [u32; 3]) -> Vec3 {
+pub(crate) fn unit(v: [u32; 3]) -> Vec3 {
     Vec3::from_array(v.map(|v| (v >> 8) as f32 / 16_777_216.0))
 }
 
@@ -465,7 +417,7 @@ fn mix(v: &mut u32, a: u32, b: u32) {
     *v = v.wrapping_add(a.wrapping_mul(b));
 }
 
-fn hash3(input: [u32; 3]) -> [u32; 3] {
+pub(crate) fn hash3(input: [u32; 3]) -> [u32; 3] {
     let [mut x, mut y, mut z] = input.map(step);
     for again in [false, true] {
         if again {
@@ -512,48 +464,6 @@ mod tests {
     fn the_shaders_have_the_same_wind_aloft() {
         let source = include_str!("shaders/atmosphere_luts.wgsl");
         assert!(source.contains(&format!("const WIND_ALOFT: f32 = {WIND_ALOFT:.1};")));
-    }
-
-    #[test]
-    fn the_shaders_have_the_same_field() {
-        let source = include_str!("shaders/clouds_common.wgsl");
-        let [a, b, c, d] = FIELD.map(|v| format!("{v:?}"));
-        let own = format!("const CLOUD_FIELD: vec4<f32> = vec4<f32>({a}, {b}, {c}, {d});");
-        assert!(source.contains(&own), "{own}");
-    }
-
-    /// The mean and spread of all its texels.
-    #[test]
-    fn the_field_is_the_volumes_own() {
-        let side = TEXELS as usize;
-        let (mut sum, mut square) = ([0.0f64; 2], [0.0f64; 2]);
-        let slice = |z: usize| {
-            let mut out = ([0.0f64; 2], [0.0f64; 2]);
-            for (y, x) in (0..side).flat_map(|y| (0..side).map(move |x| (y, x))) {
-                let texel = volume_texel([x as i32, y as i32, z as i32]);
-                for c in 0..2 {
-                    out.0[c] += f64::from(texel[c]);
-                    out.1[c] += f64::from(texel[c]).powi(2);
-                }
-            }
-            out
-        };
-        let slices: Vec<_> = std::thread::scope(|scope| {
-            let tasks: Vec<_> = (0..side).map(|z| scope.spawn(move || slice(z))).collect();
-            tasks.into_iter().map(|task| task.join().unwrap()).collect()
-        });
-        for (one, two) in slices {
-            for c in 0..2 {
-                sum[c] += one[c];
-                square[c] += two[c];
-            }
-        }
-        let count = (side * side * side) as f64;
-        let mean = sum.map(|v| v / count);
-        let spread = [0, 1].map(|c| (square[c] / count - mean[c] * mean[c]).sqrt());
-        let own = [mean[0], spread[0], mean[1], spread[1]];
-        let near = |i: usize| (own[i] - f64::from(FIELD[i])).abs() < 1e-4;
-        assert!((0..4).all(near), "{own:?} {FIELD:?}");
     }
 
     /// Over a whole planet the clouds cover about the share of the sky that they

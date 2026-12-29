@@ -175,8 +175,7 @@ struct Near {
     swings: Vec2,
     /// m/s, in the world's axes.
     wind: Vec3,
-    /// kg/m² an hour that fall under each share of the sky that is hidden, as
-    /// rain or snow. Dust that settles is no rain.
+    /// kg/m² an hour that fall as rain or snow. Dust that settles is no rain.
     wet: f32,
     /// Under which warmth what falls is snow, K.
     freezes: f32,
@@ -224,7 +223,7 @@ impl Near {
         near.land = ground.land as f32;
         (near.soaked, near.lies) = (ground.wet as f32, ground.snow as f32);
         near.freezes = (freezes / wet.max(1.0e-12)) as f32;
-        near.wet = (wet / sky.cover.max(0.1)) as f32;
+        near.wet = wet as f32;
         near
     }
 
@@ -368,6 +367,7 @@ pub struct Seen {
     span: Arc<Span>,
     later: f32,
     day: Option<Day>,
+    runs: f32,
 }
 
 impl Seen {
@@ -377,8 +377,14 @@ impl Seen {
     }
 
     /// The weather `height` metres over the planet's ground towards `up` from its
-    /// centre, where the clouds hide `cover` of the sky.
-    pub fn near(&self, up: DVec3, height: f64, cover: f64) -> pulsar_air::weather::Weather {
+    /// centre, where the clouds hide `cover` of the sky, and `mean` of it in the
+    /// mean of the country round it.
+    pub fn near(
+        &self,
+        up: DVec3,
+        height: f64,
+        (cover, mean): (f64, f32),
+    ) -> pulsar_air::weather::Weather {
         let (from, to) = (&self.span.from.near, &self.span.to.near);
         let near = Near::mean(
             around(SIDE, up.to_array())
@@ -399,25 +405,31 @@ impl Seen {
             warmer.to_array(),
             f64::from(near.wind.length()),
         );
-        let warmth = near.warmth + warmer.x as f32 - self.span.lapse * height as f32;
+        let day_warmth = near.warmth - self.span.lapse * height as f32;
+        let warmth = day_warmth + warmer.x as f32;
         let snows = (0.5 * (near.freezes - warmth) + 0.5).clamp(0.0, 1.0);
+        // Rain falls and dust is where the clouds are, as much under each share of
+        // the sky that they hide: over the country it is what the weather has.
+        let clouded = cover as f32 / mean.max(0.05);
         // kg/m² of water are mm, and those of all else are taken as water.
-        let falls = near.wet * cover as f32 * 0.001 / 3600.0;
+        let falls = near.wet * clouded * 0.001 / 3600.0;
         pulsar_air::weather::Weather {
             warmth: warmth.max(0.0),
+            day_warmth: day_warmth.max(0.0),
             damp: damp as f32,
             mist: mist as f32,
             wind: near.wind,
             rain: falls * (1.0 - snows),
             snow: falls * snows,
-            dust: near.dust,
-            dims: near.dims,
+            dust: near.dust * clouded,
+            dims: near.dims * clouded,
             dust_reaches: near.reaches,
-            lifts: near.lifts / 3600.0,
-            settles: near.settles / 3600.0,
+            lifts: near.lifts * clouded / 3600.0,
+            settles: near.settles * clouded / 3600.0,
             cover: cover as f32,
             soaked: near.soaked,
             lies: near.lies,
+            runs: self.runs,
         }
     }
 }
@@ -637,6 +649,9 @@ pub struct WeatherInPlay {
     /// a player's machine catches up with the server.
     now: f64,
     wanted: f64,
+    /// Seconds of it that went by for each of the game's in the last frame: fewer
+    /// than were asked for where this machine computes it no faster.
+    runs: f32,
     /// None until the first of it is ready.
     shown: Option<Arc<Span>>,
     /// It began again, and `shown` is of before that.
@@ -653,6 +668,7 @@ impl WeatherInPlay {
             span,
             later,
             day: self.day,
+            runs: self.runs,
         })
     }
 
@@ -811,6 +827,7 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
                 day: asked.day(sun),
                 now: 0.0,
                 wanted: kept.as_ref().map_or(0.0, |kept| kept.now),
+                runs: 0.0,
                 shown: None,
                 waits: true,
                 online: online::Online::default(),
@@ -855,7 +872,14 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
             weather.follow();
         }
         weather.online.age += seconds;
+        let was = weather.now;
         let other = weather.go_on(seconds * speed, follows);
+        let went = (weather.now - was).max(0.0);
+        weather.runs = if seconds > 0.0 {
+            (went / seconds) as f32
+        } else {
+            0.0
+        };
         #[cfg(feature = "gpu")]
         let map = weather
             .seen()
@@ -1038,6 +1062,59 @@ mod tests {
         let colder = ground.warmth - mountain.warmth;
         assert!((20.0..32.0).contains(&colder), "{colder}");
         assert_eq!((above.rain, above.snow, above.cover), (0.0, 0.0, 0.0));
+
+        // 1000 seconds of it go by in one, on a planet a little smaller than its
+        // Earth a little more, and none while the game stands still.
+        assert_eq!(ground.runs, 0.0);
+        go_on(&mut world, &mut session, 0.01);
+        let runs = runs_at(&world, places[150]);
+        assert!((runs - 1000.0 * 6371.0 / 6360.0).abs() < 0.1, "{runs}");
+    }
+
+    fn runs_at(world: &World, place: DVec3) -> f32 {
+        let mut near = Vec::new();
+        clouds::weather_at(world, &[place], &mut near);
+        near[0].expect("weather").runs
+    }
+
+    /// A dust storm has an edge where its cloud has one, and over the planet there
+    /// is as much dust as the weather lifted.
+    #[test]
+    fn dust_is_where_its_clouds_are() {
+        let ((mut world, sky), mut session) = (level(), scope(SessionKind::Editor));
+        let owner = attachments::owner_of(&world, sky).unwrap();
+        let mut desert = ClimateComponent {
+            kind: crate::ClimateKind::Desert,
+            ..ClimateComponent::default()
+        };
+        desert.take_numbers();
+        let climate = world.spawn();
+        world.insert(climate, attachments::ComponentOwner::new(owner, true));
+        world.insert(climate, desert);
+        world.insert(owner, attachments::ComponentAttachments(vec![sky, climate]));
+        until(&mut world, &mut session, 0.0, |world| is_there(world, sky));
+        let mut all = Vec::new();
+        clouds::weather_at(&world, &places(), &mut all);
+        let all: Vec<_> = all.into_iter().flatten().collect();
+        let mean = |of: &dyn Fn(&pulsar_air::weather::Weather) -> f32| {
+            all.iter().map(of).sum::<f32>() / all.len() as f32
+        };
+        let clear = all.iter().filter(|near| near.cover < 0.02);
+        for near in clear {
+            assert!(near.dims < 0.2, "{near:?}");
+        }
+        let seen = world.get_mut::<WeatherInPlay>(sky).unwrap().seen().unwrap();
+        let near = &seen.span.from.near;
+        let lifted = near.iter().map(|near| near.dims).sum::<f32>() / near.len() as f32;
+        let there = mean(&|near| near.dims);
+        println!(
+            "{there} of {lifted}, under {} of clouds",
+            mean(&|near| near.cover)
+        );
+        assert!(
+            (0.8..1.25).contains(&(there / lifted)),
+            "{there} of {lifted}"
+        );
     }
 
     /// A climate beside the sky is the weather's: another kind of planet has other

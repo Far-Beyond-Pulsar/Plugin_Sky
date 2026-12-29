@@ -99,8 +99,13 @@ fn drift(keeps_its_own: bool, wind: Option<f32>) -> Option<[f32; 2]> {
         frames.frame(|_| ());
     }
     let offset = read(gpu, &kept)[0];
-    // It wraps at 1; their way is far shorter.
-    Some([offset[0], offset[2]].map(|v| v - v.round()))
+    // It wraps at 1; their way is far shorter. Their noise is turned
+    // (`CLOUD_TURN`), and their way in it with it.
+    let turned = [0, 1, 2].map(|k| offset[k] - offset[k].round());
+    let along = |row: [f32; 3]| (0..3).map(|k| row[k] * turned[k]).sum::<f32>();
+    // To a millionth: a way along one of the world's axes has none along the other.
+    let way = [along([0.64, -0.6, 0.48]), along([-0.6, 0.0, 0.8])];
+    Some(way.map(|v| (v * 1.0e6).round() / 1.0e6))
 }
 
 #[test]
