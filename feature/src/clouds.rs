@@ -396,7 +396,8 @@ pub(crate) fn noise_sampler(device: &wgpu::Device) -> wgpu::Sampler {
 struct WeatherBake {
     phase: u32,
     stride: u32,
-    _pad: [u32; 2],
+    renews: u32,
+    _pad: u32,
 }
 
 /// A dispatch of one kernel.
@@ -406,6 +407,44 @@ struct Dispatch {
     pipeline: helio_core::shader::DeferredCompute,
     group: wgpu::BindGroup,
     groups: [u32; 3],
+}
+
+/// What the planet weather's bake reads and writes. The game's weather may come
+/// and go, and its buffers with it.
+struct Bake {
+    layout: wgpu::BindGroupLayout,
+    /// The frame's sky, the slice, the sky's layers and its plan.
+    sky: [wgpu::Buffer; 4],
+    faces: wgpu::TextureView,
+    /// Stands in for the game's weather: no cells, of no sky.
+    none: wgpu::Buffer,
+    /// The cells and where each sky's are, as bound.
+    told: [wgpu::Buffer; 2],
+    /// Which writing of them the map is made from, and the frames that made it
+    /// so far.
+    written: Option<[u64; 2]>,
+    frames: u32,
+}
+
+impl Bake {
+    fn group(&self, device: &wgpu::Device) -> wgpu::BindGroup {
+        let [frame, params, layers, plan] = &self.sky;
+        let [cells, handles] = &self.told;
+        bind_group(
+            device,
+            "Cloud planet weather",
+            &self.layout,
+            &[
+                (0, frame.as_entire_binding()),
+                (1, params.as_entire_binding()),
+                (2, wgpu::BindingResource::TextureView(&self.faces)),
+                (3, layers.as_entire_binding()),
+                (4, plan.as_entire_binding()),
+                (5, cells.as_entire_binding()),
+                (6, handles.as_entire_binding()),
+            ],
+        )
+    }
 }
 
 /// The clouds' noise and shadow, owned by the atmosphere pass.
@@ -418,6 +457,7 @@ pub(crate) struct CloudVolumes {
     built: bool,
     planet_weather: wgpu::TextureView,
     bake: Dispatch,
+    bake_with: Bake,
     bake_params: wgpu::Buffer,
     /// The atmosphere pass's plan (`SkyPlan`): the bake's indirect arguments
     /// and whether this frame rebuilds the map whole.
@@ -734,6 +774,8 @@ impl CloudVolumes {
                 ),
                 buffer(3, wgpu::BufferBindingType::Storage { read_only: true }),
                 buffer(4, wgpu::BufferBindingType::Storage { read_only: true }),
+                buffer(5, wgpu::BufferBindingType::Storage { read_only: true }),
+                buffer(6, wgpu::BufferBindingType::Storage { read_only: true }),
             ],
         });
         let bake_params = device.create_buffer(&wgpu::BufferDescriptor {
@@ -742,21 +784,25 @@ impl CloudVolumes {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let none = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Cloud planet weather of no game"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let bake_with = Bake {
+            layout: bake_layout,
+            sky: [frame, &bake_params, layers, plan].map(Clone::clone),
+            faces: planet_faces,
+            told: [none.clone(), none.clone()],
+            written: None,
+            frames: PLANET_WEATHER_STRIDE,
+            none,
+        };
         let bake = Dispatch {
             scope: "Clouds: planet weather",
-            pipeline: compute_pipeline(device, &bake_module, &bake_layout, "planet_weather"),
-            group: bind_group(
-                device,
-                "Cloud planet weather",
-                &bake_layout,
-                &[
-                    (0, frame.as_entire_binding()),
-                    (1, bake_params.as_entire_binding()),
-                    (2, wgpu::BindingResource::TextureView(&planet_faces)),
-                    (3, layers.as_entire_binding()),
-                    (4, plan.as_entire_binding()),
-                ],
-            ),
+            pipeline: compute_pipeline(device, &bake_module, &bake_with.layout, "planet_weather"),
+            group: bake_with.group(device),
             groups: [
                 PLANET_WEATHER_SIDE.div_ceil(8),
                 PLANET_WEATHER_SIDE.div_ceil(8),
@@ -911,6 +957,7 @@ impl CloudVolumes {
             built: false,
             planet_weather,
             bake,
+            bake_with,
             bake_params,
             plan: plan.clone(),
             frames: 0,
@@ -926,20 +973,40 @@ impl CloudVolumes {
     }
 
     /// This frame's slice of the planet weather: a sixteenth of its rows
-    /// (written only while the weather evolves). The GPU decides whether the
-    /// frame builds it whole instead, when the atmosphere's row changed
-    /// (`SkyPlan::rebuilt`, read by the bake).
+    /// (written only while the weather evolves, is the game's or was until just
+    /// now). The GPU decides whether the frame builds it whole instead, when the
+    /// atmosphere's row changed (`SkyPlan::rebuilt`, read by the bake).
     pub(crate) fn prepare(
         &mut self,
         ctx: &PrepareContext,
         state: Option<&helio_core::BufferHandle>,
+        weather: [Option<helio_core::BufferHandle>; 2],
     ) {
         self.changes.prepare(ctx, state);
+        let with = &mut self.bake_with;
+        let (told, written) = match weather {
+            [Some(cells), Some(handles)] => {
+                let written = [handles.epoch, handles.content_generation];
+                ([cells.buffer, handles.buffer], Some(written))
+            }
+            _ => ([with.none.clone(), with.none.clone()], None),
+        };
+        if told != with.told {
+            with.told = told;
+            self.bake.group = with.group(ctx.device);
+        }
+        with.frames = if written == with.written {
+            with.frames.saturating_add(1)
+        } else {
+            0
+        };
+        with.written = written;
         self.frames = self.frames.wrapping_add(1);
         let params = WeatherBake {
             phase: self.frames % PLANET_WEATHER_STRIDE,
             stride: PLANET_WEATHER_STRIDE,
-            _pad: [0; 2],
+            renews: u32::from(self.bake_with.frames < PLANET_WEATHER_STRIDE),
+            _pad: 0,
         };
         ctx.write_buffer(&self.bake_params, 0, bytemuck::bytes_of(&params));
         if self.sky_light.on {

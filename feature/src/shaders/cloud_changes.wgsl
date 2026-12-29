@@ -11,7 +11,8 @@ struct CloudStateRow {
     // The word: how far the wind had carried the clouds (km). A change: its
     // middle then, from the planet's centre (km).
     at: vec3<f32>,
-    // A change's radius (km).
+    // A change's radius (km). The word: how far the game's weather is from its
+    // map's earlier time to the later one.
     radius: f32,
     // A change's amount (`CloudChange`). The word: the planet's weather's
     // phase.
@@ -50,6 +51,7 @@ fn cloud_changes_resolve() {
     for (var i = 0u; i < count; i++) {
         let word = rows[i];
         if word.sky != plan.row || word.epoch == 0u { continue; }
+        layers.cloud_meso_fine_offset.w = word.radius;
         if f32(word.epoch) != layers.cloud_since.w {
             carried(word.at, word.amount);
             layers.cloud_since = vec4<f32>(0.0, 0.0, 0.0, f32(word.epoch));

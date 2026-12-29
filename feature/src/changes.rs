@@ -17,7 +17,8 @@ pub struct CloudStateRow {
     /// The word: how far the wind had carried the clouds (km). A change: its
     /// middle at that time, from the planet's centre (km).
     pub at: [f32; 3],
-    /// A change's radius (km).
+    /// A change's radius (km). The word: how far the weather that the game
+    /// simulates is from its map's earlier time to the later one (0 to 1).
     pub radius: f32,
     /// A change: how much of the clouds in its middle is gone (down to -1),
     /// or how much of the clear sky there they fill (up to 1); less towards

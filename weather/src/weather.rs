@@ -77,6 +77,8 @@ pub struct Weather {
     pub climate: Climate,
     pub(crate) ground: Vec<Ground>,
     pub air: Vec<Air>,
+    /// Since it began.
+    pub seconds: f64,
     /// Since it began: mm that rose and that rained, in each cell.
     pub risen: Vec<f64>,
     pub rained: Vec<f64>,
@@ -85,7 +87,7 @@ pub struct Weather {
     pub(crate) now: Vec<Now>,
     pub storms: Vec<Storm>,
     pub dice: Dice,
-    heights: Vec<f64>,
+    pub(crate) heights: Vec<f64>,
     /// Memory for a step, kept between steps.
     condensed: Vec<f64>,
     spread: Vec<f64>,
@@ -123,6 +125,7 @@ impl Weather {
             planet,
             climate,
             air,
+            seconds: 0.0,
             risen: vec![0.0; cells],
             rained: vec![0.0; cells],
             now: vec![Now::default(); cells],
@@ -146,6 +149,7 @@ impl Weather {
 
     /// `seconds` later. No longer than [`Self::longest_step`].
     pub fn step(&mut self, seconds: f64) {
+        self.seconds += seconds;
         self.flow(seconds);
         storms::step(
             &self.grid,

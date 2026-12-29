@@ -21,7 +21,7 @@ draw phases and api crates.
 |---|---|---|
 | `sky_plugin` | `./` (`src/`) | The plugin's root crate: the one place it registers everything it contributes (`src/runtime.rs`; `src/editor.rs` with the `editor` feature). Its integration tests are in `tests/`. |
 | `sky_component` | `component/` | Sky (pulsar.sky): the atmosphere component (the level's sky and its clouds), its row, its row join and the plugin's Helio feature set (atmosphere tables, clouds and the sky composite) |
-| `weather_sim` | `weather/` | The weather of a planet as state that moves: winds, storms, clouds and rain, on a coarse grid on the CPU. No dependency and no engine type; nothing reads it yet (`weather/MODEL.md`) |
+| `weather_sim` | `weather/` | The weather of a planet as state that moves: winds, storms, clouds and rain, on a coarse grid on the CPU. No dependency and no engine type (`weather/MODEL.md`). `sky_component::weather` runs it in a game |
 | `sky_editor` | `editor/` | Sky (pulsar.sky): the editor crate -- the level editor's sky entry and World Settings section |
 | `sky-examples` | `examples/` | The sky plugin's standalone hosts on Helio: Earth's atmosphere over a lit scene |
 | `helio-pass-sky` | `feature/` | Helio atmosphere (sky) passes |

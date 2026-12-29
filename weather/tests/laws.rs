@@ -192,6 +192,81 @@ fn the_same_seed_is_the_same_weather() {
     assert_ne!(run(1), run(2));
 }
 
+/// The weather that goes on from its bytes is the same for days.
+#[test]
+fn weather_goes_on_from_its_bytes() {
+    let earth = |seed| Weather::new(12, Planet::earth(), Climate::default(), seed, a_continent);
+    let mut weather = earth(4);
+    let seconds = weather.longest_step();
+    for _ in 0..300 {
+        weather.step(seconds);
+    }
+    let bytes = weather.write();
+    assert!(bytes.len() < 17 * weather.grid.cells(), "{}", bytes.len());
+    let read =
+        |bytes: &[u8]| Weather::read(bytes, Planet::earth(), Climate::default(), a_continent);
+    let mut again = read(&bytes).expect("it is weather");
+    assert_eq!(again.seconds, weather.seconds);
+    for _ in 0..100 {
+        weather.step(seconds);
+        again.step(seconds);
+    }
+    let cover = |w: &Weather| {
+        (0..w.grid.cells())
+            .map(|cell| w.sky(cell).cover)
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (cover(&weather), cover(&again));
+    let off = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).sum::<f64>() / a.len() as f64;
+    assert!(
+        off < 0.01,
+        "{off} of the sky after {} days",
+        100.0 * seconds / 86_400.0
+    );
+
+    for wrong in [&bytes[..bytes.len() - 1], &bytes[1..], &[], &[1, 255, 255]] {
+        assert!(read(wrong).is_none());
+    }
+}
+
+/// Weather that settled in large cells goes on in smaller ones without a jolt.
+#[test]
+fn weather_goes_on_in_smaller_cells() {
+    let earth = |side| Weather::new(side, Planet::earth(), Climate::default(), 4, a_continent);
+    let mut rough = earth(12);
+    let seconds = rough.longest_step();
+    while rough.seconds < 15.0 * 86_400.0 {
+        rough.step(seconds);
+    }
+    let mut fine = earth(24);
+    fine.go_on_from(&rough);
+    let mean = |w: &Weather, of: &dyn Fn(usize) -> f64| whole(w, of) / whole(w, |_| 1.0);
+    let cover = |w: &Weather| mean(w, &|cell| w.sky(cell).cover);
+    let speed = |w: &Weather| {
+        mean(w, &|cell| {
+            w.air[cell].wind(1).iter().map(|v| v * v).sum::<f64>()
+        })
+        .sqrt()
+    };
+    assert!(
+        (cover(&fine) - cover(&rough)).abs() < 0.03,
+        "{} {}",
+        cover(&fine),
+        cover(&rough)
+    );
+    let before = speed(&fine);
+    let seconds = fine.longest_step();
+    let day = fine.seconds + 86_400.0;
+    while fine.seconds < day {
+        fine.step(seconds);
+    }
+    assert!(
+        (speed(&fine) / before - 1.0).abs() < 0.15,
+        "{before} {}",
+        speed(&fine)
+    );
+}
+
 #[test]
 fn no_climate_breaks_it() {
     let earth = Climate::default();

@@ -19,6 +19,8 @@ pub struct Sky {
     /// m over the sea.
     pub base: f64,
     pub top: f64,
+    /// The share that thin ice clouds high over those hide.
+    pub high: f64,
     /// mm an hour.
     pub rain: f64,
     /// -1 they dissolve, 1 they grow.
@@ -59,6 +61,8 @@ impl Weather {
             open: (0.5 + 1.5 * unstable).clamp(0.0, 1.0),
             base,
             top: base + 300.0 + 1700.0 * form + 7000.0 * deep * warm.min(1.0).sqrt(),
+            // They are what towers and fronts leave up there.
+            high: 1.0 - (-(rain + grows.max(0.0)) / 0.5).exp() * (1.0 - 0.3 * thin),
             rain,
             grows: (grows / 0.3).clamp(-1.0, 1.0),
             wind: [air.wind(0), air.wind(1)],

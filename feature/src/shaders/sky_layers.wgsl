@@ -124,7 +124,9 @@ struct SkyLayersFrame {
     // (`resolve` integrates the wind each frame, wrapped to the noise's
     // period; the mesoscale's two lookups' in their own turned
     // coordinates). `cloud_groups_offset.w`: the planet's weather's phase in
-    // its period (0..1, WEATHER_PERIOD_S); other w unused.
+    // its period (0..1, WEATHER_PERIOD_S). `cloud_meso_fine_offset.w`: how far
+    // the weather that a game simulates is from its map's earlier time to the
+    // later one (0..1). Other w unused.
     cloud_groups_offset: vec4<f32>,
     cloud_meso_offset: vec4<f32>,
     cloud_meso_fine_offset: vec4<f32>,

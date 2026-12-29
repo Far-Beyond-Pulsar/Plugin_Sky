@@ -249,6 +249,24 @@ pub struct AtmosphereComponent {
     /// lapse.
     #[property(min = 0.0, max = 100000.0, step = 1.0, category = "Weather")]
     pub cloud_evolution: f32,
+    /// Simulates the weather of the whole planet, this many times as fast as
+    /// real time: winds, storms and rain that move, grow and die, and clouds
+    /// that follow them. 1 is real time, where a storm takes days to pass; 100
+    /// lets it pass in half an hour. Then it rains where the weather says. 0:
+    /// the weather is laid out by the settings here and stays as it is, or
+    /// changes as `cloud_evolution` says.
+    #[property(
+        min = 0.0,
+        max = 10000.0,
+        step = 1.0,
+        category = "Weather",
+        label = "Simulated Weather Speed"
+    )]
+    pub weather_speed: f32,
+    /// The weather of a saved game ([`crate::weather::before_save`]). No level
+    /// has it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub weather_kept: String,
     /// Which weather: each seed lays out other systems.
     #[property(min = 0.0, max = 65535.0, step = 1.0, category = "Weather")]
     pub cloud_seed: u32,
@@ -447,6 +465,8 @@ impl AtmosphereComponent {
             cloud_cirrus: row.cloud_cirrus,
             cloud_cirrus_km: row.cloud_cirrus_height,
             cloud_evolution: row.cloud_evolution,
+            weather_speed: 0.0,
+            weather_kept: String::new(),
             cloud_seed: row.cloud_seed,
             night_sky_enabled: row.night_sky_enabled != 0,
             night_cloud_light: row.night_cloud_light,

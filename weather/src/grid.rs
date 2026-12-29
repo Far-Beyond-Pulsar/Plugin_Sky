@@ -37,7 +37,9 @@ pub struct Grid {
 
 /// The direction of a point of face `face`; `u` and `v` run -1..1 over it, in
 /// equal angles. The faces are a cube map's: +X -X +Y -Y +Z -Z.
-fn direction(face: usize, u: f64, v: f64) -> V3 {
+///
+/// Further than that it goes on over the next face.
+pub fn direction(face: usize, u: f64, v: f64) -> V3 {
     let quarter = std::f64::consts::FRAC_PI_4;
     let (u, v) = ((u * quarter).tan(), (v * quarter).tan());
     unit(match face {
@@ -48,6 +50,40 @@ fn direction(face: usize, u: f64, v: f64) -> V3 {
         4 => [u, -v, 1.0],
         _ => [-u, -v, -1.0],
     })
+}
+
+/// The face that `towards` goes through, and where on it: the other way round
+/// than [`direction`].
+pub fn place(towards: V3) -> (usize, f64, f64) {
+    let [x, y, z] = towards;
+    let (ax, ay, az) = (x.abs(), y.abs(), z.abs());
+    let (face, u, v, w) = if ax >= ay && ax >= az {
+        if x > 0.0 {
+            (0, -z, -y, ax)
+        } else {
+            (1, z, -y, ax)
+        }
+    } else if ay >= az {
+        if y > 0.0 {
+            (2, x, z, ay)
+        } else {
+            (3, x, -z, ay)
+        }
+    } else if z > 0.0 {
+        (4, x, -y, az)
+    } else {
+        (5, -x, -y, az)
+    };
+    let angle = |t: f64| (t / w).atan() / std::f64::consts::FRAC_PI_4;
+    (face, angle(u), angle(v))
+}
+
+/// The cell that `towards` goes through ([`Grid::at`]), of a planet with `side`
+/// cells along a face.
+pub fn cell_at(side: usize, towards: V3) -> usize {
+    let (face, u, v) = place(towards);
+    let index = |t: f64| (((t + 1.0) * 0.5 * side as f64) as usize).min(side - 1);
+    (face * side + index(v)) * side + index(u)
 }
 
 fn single(v: V3) -> [f32; 3] {
@@ -169,30 +205,7 @@ impl Grid {
     /// The cell that `direction` from the planet's centre is in. Cells are in
     /// the order of a cube map's texels: faces, then rows.
     pub fn at(&self, direction: V3) -> usize {
-        let [x, y, z] = direction;
-        let (ax, ay, az) = (x.abs(), y.abs(), z.abs());
-        let (face, u, v, w) = if ax >= ay && ax >= az {
-            if x > 0.0 {
-                (0, -z, -y, ax)
-            } else {
-                (1, z, -y, ax)
-            }
-        } else if ay >= az {
-            if y > 0.0 {
-                (2, x, z, ay)
-            } else {
-                (3, x, -z, ay)
-            }
-        } else if z > 0.0 {
-            (4, x, -y, az)
-        } else {
-            (5, -x, -y, az)
-        };
-        let index = |t: f64| {
-            let angle = (t / w).atan() / std::f64::consts::FRAC_PI_4;
-            (((angle + 1.0) * 0.5 * self.n as f64) as usize).min(self.n - 1)
-        };
-        (face * self.n + index(v)) * self.n + index(u)
+        cell_at(self.n, direction)
     }
 }
 

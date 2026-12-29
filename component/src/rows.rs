@@ -119,11 +119,45 @@ impl CloudStateSource {
     }
 }
 
+/// Which weather map a sky has: no two are the same.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct WeatherMapKey(pub u128);
+
+impl pulsar_scenedb::handle_ledger::ContentAddressed for WeatherMapKey {
+    fn content_id(&self) -> pulsar_scenedb::handle_ledger::HandleId {
+        pulsar_scenedb::handle_ledger::HandleId(self.0)
+    }
+}
+
+/// The weather that is simulated for a sky, for the passes
+/// ([`helio_pass_sky::atmosphere::WEATHER_CELLS`]), on the sky's component's
+/// instance ([`crate::weather`]). Never saved.
+#[derive(SceneStore, Clone, Debug)]
+pub struct WeatherMapSource {
+    pub key: WeatherMapKey,
+    #[gpu(buffer = "sky_weather_cells", mirror = Once, content_id = "key")]
+    pub cells: std::sync::Arc<[[u32; 4]]>,
+}
+
+impl WeatherMapSource {
+    pub fn of(map: &helio_pass_sky::weather_map::WeatherMap) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static MADE: AtomicU64 = AtomicU64::new(1);
+        // Keeps them apart from the keys of anything else.
+        const WEATHER: u128 = 0x7765_6174 << 96;
+        Self {
+            key: WeatherMapKey(WEATHER | u128::from(MADE.fetch_add(1, Ordering::Relaxed))),
+            cells: map.cells().clone(),
+        }
+    }
+}
+
 /// Registers the SceneDB columns the row join reads: the atmosphere source
-/// rows' and those of the clouds in play.
+/// rows', those of the clouds in play and the weather's.
 pub fn register_columns(store: &mut SceneGpuStore, device: &std::sync::Arc<wgpu::Device>) {
     AtmosphereSourceRow::register_gpu_columns_growable(store, 4, device);
     CloudStateSource::register_gpu_columns_growable(store, 1, device);
+    WeatherMapSource::register_gpu_columns_growable(store, 1, device);
 }
 
 /// The sky's row join: places a planet's atmosphere at its owner, and has the
@@ -162,7 +196,7 @@ pub fn clouds_drift(world: &pulsar_scenedb::World) -> bool {
             sky.enabled
                 && sky.clouds_enabled
                 && sky.cloud_coverage > 0.0
-                && (blows(sky) || sky.cloud_evolution > 0.0)
+                && (blows(sky) || sky.cloud_evolution > 0.0 || sky.weather_speed > 0.0)
                 && pulsar_scene_model::attachments::is_enabled(world, instance)
         })
 }
