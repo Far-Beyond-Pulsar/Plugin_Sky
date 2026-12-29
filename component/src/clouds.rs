@@ -112,7 +112,7 @@ pub(crate) fn middle(world: &World, instance: Entity, row: &AtmosphereRow) -> Op
 
 impl Sky {
     fn of(world: &World, instance: Entity, sky: &AtmosphereComponent) -> Option<Self> {
-        if !sky.enabled || !sky.clouds_enabled || !attachments::is_enabled(world, instance) {
+        if !sky.enabled || !attachments::is_enabled(world, instance) {
             return None;
         }
         let row = sky.to_row();
@@ -134,6 +134,10 @@ impl Sky {
         world
             .query::<&AtmosphereComponent>()
             .filter_map(|(instance, sky)| Self::of(world, instance, sky))
+    }
+
+    fn has_clouds(&self) -> bool {
+        self.row.clouds_enabled != 0
     }
 
     /// The sky over `place`: the one whose ground is nearest.
@@ -383,8 +387,8 @@ fn seen(world: &World, sky: &Sky, place: DVec3, radius: f64) -> Option<Clouds> {
 
 /// What rains on a place, in metres a second, for `pulsar_air`.
 pub fn rain(world: &World, place: DVec3) -> f64 {
-    let Some(sky) = Sky::over(world, place).filter(|sky| sky.rain > 0.0 || sky.weather.is_some())
-    else {
+    let rains = |sky: &Sky| sky.has_clouds() && (sky.rain > 0.0 || sky.weather.is_some());
+    let Some(sky) = Sky::over(world, place).filter(rains) else {
         return 0.0;
     };
     if !sky.is_under(place) {
@@ -397,7 +401,8 @@ pub fn rain(world: &World, place: DVec3) -> f64 {
     let (cover, whole, storms) = sky.with_storms(clouds, place);
     if let Some(weather) = &sky.weather {
         let up = sky.point(place).normalize();
-        let near = weather.near(up, sky.height(place), (cover, whole.around), storms);
+        let covers = Some((cover, whole.around));
+        let near = weather.near(up, sky.height(place), covers, storms);
         return f64::from(near.rain + near.snow);
     }
     let past = (cover - sky.rain_from) / (1.0 - sky.rain_from).max(1e-3);
@@ -416,10 +421,14 @@ pub fn weather_at(world: &World, places: &[DVec3], into: &mut Vec<Option<Weather
         };
         let sky = skies.iter().min_by(nearest)?;
         let weather = sky.weather.as_ref()?;
+        let up = sky.point(*place).normalize();
+        if !sky.has_clouds() {
+            return Some(weather.near(up, sky.height(*place), None, None));
+        }
         let clouds = world.get::<CloudsInPlay>(sky.instance).unwrap_or(&none);
         let (cover, whole, storms) = sky.with_storms(clouds, *place);
-        let up = sky.point(*place).normalize();
-        let mut near = weather.near(up, sky.height(*place), (cover, whole.around), storms);
+        let covers = Some((cover, whole.around));
+        let mut near = weather.near(up, sky.height(*place), covers, storms);
         if !sky.is_under(*place) {
             (near.rain, near.snow, near.cover) = (0.0, 0.0, 0.0);
         }
@@ -572,7 +581,9 @@ fn asked(world: &World, instance: Entity, place: Vec3) -> Result<Sky, String> {
     let sky = world
         .get::<AtmosphereComponent>(instance)
         .ok_or("the object has no atmosphere")?;
-    Sky::of(world, instance, sky).ok_or_else(|| "the sky has no clouds".into())
+    Sky::of(world, instance, sky)
+        .filter(Sky::has_clouds)
+        .ok_or_else(|| "the sky has no clouds".into())
 }
 
 /// Moves litres to the clouds over `place`, from them where it is negative.
