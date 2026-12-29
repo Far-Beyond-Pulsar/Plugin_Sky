@@ -23,6 +23,8 @@ const fn dry(loose: f64) -> Ground {
         height: 0.0,
         wet: 0.0,
         loose,
+        soaks: 0.0,
+        moist: 0.0,
     }
 }
 
@@ -60,6 +62,7 @@ impl World {
                 low_at_warmest: 5000.0,
                 low_at_coldest: 14_000.0,
                 warming_days: 2.0,
+                loses: 0.0,
                 ground_days: 1.5,
                 aloft_days: 6.0,
                 colder: 0.007,
@@ -91,6 +94,7 @@ impl World {
                 low_at_warmest: 10_000.0,
                 low_at_coldest: 14_000.0,
                 warming_days: 60.0,
+                loses: 0.0,
                 ground_days: 10.0,
                 aloft_days: 60.0,
                 colder: 0.0009,
@@ -144,6 +148,7 @@ impl World {
                 low_at_warmest: 10_000.0,
                 low_at_coldest: 12_000.0,
                 warming_days: 20.0,
+                loses: 0.0,
                 ground_days: 6.0,
                 aloft_days: 100.0,
                 below: Stream {
@@ -217,6 +222,7 @@ impl World {
                 low_at_warmest: 40_000.0,
                 low_at_coldest: 40_000.0,
                 warming_days: 150.0,
+                loses: 0.0,
                 ground_days: 20.0,
                 aloft_days: 2000.0,
                 below: Stream {

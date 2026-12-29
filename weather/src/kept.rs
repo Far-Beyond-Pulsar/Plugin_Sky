@@ -3,17 +3,21 @@
 
 use crate::math::{V3, add, cross, dot, level, scale, sub, unit};
 use crate::physics::{Climate, Ground, SUBSTANCES};
+use crate::soil::Soil;
 use crate::storms::{Dice, Storm};
 use crate::weather::{Air, Planet, Weather};
 
 /// The first byte: a later layout has another.
-const LAYOUT: u8 = 3;
+const LAYOUT: u8 = 4;
 /// The most cells along a side that are read.
 const FINEST: usize = 256;
 /// Numbers of a cell's air ([`numbers`]): those of its winds, and with all
 /// substances.
 const WINDS: usize = 6;
-const MOST: usize = WINDS + 2 * SUBSTANCES;
+const AIR: usize = WINDS + 2 * SUBSTANCES;
+/// And those of its soil: for each substance, what is in its top, below and on
+/// it.
+const MOST: usize = AIR + 3 * SUBSTANCES;
 
 /// Two level directions at `up`.
 fn level_pair(up: V3) -> [V3; 2] {
@@ -27,10 +31,10 @@ fn level_pair(up: V3) -> [V3; 2] {
 }
 
 /// A cell's air: its wind is level, so two numbers have it.
-fn numbers(air: &Air, up: V3) -> [f64; MOST] {
+fn numbers(air: &Air, up: V3) -> [f64; AIR] {
     let [x, y] = level_pair(up);
     let [low, high] = air.flow;
-    let mut numbers = [0.0; MOST];
+    let mut numbers = [0.0; AIR];
     numbers[..WINDS].copy_from_slice(&[
         air.thick[0],
         air.thick[1],
@@ -46,7 +50,7 @@ fn numbers(air: &Air, up: V3) -> [f64; MOST] {
     numbers
 }
 
-fn air_of(n: [f64; MOST], up: V3) -> Air {
+fn air_of(n: &[f64; MOST], up: V3) -> Air {
     let [x, y] = level_pair(up);
     let flow = |a: f64, b: f64| add(scale(x, a), scale(y, b));
     Air {
@@ -54,6 +58,15 @@ fn air_of(n: [f64; MOST], up: V3) -> Air {
         flow: [flow(n[2], n[3]), flow(n[4], n[5])],
         vapour: std::array::from_fn(|i| n[WINDS + 2 * i].max(0.0)),
         cloud: std::array::from_fn(|i| n[WINDS + 2 * i + 1].max(0.0)),
+    }
+}
+
+fn soil_of(n: &[f64; MOST]) -> Soil {
+    let store = |k: usize| std::array::from_fn(|i| n[AIR + 3 * i + k].max(0.0));
+    Soil {
+        top: store(0),
+        deep: store(1),
+        snow: store(2),
     }
 }
 
@@ -99,12 +112,20 @@ impl Weather {
         WINDS + 2 * climate.carried().count()
     }
 
-    /// All that goes on: 20 bytes a cell, 4 more for each substance, and a
-    /// little more. What it reads back as is off by less than a 65 000th of the
+    /// Those of its soil. None where nothing soaks into any ground.
+    fn each_of_soil(&self) -> usize {
+        if self.ground.iter().all(|ground| ground.soaks == 0.0) {
+            return 0;
+        }
+        3 * self.climate.carried().count()
+    }
+
+    /// All that goes on: 20 bytes a cell, 4 more for each substance, 6 more for
+    /// each where the planet has soil, and a little more. What it reads back as is off by less than a 65 000th of the
     /// range of each value.
     pub fn write(&self) -> Vec<u8> {
-        let each = Self::each(&self.climate);
-        let mut out = vec![LAYOUT, each as u8];
+        let (each, of_soil) = (Self::each(&self.climate), self.each_of_soil());
+        let mut out = vec![LAYOUT, (each + of_soil) as u8];
         out.extend((self.grid.side() as u16).to_le_bytes());
         out.extend(self.seconds.to_le_bytes());
         out.extend(self.dice.0.to_le_bytes());
@@ -116,9 +137,15 @@ impl Weather {
             }
         }
         let cells: Vec<_> = self.air.iter().zip(&self.grid.up).collect();
-        for k in 0..each {
+        let of_air = |k: usize| -> Vec<f64> {
             let value = |(air, up): &(&Air, &V3)| numbers(air, **up)[k];
-            let values: Vec<f64> = cells.iter().map(value).collect();
+            cells.iter().map(value).collect()
+        };
+        let of_soil = (0..of_soil).map(|k| {
+            let value = |soil: &Soil| [soil.top, soil.deep, soil.snow][k % 3][k / 3];
+            self.soil.iter().map(value).collect::<Vec<f64>>()
+        });
+        for values in (0..each).map(of_air).chain(of_soil) {
             let least = values.iter().copied().fold(f64::MAX, f64::min) as f32;
             let most = values.iter().copied().fold(f64::MIN, f64::max) as f32;
             out.extend(least.to_le_bytes());
@@ -151,7 +178,10 @@ impl Weather {
         let [layout, each] = bytes.take()?;
         let each = usize::from(each);
         let side = usize::from(u16::from_le_bytes(bytes.take()?));
-        if layout != LAYOUT || each != Self::each(&climate) || !(2..=FINEST).contains(&side) {
+        let of_air = Self::each(&climate);
+        let of_soil = [0, 3 * climate.carried().count()];
+        let fits = of_soil.iter().any(|soil| each == of_air + soil);
+        if layout != LAYOUT || !fits || !(2..=FINEST).contains(&side) {
             return None;
         }
         let seconds = f64::from_le_bytes(bytes.take()?);
@@ -175,17 +205,24 @@ impl Weather {
         let mut cells = vec![[0.0; MOST]; count];
         for k in 0..each {
             let (least, most) = (bytes.number()?, bytes.number()?);
+            // The soil's come after those of all substances that air can have.
+            let at = if k < of_air { k } else { AIR + k - of_air };
             for cell in &mut cells {
                 let share = f64::from(u16::from_le_bytes(bytes.take()?)) / 65_535.0;
-                cell[k] = least + share * (most - least);
+                cell[at] = least + share * (most - least);
             }
         }
         if cells.iter().any(|cell| cell[0] <= 0.0 || cell[1] <= 0.0) {
             return None;
         }
         let mut weather = Self::new(side, planet, climate, dice.0, ground);
-        for ((air, up), cell) in weather.air.iter_mut().zip(&weather.grid.up).zip(cells) {
+        for ((air, up), cell) in weather.air.iter_mut().zip(&weather.grid.up).zip(&cells) {
             *air = air_of(cell, *up);
+        }
+        if each > of_air {
+            for (soil, cell) in weather.soil.iter_mut().zip(&cells) {
+                *soil = soil_of(cell);
+            }
         }
         for pattern in &mut weather.stirred.patterns {
             pattern.made = u32::from_le_bytes(bytes.take()?);
@@ -233,6 +270,7 @@ impl Weather {
                 cloud: std::array::from_fn(|i| value(&|cell| other.air[cell].cloud[i])),
             };
         }
+        self.soil_from(other);
         (self.seconds, self.dice) = (other.seconds, other.dice);
         self.storms.clone_from(&other.storms);
         self.stirred.go_on_from(&other.stirred);

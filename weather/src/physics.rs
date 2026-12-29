@@ -1,8 +1,9 @@
 //! What makes the weather: the sun heats the tropics, the ground slows the
-//! wind, water rises from the sea, becomes cloud and falls as rain.
+//! wind, water rises from the sea and the soil, becomes cloud and falls as rain.
 
 use crate::grid::Grid;
 use crate::math::{V3, add, cross, dot, scale, sub};
+use crate::soil::Soil;
 use crate::weather::{Air, Planet};
 
 const DAY: f64 = 86_400.0;
@@ -167,11 +168,11 @@ impl Substance {
     /// Water as on Earth.
     pub fn water() -> Self {
         Self {
-            source: Source::Rises(2.0),
+            source: Source::Rises(1.4),
             holds: 50.0,
             each_degree: 0.065,
             heat: 2.5e6,
-            clouds_from: 0.55,
+            clouds_from: 0.75,
             falling_hours: 4.0,
             stays_below: 0.15,
             freezes: 273.0,
@@ -211,6 +212,11 @@ impl Substance {
         }
     }
 
+    /// The share of what falls that is snow at `warmth` (K).
+    pub(crate) fn snows(&self, warmth: f64) -> f64 {
+        (0.5 * (self.freezes - warmth) + 0.5).clamp(0.0, 1.0)
+    }
+
     /// The most vapour the lower air can hold over `ground` (kg/m²) when it is
     /// `colder` than where it is warmest (K).
     pub(crate) fn most(&self, ground: &Ground, colder: f64) -> f64 {
@@ -233,6 +239,11 @@ pub struct Climate {
     pub low_at_coldest: f64,
     /// Days in which the sun and the night sky bring it back there.
     pub warming_days: f64,
+    /// Heat that the air loses to space and that only its clouds give back, W/m²
+    /// where the sun warms it most. It is less where the air is colder and
+    /// drier. This keeps the rain going: on Earth it is as much heat as 2.7 mm
+    /// a day free.
+    pub loses: f64,
     /// Days in which what lies below gives the lower wind its own, and in which
     /// the upper wind loses its speed by itself.
     pub ground_days: f64,
@@ -255,9 +266,10 @@ impl Default for Climate {
     fn default() -> Self {
         Self {
             sun: Sun::Turns(0.0),
-            low_at_warmest: 2500.0,
-            low_at_coldest: 7500.0,
+            low_at_warmest: 2000.0,
+            low_at_coldest: 6500.0,
             warming_days: 12.0,
+            loses: 120.0,
             ground_days: 3.0,
             aloft_days: 12.0,
             below: Stream::default(),
@@ -315,11 +327,16 @@ impl Climate {
 pub struct Ground {
     /// Metres over the sea, its mean in the cell.
     pub height: f64,
-    /// How much there is to rise from it: 1 the sea, or the deep gas of a planet
-    /// without a surface, 0 bare rock.
+    /// How much of it always gives what rises: 1 the sea, or the deep gas of a
+    /// planet without a surface, 0 land.
     pub wet: f64,
     /// How much loose dust or sand wind can lift from it: 1 a desert, 0 none.
     pub loose: f64,
+    /// Rain that the soil of the rest takes before more runs off, kg/m² (mm of
+    /// water). 0: the weather leaves nothing there.
+    pub soaks: f64,
+    /// How full of that it is before any weather, 0 to 1.
+    pub moist: f64,
 }
 
 impl Ground {
@@ -327,6 +344,8 @@ impl Ground {
         height: 0.0,
         wet: 1.0,
         loose: 0.0,
+        soaks: 0.0,
+        moist: 0.0,
     };
 
     /// How high it stands in the way of the lower air, m. The highest leave
@@ -365,12 +384,15 @@ pub(crate) fn step(
     climate: &Climate,
     ground: &Ground,
     (up, towards): (V3, f64),
-    air: &mut Air,
+    (air, soil): (&mut Air, &mut Soil),
     seconds: f64,
 ) -> Moved {
     let part = |time: f64| 1.0 - (-seconds / time).exp();
     let top = air.thick[0] + ground.in_the_way();
     rise(air, (top - towards) * part(climate.warming_days * DAY));
+    // Air that gets colder sinks out of the upper layer.
+    let loses = climate.loses * (1.0 - climate.shade(planet, up)).max(0.0);
+    rise(air, -loses * seconds * planet.lifted());
     // A layer that is nearly gone mixes with the other within hours.
     let mixes = |thick: f64| (THIN * planet.air - thick).max(0.0) * part(3.0 * 3600.0);
     rise(air, mixes(air.thick[1]) - mixes(air.thick[0]));
@@ -386,21 +408,27 @@ pub(crate) fn step(
     let colder = climate.colder_at(air.thick[0] + ground.in_the_way());
     let past = sub(air.flow[0], below);
     let wind = dot(past, past).sqrt() / air.thick[0];
+    let warmth = planet.warmth(colder, ground);
+    let (land, loose) = (ground.soil(), ground.loose * soil.bare(ground));
     for (i, substance) in climate.carried() {
         let most = substance.most(ground, colder);
         match substance.source {
             Source::Rises(days) => {
                 // Some rises in still air too.
                 let fills = part(days * DAY * 10.0 / (wind + 2.0));
-                // The sea fills the air as if it was as warm as the sea, or as
-                // itself.
-                let sea = substance.most(ground, climate.colder_at(towards)).min(most);
-                moved.risen[i] = (sea - air.vapour[i]).max(0.0) * fills * ground.wet;
+                // The sea is as warm as the climate has it. What it gives to air
+                // that is colder becomes cloud there.
+                let sea = substance.most(ground, climate.colder_at(towards));
+                let gives = (sea - air.vapour[i]).max(0.0) * fills;
+                moved.risen[i] = gives * ground.wet;
+                if land > 0.0 {
+                    moved.risen[i] += land * soil.gives(i, ground, gives);
+                }
                 air.vapour[i] += moved.risen[i];
             }
             Source::Blown { over, lifts } => {
                 let past = ((wind / over).powi(2) - 1.0).max(0.0) / 3.0;
-                moved.risen[i] = lifts * past * ground.loose * seconds / 3600.0;
+                moved.risen[i] = lifts * past * loose * seconds / 3600.0;
                 air.cloud[i] += moved.risen[i];
             }
         }
@@ -427,6 +455,9 @@ pub(crate) fn step(
         moved.fallen[i] = (air.cloud[i] - substance.stays_below).max(0.0)
             * part(substance.falling_hours * 3600.0);
         air.cloud[i] -= moved.fallen[i];
+        if land > 0.0 && matches!(substance.source, Source::Rises(_)) {
+            soil.takes((i, substance), ground, moved.fallen[i], warmth, seconds);
+        }
     }
     moved
 }

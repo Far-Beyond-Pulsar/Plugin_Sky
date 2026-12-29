@@ -20,6 +20,8 @@ impl Land {
             height: 0.0,
             wet: 0.0,
             loose: 0.0,
+            soaks: 0.0,
+            moist: 0.0,
         };
         let mut sums = vec![(nothing, 0.0); 6 * side * side];
         for (up, ground) in places {
@@ -27,6 +29,9 @@ impl Land {
             sum.height += ground.height;
             sum.wet += ground.wet;
             sum.loose += ground.loose;
+            // Of what is no sea.
+            sum.soaks += ground.soaks * (1.0 - ground.wet);
+            sum.moist += ground.moist * ground.soaks * (1.0 - ground.wet);
             *count += 1.0;
         }
         let mean = |(sum, count): (Ground, f64)| {
@@ -34,6 +39,8 @@ impl Land {
                 height: sum.height / count,
                 wet: sum.wet / count,
                 loose: sum.loose / count,
+                soaks: sum.soaks / (count - sum.wet).max(1.0e-12),
+                moist: sum.moist / sum.soaks.max(1.0e-12),
             })
         };
         let ground = sums.into_iter().map(mean).collect::<Option<_>>()?;
@@ -65,7 +72,9 @@ impl Weather {
         for (cell, up) in self.grid.up.iter().enumerate() {
             let new = ground(*up);
             let (was, is) = (self.heights[cell], new.in_the_way());
+            let soil = self.soil[cell].moved(&self.ground[cell], &new);
             (self.ground[cell], self.heights[cell]) = (new, is);
+            self.soil[cell] = soil.unwrap_or_else(|| self.soil_before(cell));
             if was == is {
                 continue;
             }
@@ -91,6 +100,8 @@ mod tests {
             height: 1000.0,
             wet: 0.25,
             loose: 0.5,
+            soaks: 80.0,
+            moist: 0.5,
         }
     }
 

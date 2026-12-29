@@ -2,6 +2,7 @@ use crate::flow::{Room, rates};
 use crate::grid::Grid;
 use crate::math::{V3, dot, scale};
 use crate::physics::{self, Amounts, Climate, Ground, Held, Now, SUBSTANCES};
+use crate::soil::Soil;
 use crate::stirred::{Pattern, Stirred};
 use crate::storms::{self, Dice, Storm};
 
@@ -75,6 +76,11 @@ impl Planet {
         0.66 * self.gravity / self.heat
     }
 
+    /// K near `ground` under lower air that is `colder` than where it is warmest.
+    pub(crate) fn warmth(&self, colder: f64, ground: &Ground) -> f64 {
+        self.warmest - colder - self.lapse() * ground.height.max(0.0)
+    }
+
     /// m/s² for waves of the whole air. Less than the planet's own gravity: they
     /// only have to be faster than the wind, and a slower wave allows longer
     /// steps. Were it no more than [`Self::gravity_between`], the two layers
@@ -100,6 +106,7 @@ pub struct Weather {
     pub planet: Planet,
     pub climate: Climate,
     pub(crate) ground: Vec<Ground>,
+    pub(crate) soil: Vec<Soil>,
     pub air: Vec<Air>,
     /// Since it began.
     pub seconds: f64,
@@ -159,7 +166,8 @@ impl Weather {
         };
         let air = grid.up.iter().zip(&ground).zip(&tops).map(begins).collect();
         let cells = grid.cells();
-        Self {
+        let mut weather = Self {
+            soil: vec![Soil::default(); cells],
             stirred: Stirred::new(side, seed),
             planet,
             climate,
@@ -179,7 +187,11 @@ impl Weather {
             spread: Vec::new(),
             room: Room::default(),
             begun: Vec::new(),
+        };
+        for cell in 0..cells {
+            weather.soil[cell] = weather.soil_before(cell);
         }
+        weather
     }
 
     /// The thinnest that a layer is on its own, m.
@@ -245,7 +257,7 @@ impl Weather {
                 &self.climate,
                 &self.ground[cell],
                 (self.grid.up[cell], self.tops[cell]),
-                air,
+                (air, &mut self.soil[cell]),
                 seconds,
             );
             self.heat.push(moved.heat);

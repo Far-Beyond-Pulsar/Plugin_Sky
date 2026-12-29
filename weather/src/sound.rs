@@ -70,6 +70,9 @@ impl World {
         ] {
             within(days, 0.05, 1.0e5);
         }
+        // The sun can still hold up most of what it cools.
+        let sinks = planet.lifted() * climate.warming_days * DAY;
+        within(&mut climate.loses, 0.0, 0.5 * planet.air / sinks);
         // The two layers slip over what lies below slower than their waves go:
         // faster, and it would tear them apart.
         let slips = STREAMS * planet.wave_speed();
@@ -125,6 +128,8 @@ impl World {
         within(&mut self.ground.height, -1.0e4, 1.0e4);
         within(&mut self.ground.wet, 0.0, 1.0);
         within(&mut self.ground.loose, 0.0, 1.0);
+        within(&mut self.ground.soaks, 0.0, 1.0e4);
+        within(&mut self.ground.moist, 0.0, 1.0);
         self
     }
 }

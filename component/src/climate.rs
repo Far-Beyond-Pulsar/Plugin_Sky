@@ -258,6 +258,7 @@ pub const CLIMATE_NUMBERS: &[&str] = &[
     "warming_days",
     "ground_slows_in_days",
     "upper_slows_in_days",
+    "air_loses_w_m2",
     "jet_m_s",
     "jet_reach_deg",
     "belts_m_s",
@@ -345,6 +346,11 @@ pub struct ClimateComponent {
     pub ground_slows_in_days: f32,
     #[property(min = 0.05, max = 100000.0, step = 1.0, category = "Air")]
     pub upper_slows_in_days: f32,
+    /// Heat that the air loses to space where the sun warms it most, W/m², and
+    /// that only its clouds give back as they form. The more, the more it rains
+    /// and the stronger the trade winds.
+    #[property(min = 0.0, max = 100000.0, step = 10.0, category = "Air")]
+    pub air_loses_w_m2: f32,
     /// The deep gas of a planet without ground streams: to the east at the
     /// equator, m/s, and so many degrees from there.
     #[property(min = -5000.0, max = 5000.0, step = 1.0, category = "Streams Below")]
@@ -373,7 +379,8 @@ pub struct ClimateComponent {
     /// it those are the ground all over. Mountains are the level's in any case.
     #[property(category = "Ground")]
     pub ground_of_level: bool,
-    /// How much of the ground gives what rises: 1 a sea all over, 0 dry rock.
+    /// How much of the ground always gives what rises: 1 a sea all over, 0 dry
+    /// rock.
     #[property(min = 0.0, max = 1.0, step = 0.05, category = "Ground")]
     pub wet_ground: f32,
     /// How much loose dust or sand there is to blow: 1 a desert all over, 0
@@ -424,6 +431,7 @@ impl ClimateComponent {
             cool_air_at_coldest_km: km(climate.low_at_coldest),
             colder_each_km_c: (climate.colder * 1000.0) as f32,
             warming_days: climate.warming_days as f32,
+            air_loses_w_m2: climate.loses as f32,
             ground_slows_in_days: climate.ground_days as f32,
             upper_slows_in_days: climate.aloft_days as f32,
             jet_m_s: climate.below.equator as f32,
@@ -485,6 +493,7 @@ impl ClimateComponent {
                 low_at_warmest: m(self.cool_air_at_warmest_km),
                 low_at_coldest: m(self.cool_air_at_coldest_km),
                 warming_days: self.warming_days.into(),
+                loses: self.air_loses_w_m2.into(),
                 ground_days: self.ground_slows_in_days.into(),
                 aloft_days: self.upper_slows_in_days.into(),
                 below: Stream {
@@ -509,6 +518,9 @@ impl ClimateComponent {
                 height: 0.0,
                 wet: self.wet_ground.into(),
                 loose: self.loose_ground.into(),
+                // Only a level's own soil gets wet and dry.
+                soaks: 0.0,
+                moist: 0.0,
             },
             from_soil: self.ground_of_level,
         }
