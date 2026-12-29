@@ -14,6 +14,7 @@
 //! ([`atmosphere`]); its clouds are the row's cloud layer
 //! ([`CloudLayer`], the [`clouds`] module).
 
+mod planets;
 mod row;
 pub use row::*;
 pub mod changes;

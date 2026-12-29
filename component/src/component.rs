@@ -6,6 +6,7 @@
 //! SceneDB derives an [`crate::AtmosphereSourceRow`] from the authored
 //! value; the sky's row join places it as the sky pass's
 //! `helio_pass_sky::AtmosphereRow` row in `"atmospheres"`.
+use crate::SkyKind;
 use engine_class_derive::{engine_class, world_component};
 use helio_component::components::reflected_list::ReflectedListItem;
 use helio_pass_sky::{
@@ -191,6 +192,13 @@ pub type RegisteredCloudDeck = CloudDeck;
 pub struct AtmosphereComponent {
     #[property(category = "Atmosphere")]
     pub enabled: bool,
+    /// Whose sky it is. Choosing one writes its air, its clouds and the sun's
+    /// size there into the properties below, and changing one of those makes it
+    /// Custom.
+    // A level saved before skies had kinds has numbers of its own.
+    #[property(category = "Planet", label = "Sky of")]
+    #[serde(default)]
+    pub kind: SkyKind,
     #[property(category = "Planet")]
     pub placement: AtmospherePlacement,
     /// Radius of the planet's surface.
@@ -208,7 +216,7 @@ pub struct AtmosphereComponent {
     #[property(category = "Planet", label = "Below the Horizon")]
     pub below_horizon: BelowHorizon,
     /// Half the sun's apparent diameter.
-    #[property(min = 0.01, max = 20.0, step = 0.01, category = "Atmosphere")]
+    #[property(min = 0.001, max = 20.0, step = 0.01, category = "Atmosphere")]
     pub sun_angular_radius_deg: f32,
     /// How thick the air looks in front of surfaces and clouds (aerial
     /// perspective): 1 is the air as authored, which is physically clear (a
@@ -256,9 +264,9 @@ pub struct AtmosphereComponent {
     #[property(category = "Clouds", label = "Clouds Shade the Sun")]
     pub clouds_shade_the_sun: bool,
     /// The layer's bottom and top above the surface.
-    #[property(min = 0.0, max = 100.0, step = 0.05, category = "Clouds")]
+    #[property(min = 0.0, max = 1000.0, step = 0.05, category = "Clouds")]
     pub cloud_bottom_km: f32,
-    #[property(min = 0.0, max = 100.0, step = 0.05, category = "Clouds")]
+    #[property(min = 0.0, max = 1000.0, step = 0.05, category = "Clouds")]
     pub cloud_top_km: f32,
     /// The planet's mean share of sky covered: 0 clear, 1 overcast (the
     /// weather varies it from region to region).
@@ -356,7 +364,7 @@ pub struct AtmosphereComponent {
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Weather")]
     pub cloud_cirrus: f32,
     /// Height of the cirrus sheet above the surface.
-    #[property(min = 0.0, max = 100.0, step = 0.1, category = "Weather")]
+    #[property(min = 0.0, max = 1000.0, step = 0.1, category = "Weather")]
     pub cloud_cirrus_km: f32,
     /// How fast the weather evolves: 0 still, 1 real time, more a time
     /// lapse.
@@ -512,7 +520,10 @@ pub struct AtmosphereComponent {
 
 impl Default for AtmosphereComponent {
     fn default() -> Self {
-        Self::from_row(&AtmosphereRow::earth())
+        Self {
+            kind: SkyKind::Earth,
+            ..Self::from_row(&AtmosphereRow::earth())
+        }
     }
 }
 
@@ -522,6 +533,7 @@ impl AtmosphereComponent {
     pub fn from_row(row: &AtmosphereRow) -> Self {
         Self {
             enabled: true,
+            kind: SkyKind::Custom,
             placement: AtmospherePlacement::GroundAtOrigin,
             planet_radius_km: row.bottom_radius,
             thickness_km: row.top_radius - row.bottom_radius,

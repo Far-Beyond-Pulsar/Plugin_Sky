@@ -39,7 +39,6 @@ impl Feature for SkyFeature {
         registrar.swappable::<AtmosphereCompositePass>();
         registrar.consumes(ATMOSPHERES);
         registrar.consumes(helio_light_api::DIRECTIONAL_LIGHTS_ROW);
-        registrar.consumes(crate::atmosphere::LEVEL_WIND);
         registrar.medium_tracer(crate::rays::tracer());
         registrar.node(
             NodeDescriptor::new(
@@ -50,6 +49,7 @@ impl Feature for SkyFeature {
                 |build| {
                     let settings = sky_settings(build.env);
                     let sun = sun_transmittance::request(build);
+                    helio_frame_api::wind::request(build)?;
                     let pass = AtmospherePass::shadowing(
                         build.env.device,
                         settings.clouds,

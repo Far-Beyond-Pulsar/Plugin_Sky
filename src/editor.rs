@@ -1,7 +1,7 @@
 //! What the sky plugin registers for the editor (the `editor` feature): its
 //! level editor entries and its starter content (the Deep-Space panoramas).
 
-use sky_editor::{climate, labels, level_editor, panoramas};
+use sky_editor::{climate, labels, level_editor, panoramas, planets};
 use ui_level_editor::extend::{
     CreateEntry, LevelComponentSection, PinnedFile, PropertyFollowUp, StarterContent,
 };
@@ -36,6 +36,22 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             class_name: sky_component::CLIMATE_CLASS,
             property,
             follow: climate::number_changed,
+        });
+    }
+
+    // The same for whose sky an atmosphere is.
+    p.add(PropertyFollowUp {
+        origin: p.origin(),
+        class_name: sky_component::ATMOSPHERE_CLASS,
+        property: "kind",
+        follow: planets::kind_chosen,
+    });
+    for property in sky_component::SKY_NUMBERS {
+        p.add(PropertyFollowUp {
+            origin: p.origin(),
+            class_name: sky_component::ATMOSPHERE_CLASS,
+            property,
+            follow: planets::number_changed,
         });
     }
 

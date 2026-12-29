@@ -8,14 +8,14 @@ pub mod quadrature;
 use std::sync::Arc;
 
 use bytemuck::Zeroable;
-use helio_core::graph::ports::{Io, Port, PortDecl, Texture};
+use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Texture};
 use helio_core::{
     BufferHandle, BufferKey, GpuCameraUniforms, PassContext, PassIo, RenderGraph, RenderPass,
     Result as HelioResult, SceneBufferProjection, SceneInput,
 };
 use helio_frame_api::color::SCENE_COLOR;
 use helio_frame_api::lighting::sun_transmittance;
-use helio_frame_api::sampling;
+use helio_frame_api::{sampling, wind};
 use helio_light_api::{DirectionalLight, DirectionalLights, DIRECTIONAL_LIGHTS};
 use helio_pass_sky::{AtmospherePass, AtmosphereRow, CloudDrawing};
 
@@ -111,6 +111,38 @@ pub fn storage(gpu: &Gpu, label: &str, bytes: &[u8]) -> wgpu::Buffer {
                 | wgpu::BufferUsages::COPY_SRC
                 | wgpu::BufferUsages::COPY_DST,
         })
+}
+
+/// Gives the frame a wind.
+struct Blows {
+    decls: Vec<PortDecl>,
+    port: Port<Buffer>,
+    wind: wgpu::Buffer,
+}
+
+impl Blows {
+    fn new(wind: wgpu::Buffer) -> Self {
+        let mut io = Io::default();
+        let port = io.publish(wind::FRAME.name, wind::FRAME);
+        Self {
+            port,
+            decls: io.into_ports(),
+            wind,
+        }
+    }
+}
+
+impl RenderPass for Blows {
+    fn name(&self) -> &'static str {
+        "Wind"
+    }
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
+    }
+    fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
+        ctx.publish_buffer(self.port, &self.wind);
+        Ok(())
+    }
 }
 
 /// The frame's noise.
@@ -287,7 +319,7 @@ pub struct Frames {
     ground: Option<(wgpu::RenderPipeline, wgpu::BindGroup)>,
     atmospheres: wgpu::Buffer,
     directional: wgpu::Buffer,
-    /// The level's (`helio_foliage_api::FoliageWindRow`).
+    /// The frame's (`helio_frame_api::wind`).
     wind: wgpu::Buffer,
     /// What a game says of the clouds (`helio_pass_sky::changes`).
     cloud_state: wgpu::Buffer,
@@ -330,6 +362,8 @@ impl Frames {
         let lights = lights(suns);
         let camera = camera(view, glam::Vec3::Y * eye_m);
         let mut graph = RenderGraph::new(&gpu.device, &gpu.queue);
+        let wind = storage(gpu, "wind", &[0; wind::FRAME_BYTES as usize]);
+        graph.add_pass(Box::new(Blows::new(wind.clone())));
         let maps = sun_transmittance::Maps::new(&gpu.device, Vec::new());
         graph.add_pass(Box::new(sun_transmittance::MapsPass::new(maps.clone())));
         graph.add_pass(Box::new(AtmospherePass::shadowing(
@@ -375,11 +409,7 @@ impl Frames {
             ground: None,
             atmospheres: storage(gpu, "atmospheres", bytemuck::bytes_of(&row)),
             directional: storage(gpu, "directional", bytemuck::bytes_of(&lights)),
-            wind: storage(
-                gpu,
-                "wind",
-                &[0; helio_foliage_api::WIND_SOURCE_ROW_BYTES as usize],
-            ),
+            wind,
             cloud_state: storage(gpu, "cloud state", &[0; 32]),
             weather: None,
             generation: 0,
@@ -508,11 +538,13 @@ impl Frames {
     /// A wind of the level.
     pub fn blow(&mut self, direction: [f32; 3], speed: f32) {
         let [x, y, z] = direction;
-        let mut row = [0.0f32; helio_foliage_api::WIND_SOURCE_ROW_BYTES as usize / 4];
-        row[..4].copy_from_slice(&[x, y, z, speed]);
-        row[helio_foliage_api::GLOBAL_WIND_MARK_WORD as usize] = 1.0;
-        self.wind = storage(self.input.gpu, "wind", bytemuck::cast_slice(&row));
-        self.rewrite_rows();
+        const WORDS: usize = wind::FRAME_BYTES as usize / 4;
+        let mut wind = [0.0f32; WORDS];
+        wind[..3].copy_from_slice(&[x, y, z].map(|part| part * speed));
+        // `FrameWind.present`, its last word.
+        wind[WORDS - 1] = 1.0;
+        let queue = &self.input.gpu.queue;
+        queue.write_buffer(&self.wind, 0, bytemuck::cast_slice(&wind));
     }
 
     /// What a game says of the clouds.
@@ -561,13 +593,6 @@ impl Frames {
             (
                 BufferKey::of(DIRECTIONAL_LIGHTS),
                 handle(&self.directional, std::mem::size_of::<DirectionalLights>()),
-            ),
-            (
-                helio_pass_sky::atmosphere::LEVEL_WIND.key(),
-                handle(
-                    &self.wind,
-                    helio_foliage_api::WIND_SOURCE_ROW_BYTES as usize,
-                ),
             ),
             (
                 helio_pass_sky::atmosphere::CLOUD_STATE.key(),

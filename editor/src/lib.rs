@@ -18,3 +18,5 @@ pub mod level_editor;
 
 /// Adding the CC0 Deep-Space sky panoramas to a project.
 pub mod panoramas;
+/// Choosing whose sky it is.
+pub mod planets;

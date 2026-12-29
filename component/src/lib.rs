@@ -29,6 +29,7 @@ pub mod climate;
 pub mod clouds;
 pub mod component;
 pub mod ground;
+pub mod planets;
 pub mod weather;
 pub use climate::{
     CLIMATE_CLASS, CLIMATE_NUMBERS, ClimateComponent, ClimateKind, ClimateSubstance,
@@ -37,6 +38,7 @@ pub use climate::{
 pub use ground::{AirPreset, same_sky, sky_for_air, sky_on_ground};
 
 pub use component::*;
+pub use planets::{SKY_NUMBERS, SkyKind};
 
 use pulsar_scenedb::{Entity, World};
 

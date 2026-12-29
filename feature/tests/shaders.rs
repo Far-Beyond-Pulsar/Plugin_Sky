@@ -64,6 +64,7 @@ fn sky_shaders_validate() {
         SKY_LAYERS_SNIPPET,
         CLOUDS_SNIPPET,
         SKY_TABLE_SNIPPET,
+        helio_frame_api::wind::SNIPPET,
         SUN_TRANSMITTANCE_SNIPPET,
         helio_frame_api::lighting::sun_transmittance::WRITER_SNIPPET,
         helio_light_api::LIGHT_LIST_SNIPPET,
