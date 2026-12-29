@@ -800,6 +800,9 @@ const BOLT_HALF_WIDTH: f32 = 0.003;
 // Of a branch, next to that of its bolt.
 const BOLT_BRANCH_WIDTH: f32 = 0.5;
 const BOLT_BRANCH_LIGHT: f32 = 0.25;
+// How wide it still is at its tip, where it has no light left: less and less
+// flows in it on the way.
+const BOLT_TIP_WIDTH: f32 = 0.4;
 
 struct BoltOut {
     @builtin(position) position: vec4<f32>,
@@ -808,7 +811,7 @@ struct BoltOut {
     @location(1) @interpolate(flat) half_width: f32,
     // km from the eye.
     @location(2) away: f32,
-    @location(3) @interpolate(flat) radiance: f32,
+    @location(3) radiance: f32,
 }
 
 // Three numbers of 0 to 1 for `what` of a bolt.
@@ -852,6 +855,7 @@ fn vs_bolt(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Bo
     var pieces = BOLT_PIECES;
     var light = row.w;
     var half_width = BOLT_HALF_WIDTH;
+    var tip = false;
     if piece >= BOLT_PIECES {
         let branch = (piece - BOLT_PIECES) / BOLT_BRANCH_PIECES;
         piece = (piece - BOLT_PIECES) % BOLT_BRANCH_PIECES;
@@ -863,6 +867,7 @@ fn vs_bolt(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Bo
         seed += 1u + branch;
         light *= BOLT_BRANCH_LIGHT;
         half_width *= BOLT_BRANCH_WIDTH;
+        tip = true;
     }
     // Two triangles from one end of the piece to the other.
     let corner = v % 6u;
@@ -882,7 +887,10 @@ fn vs_bolt(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Bo
     let pixel_angle = 2.0 / (abs(camera.proj[1][1]) * size.y);
     let along = (ends[1].xy / ends[1].w - ends[0].xy / ends[0].w) * size;
     let straight = along / max(length(along), 1e-4);
-    out.half_width = max(half_width / away[end], 1e-9) / pixel_angle;
+    // Along a branch.
+    let left = select(1.0, 1.0 - f32(piece + end) / f32(pieces), tip);
+    let narrows = select(1.0, mix(1.0, BOLT_TIP_WIDTH, f32(piece) / f32(pieces)), tip);
+    out.half_width = max(half_width * narrows / away[end], 1e-9) / pixel_angle;
     let drawn = max(out.half_width, 0.5) + 1.0;
     let off = (vec2<f32>(-straight.y, straight.x) * side + straight * (f32(end) * 2.0 - 1.0) * 0.5) * drawn;
     let clip = ends[end];
@@ -890,7 +898,7 @@ fn vs_bolt(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Bo
     out.across = side * drawn;
     out.away = away[end];
     // cd over the m² that one sees of it.
-    out.radiance = light / (long * 1000.0 * 2.0 * half_width * 1000.0);
+    out.radiance = left * light / (long * 1000.0 * 2.0 * half_width * 1000.0);
     return out;
 }
 
