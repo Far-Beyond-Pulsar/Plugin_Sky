@@ -1,5 +1,6 @@
 //!use helio_prelude
 //!use frame_sky
+//!use frame_hash
 //!use sky_layers
 // Atmosphere composite over the lit scene (`pre_aa`), blended as
 // dst * alpha + src: sky pixels (no geometry) are replaced by the sky and the
@@ -45,6 +46,10 @@
 @group(0) @binding(14) var aerial_transmittance_lut: texture_3d<f32>;
 // The frame's atmospheres: its sky, then the others in sight.
 @group(0) @binding(15) var<storage, read> airs: array<SkyAir, SKY_AIRS>;
+// Lightning (`helio_pass_sky::flashes::FlashRow`): where it is in the clouds
+// from the planet's centre (km) and its light, then where it meets the ground
+// (km; 0: nowhere) and its seed's bits.
+@group(0) @binding(16) var<storage, read> flashes: array<vec4<f32>>;
 // The transmittance and multiple scattering of the one a shell draw draws.
 @group(1) @binding(0) var shell_transmittance_lut: texture_2d<f32>;
 @group(1) @binding(1) var shell_multi_scattering_lut: texture_2d<f32>;
@@ -722,6 +727,182 @@ fn fs_attenuate(in: VertexOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_composite_add(in: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(composite(in).rgb, 0.0);
+}
+
+// Lightning, over the finished picture (blend `dst + src`): what it lights of the
+// clouds, and its bolt under them.
+const FLASH_WORDS: u32 = 2u;
+// Its light is that of air at 25,000 K.
+const FLASH_COLOUR = vec3<f32>(0.75, 0.84, 1.0);
+// Of its light so much comes out of a cloud, less with each km through it; it is
+// spread over so many km at least.
+const FLASH_THROUGH: f32 = 0.3;
+const FLASH_REACH: f32 = 4.0;
+const FLASH_WIDE: f32 = 0.3;
+
+struct FlashOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    // From the eye, km, and the light.
+    @location(1) @interpolate(flat) flash: vec4<f32>,
+}
+
+@vertex
+fn vs_flash(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FlashOut {
+    let row = flashes[i * FLASH_WORDS];
+    let p = vec2<f32>(f32((v << 1u) & 2u), f32(v & 2u));
+    var out: FlashOut;
+    // One without light covers nothing.
+    out.position = vec4<f32>(select(vec2<f32>(2.0), p * 2.0 - 1.0, row.w > 0.0), 0.0, 1.0);
+    out.uv = vec2<f32>(p.x, 1.0 - p.y);
+    out.flash = vec4<f32>(row.xyz - frame.eye.xyz, row.w);
+    return out;
+}
+
+// How far the front of the clouds at screen `uv` is, km.
+fn cloud_front(uv: vec2<f32>) -> f32 {
+    let size = vec2<i32>(textureDimensions(cloud_color));
+    let at = uv * vec2<f32>(size) - 0.5;
+    let base = vec2<i32>(floor(at));
+    let f = at - floor(at);
+    var front = 0.0;
+    var all = 1e-6;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2<i32>(k & 1, k >> 1);
+        let q = clamp(base + o, vec2<i32>(0), size - 1);
+        let weight = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1)
+            * textureLoad(cloud_color, q, 0).a;
+        front += weight * min(textureLoad(cloud_depth, q, 0).x, CLOUD_UNLIMITED);
+        all += weight;
+    }
+    return front / all;
+}
+
+@fragment
+fn fs_flash(in: FlashOut) -> @location(0) vec4<f32> {
+    let pixel = pixel_at(in.position.xy);
+    let clouds = clouds_in_front(in.uv, pixel.direction, pixel.distance).a;
+    if clouds <= 0.0 { return vec4<f32>(0.0); }
+    let front = cloud_front(in.uv);
+    let away = distance(pixel.direction * front, in.flash.xyz);
+    let arrives = in.flash.w * 1e-6 / (away * away + FLASH_WIDE * FLASH_WIDE);
+    let leaves = arrives * FLASH_THROUGH * exp(-away / FLASH_REACH) / SKY_PI;
+    let air = own_air(in.uv, pixel.direction, front).transmittance;
+    return vec4<f32>(leaves * clouds * FLASH_COLOUR * air, 0.0);
+}
+
+// A bolt: a crooked way from the cloud to the ground in so many pieces, and
+// branches that leave it and end in the air.
+const BOLT_PIECES: u32 = 96u;
+const BOLT_BRANCH_PIECES: u32 = 24u;
+// Half as wide as it looks, km.
+const BOLT_HALF_WIDTH: f32 = 0.003;
+// Of a branch, next to that of its bolt.
+const BOLT_BRANCH_WIDTH: f32 = 0.5;
+const BOLT_BRANCH_LIGHT: f32 = 0.25;
+
+struct BoltOut {
+    @builtin(position) position: vec4<f32>,
+    // Pixels from its middle, and half its width.
+    @location(0) across: f32,
+    @location(1) @interpolate(flat) half_width: f32,
+    // km from the eye.
+    @location(2) away: f32,
+    @location(3) @interpolate(flat) radiance: f32,
+}
+
+// Three numbers of 0 to 1 for `what` of a bolt.
+fn bolt_random(what: vec2<u32>, seed: u32) -> vec3<f32> {
+    let h = frame_hash3(vec3<u32>(what, seed));
+    return vec3<f32>(frame_unit(h.x), frame_unit(h.y), frame_unit(h.z));
+}
+
+// The way from `start` along `axis` at `t`: more crooked the closer one looks.
+fn bolt_at(start: vec3<f32>, axis: vec3<f32>, seed: u32, t: f32) -> vec3<f32> {
+    let right = normalize(cross(axis, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(axis.y) > 0.7 * length(axis))));
+    let front = normalize(cross(axis, right));
+    var off = vec2<f32>(0.0);
+    var bends = 3.0;
+    var wide = 0.09;
+    for (var octave = 0u; octave < 5u; octave++) {
+        let at = t * bends;
+        let here = bolt_random(vec2<u32>(u32(at), octave), seed).xy;
+        let next = bolt_random(vec2<u32>(u32(at) + 1u, octave), seed).xy;
+        off += (mix(here, next, fract(at)) * 2.0 - 1.0) * wide;
+        bends *= 2.1;
+        wide *= 0.55;
+    }
+    // It ends where it hits.
+    off *= length(axis) * min(6.0 * t, 1.0) * min(6.0 * (1.0 - t), 1.0);
+    return start + axis * t + right * off.x + front * off.y;
+}
+
+@vertex
+fn vs_bolt(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> BoltOut {
+    var out: BoltOut;
+    out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    let row = flashes[i * FLASH_WORDS];
+    let foot = flashes[i * FLASH_WORDS + 1u];
+    if row.w <= 0.0 || dot(foot.xyz, foot.xyz) == 0.0 { return out; }
+    var seed = bitcast<u32>(foot.w);
+    var start = row.xyz - frame.eye.xyz;
+    var axis = foot.xyz - row.xyz;
+    let long = length(axis);
+    var piece = v / 6u;
+    var pieces = BOLT_PIECES;
+    var light = row.w;
+    var half_width = BOLT_HALF_WIDTH;
+    if piece >= BOLT_PIECES {
+        let branch = (piece - BOLT_PIECES) / BOLT_BRANCH_PIECES;
+        piece = (piece - BOLT_PIECES) % BOLT_BRANCH_PIECES;
+        pieces = BOLT_BRANCH_PIECES;
+        let random = bolt_random(vec2<u32>(branch, 17u), seed);
+        let turn = bolt_random(vec2<u32>(branch, 29u), seed) * 2.0 - 1.0;
+        start = bolt_at(start, axis, seed, 0.15 + 0.65 * random.x);
+        axis = axis * (0.12 + 0.2 * random.y) + turn * 0.18 * long;
+        seed += 1u + branch;
+        light *= BOLT_BRANCH_LIGHT;
+        half_width *= BOLT_BRANCH_WIDTH;
+    }
+    // Two triangles from one end of the piece to the other.
+    let corner = v % 6u;
+    let end = u32(corner == 2u || corner == 3u || corner == 5u);
+    let side = select(-1.0, 1.0, corner == 1u || corner == 2u || corner == 5u);
+    let camera = cameras[0];
+    let turned = mat3x3<f32>(camera.view[0].xyz, camera.view[1].xyz, camera.view[2].xyz);
+    var ends: array<vec4<f32>, 2>;
+    var away: array<f32, 2>;
+    for (var k = 0u; k < 2u; k++) {
+        let at = bolt_at(start, axis, seed, f32(piece + k) / f32(pieces));
+        away[k] = length(at);
+        ends[k] = camera.proj * vec4<f32>(turned * at * 1000.0, 1.0);
+        if ends[k].w < 1.0 { return out; }
+    }
+    let size = vec2<f32>(textureDimensions(depth_texture));
+    let pixel_angle = 2.0 / (abs(camera.proj[1][1]) * size.y);
+    let along = (ends[1].xy / ends[1].w - ends[0].xy / ends[0].w) * size;
+    let straight = along / max(length(along), 1e-4);
+    out.half_width = max(half_width / away[end], 1e-9) / pixel_angle;
+    let drawn = max(out.half_width, 0.5) + 1.0;
+    let off = (vec2<f32>(-straight.y, straight.x) * side + straight * (f32(end) * 2.0 - 1.0) * 0.5) * drawn;
+    let clip = ends[end];
+    out.position = vec4<f32>(clip.xy + off * 2.0 / size * clip.w, 0.0, clip.w);
+    out.across = side * drawn;
+    out.away = away[end];
+    // cd over the m² that one sees of it.
+    out.radiance = light / (long * 1000.0 * 2.0 * half_width * 1000.0);
+    return out;
+}
+
+@fragment
+fn fs_bolt(in: BoltOut) -> @location(0) vec4<f32> {
+    let pixel = pixel_at(in.position.xy);
+    if pixel.distance < in.away { return vec4<f32>(0.0); }
+    let uv = in.position.xy / vec2<f32>(textureDimensions(depth_texture));
+    let clear = 1.0 - clouds_in_front(uv, pixel.direction, in.away).a;
+    let air = own_air(uv, pixel.direction, in.away).transmittance;
+    let shown = hairline(abs(in.across), in.half_width, 1.0);
+    return vec4<f32>(in.radiance * shown * clear * FLASH_COLOUR * air, 0.0);
 }
 
 struct ShellOut {

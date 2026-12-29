@@ -45,12 +45,6 @@ struct Told {
     state: Option<f64>,
 }
 
-/// What a sky is told under: the same on every machine.
-fn key(world: &World, sky: Entity) -> Option<u64> {
-    let id = attachments::meta(world, sky)?.id.0;
-    Some((id >> 64) as u64 ^ id as u64)
-}
-
 /// The key of a sky's message `number`.
 fn key_of(sky: u64, number: u8) -> u64 {
     sky.wrapping_add(u64::from(number).wrapping_mul(0x9E37_79B9_7F4A_7C15))
@@ -62,7 +56,9 @@ pub fn news(world: &World, anew: bool, say: &mut dyn FnMut(u64, Vec<u8>)) {
         let Some(shown) = weather.shown.as_ref().filter(|_| !weather.waits) else {
             continue;
         };
-        let Some(sky) = key(world, sky) else { continue };
+        let Some(sky) = attachments::shared_key(world, sky) else {
+            continue;
+        };
         let mut told = weather.online.told.lock();
         if anew {
             *told = Told::default();
@@ -119,7 +115,7 @@ pub fn hear(world: &mut World, _key: u64, piece: &[u8]) -> Result<bool, String> 
     let sky = world
         .query::<&WeatherInPlay>()
         .map(|(sky, _)| sky)
-        .find(|sky| key(world, *sky) == Some(told));
+        .find(|sky| attachments::shared_key(world, *sky) == Some(told));
     let Some(mut weather) = sky.and_then(|sky| world.get_mut::<WeatherInPlay>(sky)) else {
         return Ok(false);
     };

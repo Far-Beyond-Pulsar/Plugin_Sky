@@ -30,6 +30,9 @@ pub struct Sky {
     /// which is the mean of a day ([`Day::warmer`](crate::Day::warmer)), and as
     /// much in the gaps of the clouds.
     pub swings: [f64; 2],
+    /// Flashes of lightning an hour over each km² of it, in the clouds and to the
+    /// ground, as the mean of all of the sky.
+    pub flashes: f64,
     /// m/s, in the planet's axes: near the ground, and where high clouds are.
     pub wind: [V3; 2],
 }
@@ -54,9 +57,23 @@ pub struct Clouds {
     /// kg/m² an hour that fall (mm of rain), and the share of it that is snow.
     pub falls: f64,
     pub snow: f64,
+    /// The share of it that falls as showers, from the towers themselves: the rest
+    /// falls from sheets, those that towers leave too.
+    pub showers: f64,
     /// -1 they dissolve, 1 they grow.
     pub grows: f64,
 }
+
+/// Of what falls where all clouds are towers this much falls from the towers, and
+/// the rest from the sheets that they leave (Schumacher and Houze 2003).
+const FROM_TOWERS: f64 = 0.6;
+/// Flashes for each J that air frees as it rises with what falls again: over
+/// land and sea alike they are as many as the product of the two (Romps and
+/// others 2014).
+const FLASHES: f64 = 1.3e-11;
+/// K that what rises in a tower is warmer than the air around it where nothing
+/// but its own heat drives it, as over a sea.
+const RISES_WARMER: f64 = 0.5;
 
 impl Substance {
     /// How full of vapour the air is hides so much of the sky (Sundqvist's: a
@@ -170,19 +187,33 @@ impl Weather {
                 }
             }
             let room = (deck.dry + deck.sheet + deck.heap).max(1.0);
+            let top =
+                base + deck.sheet + deck.heap * form + deck.tower * deep * warm.min(1.0).sqrt();
+            let snow = substance.snows(warmth);
+            // Even sheets give drizzle, and heaps that fill their layer only showers.
+            let towers = 2.0 * (form - 0.5).max(0.0);
+            if substance.heat > 0.0 {
+                // Ice that meets drops charges a cloud, so what counts is how much of
+                // it is under freezing, over a base that is not.
+                let freezes = (warmth - substance.freezes) / self.planet.lapse();
+                let tallest = base + deck.sheet + deck.heap + deck.tower * warm.min(1.0).sqrt();
+                let icy = (tallest - freezes.max(base)).max(0.0);
+                let warmer = RISES_WARMER
+                    + self.stirs(cell).max(0.0) * self.planet.rises_by(substance, holds);
+                let frees = self.planet.gravity * icy * warmer / warmth.max(1.0);
+                sky.flashes += FLASHES * 1.0e6 * falls * towers * (1.0 - snow) * frees;
+            }
             sky.decks[i] = Clouds {
                 form,
                 lift: ((base - deck.base) / room).clamp(0.0, 1.0),
                 cover,
                 amount: air.cloud[i],
                 base,
-                top: base
-                    + deck.sheet
-                    + deck.heap * form
-                    + deck.tower * deep * warm.min(1.0).sqrt(),
+                top,
                 rises: now.rises[i],
                 falls,
-                snow: substance.snows(warmth),
+                showers: FROM_TOWERS * towers,
+                snow,
                 grows: (grows / (0.3 * scale)).clamp(-1.0, 1.0),
             };
             clear *= 1.0 - cover;

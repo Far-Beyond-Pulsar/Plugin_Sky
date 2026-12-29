@@ -2,6 +2,7 @@
 //! `helio_scene_join::RowJoin`); a planet placed at its owner is centred on
 //! the owner's position.
 use crate::changes::{CloudState, CloudStateRow};
+use crate::flashes::{FlashRow, Flashes};
 use helio_scene_join::{BufferKey, Placement, RowJoin, RowJoinKeys, RowTable};
 
 /// An atmosphere centred on its owner (`rows_atmospheres.wgsl`): reads the owner's
@@ -17,16 +18,18 @@ pub const ATMOSPHERE_SOURCE_ROW_BYTES: u64 = ATMOSPHERE_WORDS as u64 * 4;
 
 pub const ATMOSPHERES_KEY: BufferKey = BufferKey::of("atmospheres");
 
-/// How many skies the game may keep the clouds of.
-const SKIES: u32 = 4;
+/// How many skies the game may keep the clouds of, and their lightning.
+pub(crate) const SKIES: u32 = 4;
 
-/// The sky's row join, from the atmosphere rows at `atmospheres` and what the
-/// game says of their clouds at `clouds` ([`crate::changes::CloudState`]).
+/// The sky's row join, from the atmosphere rows at `atmospheres`, what the
+/// game says of their clouds at `clouds` ([`crate::changes::CloudState`]) and
+/// their lightning at `flashes` ([`crate::flashes::Flashes`]).
 pub fn scene_rows(
     device: &wgpu::Device,
     keys: RowJoinKeys,
     atmospheres: BufferKey,
     clouds: BufferKey,
+    flashes: BufferKey,
 ) -> RowJoin {
     RowJoin::new(
         device,
@@ -53,6 +56,17 @@ pub fn scene_rows(
             .records(CloudState::ROWS)
             .gated_on((std::mem::offset_of!(CloudStateRow, sky) / 4) as u32)
             .packed(SKIES * CloudState::ROWS),
+            RowTable::new(
+                "Sky Rows Lightning",
+                crate::atmosphere::FLASHES.key(),
+                flashes,
+                std::mem::size_of::<Flashes>() as u64,
+                (std::mem::size_of::<FlashRow>() / 4) as u32,
+                0,
+            )
+            .records(crate::flashes::MOST as u32)
+            .gated_on((std::mem::offset_of!(FlashRow, light) / 4) as u32)
+            .packed(SKIES * crate::flashes::MOST as u32),
         ],
     )
 }

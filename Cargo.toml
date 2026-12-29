@@ -40,6 +40,7 @@ sky_editor = { workspace = true, optional = true }
 # The engine seams the plugin registers into.
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
 pulsar_world_registry = { workspace = true }
+inventory = { workspace = true }
 # How the clouds are asked for water and given some.
 pulsar_air = { workspace = true }
 # Saved with the game, and told to its players.

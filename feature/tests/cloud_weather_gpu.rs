@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 use glam::{DQuat, DVec3};
 use helio_frame_api::rays::stream::SceneRay;
-use helio_pass_sky::changes::{changed, CloudStateRow};
+use helio_pass_sky::changes::{changed, raised, CloudStateRow};
 use helio_pass_sky::weather::{deck_over, over, Carried, Weather};
 use helio_pass_sky::weather_map::{Faces, Fine, Region, WeatherMap};
 use helio_pass_sky::{AtmosphereRow, CloudDeck, CloudLayer, PlanetWeather, MORE_DECKS};
@@ -152,6 +152,8 @@ fn the_clouds_are_drawn_as_the_game_says() {
         let at = |x: f64, z: f64| DVec3::new(x, shell, z).normalize() * shell;
         // Below the places over the planet's top.
         let done = [(at(-2.0, 1.0), 2.5, -1.0), (at(2.0, 0.0), 2.0, 0.9)];
+        // A storm's tower, from which the first takes too.
+        let tower = (at(-3.5, 0.5), 3.0, 0.8);
         let word = CloudStateRow {
             at: carried.drift.as_vec3().to_array(),
             amount: carried.phase as f32,
@@ -167,6 +169,13 @@ fn the_clouds_are_drawn_as_the_game_says() {
             sky: 1,
             ..CloudStateRow::default()
         }));
+        rows.push(CloudStateRow {
+            at: tower.0.as_vec3().to_array(),
+            radius: tower.1,
+            tall: tower.2,
+            sky: 1,
+            ..CloudStateRow::default()
+        });
         // Of another sky: nothing here.
         rows.push(CloudStateRow {
             at: at(0.0, 0.0).as_vec3().to_array(),
@@ -179,11 +188,14 @@ fn the_clouds_are_drawn_as_the_game_says() {
             .iter()
             .map(|place| {
                 let weather = over(&sky, &carried, None, *place);
-                let near = done
-                    .iter()
-                    .map(|(at, radius, amount)| (place.distance(*at) as f32 / radius, *amount));
+                let near = |(at, radius, amount): &(DVec3, f32, f32)| {
+                    (place.distance(*at) as f32 / radius, *amount)
+                };
+                let tall = raised(std::iter::once(near(&tower)));
+                let filled = 1.0 - (1.0 - weather.cover) * (1.0 - tall);
                 Weather {
-                    cover: changed(weather.cover, near),
+                    cover: changed(filled, done.iter().map(near)),
+                    kind: weather.kind.max(tall),
                     ..weather
                 }
             })

@@ -323,6 +323,7 @@ pub struct Frames {
     wind: wgpu::Buffer,
     /// What a game says of the clouds (`helio_pass_sky::changes`).
     cloud_state: wgpu::Buffer,
+    flashes: wgpu::Buffer,
     weather: Option<[wgpu::Buffer; 2]>,
     generation: u64,
 }
@@ -398,6 +399,7 @@ impl Frames {
             directional: storage(gpu, "directional", bytemuck::bytes_of(&lights)),
             wind,
             cloud_state: storage(gpu, "cloud state", &[0; 32]),
+            flashes: storage(gpu, "flashes", &[0; 32]),
             weather: None,
             generation: 0,
         };
@@ -540,6 +542,12 @@ impl Frames {
         self.rewrite_rows();
     }
 
+    /// The lightning that there is now.
+    pub fn strike(&mut self, flashes: &[helio_pass_sky::flashes::FlashRow]) {
+        self.flashes = storage(self.input.gpu, "flashes", bytemuck::cast_slice(flashes));
+        self.rewrite_rows();
+    }
+
     /// The weather that a game simulates for the first sky.
     pub fn tell_the_weather(&mut self, map: Option<&helio_pass_sky::weather_map::WeatherMap>) {
         // The buffers stay when no sky has weather in them.
@@ -586,6 +594,13 @@ impl Frames {
                 handle(
                     &self.cloud_state,
                     std::mem::size_of::<helio_pass_sky::CloudStateRow>(),
+                ),
+            ),
+            (
+                helio_pass_sky::atmosphere::FLASHES.key(),
+                handle(
+                    &self.flashes,
+                    std::mem::size_of::<helio_pass_sky::flashes::FlashRow>(),
                 ),
             ),
         ];
