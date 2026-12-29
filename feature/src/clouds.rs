@@ -51,6 +51,7 @@ use crate::light_grid::{
     Clouds, LightGrid, ATMOSPHERE_CLOUD_LIGHT, ATMOSPHERE_CLOUD_LIGHT_GRID,
     ATMOSPHERE_CLOUD_LIGHT_WEATHER, CLOUD_LIGHT_GRID_SNIPPET,
 };
+use crate::weather::PLANET_WEATHER_SIDE;
 use crate::CloudQuality;
 use bytemuck::{Pod, Zeroable};
 use helio_core::graph::ports::{
@@ -281,9 +282,6 @@ impl Ports for CloudTracePorts {
 }
 
 const WEATHER_SIDE: u32 = 64;
-/// Texels along each side of each face of the planet's weather: about 20 km
-/// on Earth, finer than its finest scale.
-pub(crate) const PLANET_WEATHER_SIDE: u32 = 512;
 const PLANET_WEATHER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// While the weather evolves, each frame refreshes every this-many-th row
 /// of the planet's weather.
