@@ -42,7 +42,8 @@ impl AirPreset {
 /// sun kept): `None` for [`AirPreset::Custom`] (the authored sky stays);
 /// [`AirPreset::None`] is a disabled sky. `density` scales every
 /// coefficient, `tint` the molecular scattering per channel (the sky's
-/// colour), `haze` the aerosols. The clouds stay as authored.
+/// colour), `haze` the aerosols. The clouds, their weather and the night sky stay
+/// as authored.
 pub fn sky_for_air(
     sky: &AtmosphereComponent,
     air: AirPreset,
@@ -80,13 +81,7 @@ pub fn sky_for_air(
     let times = |v: [f32; 3], k: [f32; 3]| [v[0] * k[0], v[1] * k[1], v[2] * k[2]];
     Some(AtmosphereComponent {
         enabled: density > 0.0,
-        placement: sky.placement,
-        planet_radius_km: sky.planet_radius_km,
-        sun_angular_radius_deg: sky.sun_angular_radius_deg,
-        ground_albedo: sky.ground_albedo,
-        below_horizon: sky.below_horizon,
-        aerial_perspective_density: sky.aerial_perspective_density,
-        aerial_haze_start_m: sky.aerial_haze_start_m,
+        thickness_km: preset.thickness_km,
         rayleigh_scattering: times(
             preset.rayleigh_scattering,
             tint.map(|t| t.max(0.0) * density),
@@ -94,35 +89,14 @@ pub fn sky_for_air(
         mie_scattering: preset.mie_scattering.map(|v| v * density * haze),
         mie_absorption: preset.mie_absorption.map(|v| v * density * haze),
         ozone_absorption: preset.ozone_absorption.map(|v| v * density),
-        // The clouds stay as authored.
-        clouds_enabled: sky.clouds_enabled,
-        clouds_shade_the_sun: sky.clouds_shade_the_sun,
-        cloud_bottom_km: sky.cloud_bottom_km,
-        cloud_top_km: sky.cloud_top_km,
-        cloud_coverage: sky.cloud_coverage,
-        cloud_type: sky.cloud_type,
-        cloud_extinction_per_km: sky.cloud_extinction_per_km,
-        cloud_weather_km: sky.cloud_weather_km,
-        cloud_shape_km: sky.cloud_shape_km,
-        cloud_detail_km: sky.cloud_detail_km,
-        cloud_erosion: sky.cloud_erosion,
-        cloud_use_global_wind: sky.cloud_use_global_wind,
-        cloud_wind: sky.cloud_wind,
-        cloud_albedo: sky.cloud_albedo,
-        cloud_voxels: sky.cloud_voxels,
-        cloud_voxel_m: sky.cloud_voxel_m,
-        cloud_voxel_fill: sky.cloud_voxel_fill,
-        cloud_pole: sky.cloud_pole,
-        cloud_circulation: sky.cloud_circulation,
-        cloud_circulation_cells: sky.cloud_circulation_cells,
-        cloud_synoptic_km: sky.cloud_synoptic_km,
-        cloud_storminess: sky.cloud_storminess,
-        cloud_mesoscale_km: sky.cloud_mesoscale_km,
-        cloud_cirrus: sky.cloud_cirrus,
-        cloud_cirrus_km: sky.cloud_cirrus_km,
-        cloud_evolution: sky.cloud_evolution,
-        cloud_seed: sky.cloud_seed,
-        ..preset
+        rayleigh_scale_height_km: preset.rayleigh_scale_height_km,
+        mie_scale_height_km: preset.mie_scale_height_km,
+        mie_anisotropy: preset.mie_anisotropy,
+        ozone_center_km: preset.ozone_center_km,
+        ozone_width_km: preset.ozone_width_km,
+        // Only the air is the ground's: the clouds, the weather and the night stay
+        // as authored.
+        ..sky.clone()
     })
 }
 
@@ -225,6 +199,8 @@ mod tests {
             clouds_enabled: true,
             clouds_shade_the_sun: false,
             cloud_coverage: 0.7,
+            weather_speed: 60.0,
+            star_count: 5.0,
             ..Default::default()
         };
         assert!(
@@ -266,5 +242,6 @@ mod tests {
             air.clouds_enabled && !air.clouds_shade_the_sun && air.cloud_coverage == 0.7,
             "a world's air keeps its clouds"
         );
+        assert_eq!((air.weather_speed, air.star_count), (60.0, 5.0));
     }
 }

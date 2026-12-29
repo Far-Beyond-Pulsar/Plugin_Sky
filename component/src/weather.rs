@@ -27,21 +27,17 @@ use pulsar_component_lifecycle::SessionScope;
 use pulsar_scene_model::attachments;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::SystemContext;
-use weather_sim::{Climate, Ground, Planet, Weather, cell_at};
+use weather_sim::{Ground, Source, Weather, World as Planet, cell_at};
 
-use crate::AtmosphereComponent;
+use crate::{AtmosphereComponent, ClimateComponent, climate};
 
 /// Cells along a face: 209 km each on Earth.
 const SIDE: usize = 48;
-/// The weather settles in larger cells first, for so many days.
+/// The weather settles in larger cells first.
 const ROUGH_SIDE: usize = 16;
-const SETTLES_DAYS: f64 = 20.0;
 const DAY: f64 = 86_400.0;
 /// Times that are ready: the one that is shown, and the next.
 const READY: usize = 2;
-/// The smallest planet the weather is computed for as it is (km). A smaller one
-/// has the weather of this one made smaller.
-const SMALLEST_KM: f64 = 6371.0;
 /// How much faster the weather of a small planet goes at most.
 const FASTEST: f64 = 300.0;
 /// How much of an anomaly of 1 is in the share of the sky that is hidden
@@ -52,48 +48,46 @@ const CONTRAST: f64 = 2.0;
 #[derive(Clone, Debug, PartialEq)]
 struct Asked {
     planet: Planet,
-    climate: Climate,
     seed: u64,
     /// How much of it shows: none on planets too small for a few storms.
     room: f64,
 }
 
 impl Asked {
-    /// What `sky` asks for, and how many seconds of its weather a second of the
-    /// game is. None where its weather is not simulated.
-    fn by(sky: &AtmosphereComponent) -> Option<(Self, f64)> {
+    /// What `sky` asks for with the `climate` beside it, and how many seconds of
+    /// its weather a second of the game is. None where its weather is not
+    /// simulated.
+    fn by(sky: &AtmosphereComponent, climate: Option<&ClimateComponent>) -> Option<(Self, f64)> {
         let speed = f64::from(sky.weather_speed);
         if !(speed > 0.0 && speed.is_finite() && sky.clouds_enabled && sky.enabled) {
             return None;
         }
-        let radius = f64::from(sky.planet_radius_km).max(1.0e-3);
-        let storm = f64::from(sky.cloud_synoptic_km).max(1.0e-3);
-        let room = ((radius / storm - 1.0) / 3.0).clamp(0.0, 1.0);
+        let radius = f64::from(sky.planet_radius_km).max(1.0e-3) * 1000.0;
+        let mut planet = climate.map_or_else(Planet::earth, ClimateComponent::world);
+        // A small planet has a large one's weather, smaller and so faster: its
+        // clouds go by at the speed of the wind.
+        let larger = (planet.planet.radius / radius).max(1.0);
+        planet.planet.radius = radius * larger;
+        if climate.is_none() {
+            // Earth's, as the sky's own settings change it. From one low to the
+            // next there are two of their sizes.
+            let share = |v: f32| f64::from(v.clamp(0.0, 1.0));
+            let earth = &mut planet.climate;
+            earth.storm_size = 2.0 * f64::from(sky.cloud_synoptic_km) * larger * 1000.0;
+            earth.storminess = share(sky.cloud_storminess);
+            earth.low_at_coldest = earth.low_at_warmest
+                + (earth.low_at_coldest - earth.low_at_warmest) * share(sky.cloud_circulation);
+        }
+        planet.planet.axis = sky.cloud_pole.map(f64::from);
+        let planet = planet.sound();
+        // None on planets too small for a few storms.
+        let storm = 0.5 * planet.climate.storm_size;
+        let room = ((planet.planet.radius / storm - 1.0) / 3.0).clamp(0.0, 1.0);
         if room == 0.0 {
             return None;
         }
-        // A small planet has a large one's weather, smaller and so faster: its
-        // clouds go by at the speed of the wind.
-        let larger = (SMALLEST_KM / radius).max(1.0);
-        let axis = DVec3::from_array(sky.cloud_pole.map(f64::from));
-        let share = |v: f32| f64::from(v.clamp(0.0, 1.0));
-        let earth = Climate::default();
-        let climate = Climate {
-            // From one low to the next there are two of their sizes.
-            storm_size: (2.0 * storm * larger * 1000.0).max(5.0e5),
-            storminess: share(sky.cloud_storminess),
-            low_at_poles: earth.low_at_equator
-                + (earth.low_at_poles - earth.low_at_equator) * share(sky.cloud_circulation),
-            ..earth
-        };
-        let planet = Planet {
-            radius: radius * larger * 1000.0,
-            axis: axis.try_normalize().unwrap_or(DVec3::Y).to_array(),
-            ..Planet::earth()
-        };
         let asked = Self {
             planet,
-            climate,
             seed: u64::from(sky.cloud_seed),
             room: room * room * (3.0 - 2.0 * room),
         };
@@ -102,22 +96,30 @@ impl Asked {
 
     /// Whether weather of `other` can go on as this one's.
     fn goes_on(&self, other: &Self) -> bool {
-        self.planet == other.planet && self.seed == other.seed
+        self.planet.planet == other.planet.planet
+            && self.planet.ground == other.planet.ground
+            && self.planet.climate.substances.len() == other.planet.climate.substances.len()
+            && self.seed == other.seed
     }
 
-    fn ground(_: [f64; 3]) -> Ground {
-        Ground::SEA
+    /// The same all over.
+    fn ground(&self) -> impl Fn([f64; 3]) -> Ground + use<> {
+        let ground = self.planet.ground;
+        move |_| ground
     }
 
     /// Weather that has gone on for a while.
     fn settled(&self, stop: &dyn Fn() -> bool) -> Option<Weather> {
         let new = |side| {
-            let (planet, climate) = (self.planet.clone(), self.climate.clone());
-            Weather::new(side, planet, climate, self.seed, Self::ground)
+            let Planet {
+                planet, climate, ..
+            } = self.planet.clone();
+            Weather::new(side, planet, climate, self.seed, self.ground())
         };
         let mut rough = new(ROUGH_SIDE);
         let seconds = rough.longest_step();
-        while rough.seconds < SETTLES_DAYS * DAY {
+        let settles = self.planet.settles_days() * DAY;
+        while rough.seconds < settles {
             if stop() {
                 return None;
             }
@@ -135,7 +137,8 @@ struct Moment {
     /// Seconds since it began.
     at: f64,
     regions: Vec<Region>,
-    /// mm an hour under each share of the sky that is hidden, by cell.
+    /// mm an hour under each share of the sky that is hidden, by cell. Dust that
+    /// settles is no rain.
     rain: Vec<f32>,
     /// To begin there again ([`Weather::read`]).
     state: Arc<[u8]>,
@@ -165,7 +168,17 @@ impl Moment {
             regions: skies.iter().map(region).collect(),
             rain: skies
                 .iter()
-                .map(|sky| (sky.rain / sky.cover.max(0.1)) as f32)
+                .map(|sky| {
+                    let wet = |i: &usize| {
+                        let substance = weather.climate.substances.get(*i);
+                        substance.is_some_and(|s| matches!(s.source, Source::Rises(_)))
+                    };
+                    let falls: f64 = (0..sky.decks.len())
+                        .filter(wet)
+                        .map(|i| sky.decks[i].falls)
+                        .sum();
+                    (falls / sky.cover.max(0.1)) as f32
+                })
                 .collect(),
             state: weather.write().into(),
         }
@@ -278,8 +291,10 @@ fn run(shared: &Shared, ctx: &TaskContext) {
         profiling::profile_scope!("Weather::Step");
         if going.get(&sky).is_none_or(|going| going.made != made) {
             let begins = begins.as_deref().and_then(|bytes| {
-                let (planet, climate) = (asked.planet.clone(), asked.climate.clone());
-                let weather = Weather::read(bytes, planet, climate, Asked::ground);
+                let Planet {
+                    planet, climate, ..
+                } = asked.planet.clone();
+                let weather = Weather::read(bytes, planet, climate, asked.ground());
                 weather.filter(|weather| weather.grid.side() == SIDE)
             });
             let stop = || !shared.wants(sky, made);
@@ -299,7 +314,7 @@ fn run(shared: &Shared, ctx: &TaskContext) {
         let Some(Going { weather, last, .. }) = going.get_mut(&sky) else {
             continue;
         };
-        weather.climate = asked.climate;
+        weather.climate = asked.planet.climate;
         weather.step(weather.longest_step());
         let from = std::mem::replace(last, Arc::new(Moment::of(weather, asked.room)));
         let span = Span {
@@ -449,7 +464,7 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
     let asked: Vec<_> = world
         .query::<&AtmosphereComponent>()
         .filter(|(sky, _)| attachments::is_enabled(world, *sky))
-        .filter_map(|(sky, of)| Some((sky, Asked::by(of)?)))
+        .filter_map(|(sky, of)| Some((sky, Asked::by(of, climate::beside(world, sky))?)))
         .collect();
     if had.is_empty() && asked.is_empty() {
         return;
@@ -651,6 +666,41 @@ mod tests {
         go_on(&mut world, &mut scope, 0.05);
         assert_eq!(covers(&world), painted);
         assert_eq!(scope.resource_count(), 0, "its thread is gone");
+    }
+
+    /// A climate beside the sky is the weather's: another kind of planet has other
+    /// clouds, and one that is off is none.
+    #[test]
+    fn the_climate_beside_the_sky_makes_its_weather() {
+        let ((mut world, sky), mut session) = (level(), scope(SessionKind::Editor));
+        until(&mut world, &mut session, 0.0, |world| is_there(world, sky));
+        let earth = covers(&world);
+        let owner = attachments::owner_of(&world, sky).unwrap();
+        let mut giant = ClimateComponent {
+            kind: crate::ClimateKind::GasGiant,
+            ..ClimateComponent::default()
+        };
+        giant.take_numbers();
+        let climate = world.spawn();
+        world.insert(climate, attachments::ComponentOwner::new(owner, true));
+        world.insert(climate, giant);
+        world.insert(owner, attachments::ComponentAttachments(vec![sky, climate]));
+        let asked = |world: &World| {
+            let of = world.get::<AtmosphereComponent>(sky).unwrap();
+            Asked::by(of, climate::beside(world, sky)).unwrap()
+        };
+        let (giant, speed) = asked(&world);
+        assert_eq!(giant.planet.climate.substances.len(), 3);
+        // Earth's size here, so all goes as much faster.
+        let smaller = giant.planet.planet.radius / 6.36e6;
+        assert!((10.0..12.0).contains(&smaller), "{smaller}");
+        assert!((speed / 1000.0 / smaller - 1.0).abs() < 0.01, "{speed}");
+
+        go_on(&mut world, &mut session, 0.0);
+        until(&mut world, &mut session, 0.0, |world| is_there(world, sky));
+        assert!(off(&earth, &covers(&world)) > 0.05);
+        attachments::set_enabled(&mut world, climate, false);
+        assert_eq!(asked(&world).0.planet.climate.substances.len(), 1);
     }
 
     #[test]

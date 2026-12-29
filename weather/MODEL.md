@@ -5,8 +5,9 @@ What `weather_sim` computes, why it is this and not more, and what it leaves out
 ## State
 
 The planet has six faces of `n` x `n` cells (the faces of a cube, blown up to a sphere). Over each cell there are
-two layers of air: a lower, cooler one that holds the water, and an upper, warmer one. Each has a thickness and a
-wind. The lower one has vapour and cloud, in mm of water. Together both are about 10 km.
+two layers of air: a lower, cooler one that holds what makes clouds, and an upper, warmer one. Each has a thickness
+and a wind. The lower one has the vapour and the cloud of up to three substances, in kg/m² (mm of water). On Earth
+both together are about 10 km.
 
 | Side | Cells | A cell on Earth | Longest step | A step on one thread |
 |---|---|---|---|---|
@@ -25,7 +26,8 @@ For each layer `l`, with `h` its thickness and `u` its wind:
     p_lower = p_upper - g' h_high
 
 `g'` is gravity times how much warmer the upper air is. `G` only sets how fast waves of the whole air are; it is
-less than the planet's gravity, so that steps can be longer. The storms are the same.
+`2 g'`, less than the planet's gravity, so that steps can be longer. The storms are the same. With no more than `g'`
+the two layers would be no fluid that can lie still, and the computation would break.
 
 What crosses a side leaves one cell and enters the other, so air and water are exact to rounding. Vectors are kept in
 the planet's axes and laid level after each step, so faces have no seams and there are no metric terms.
@@ -40,10 +42,14 @@ A wind in balance with its pressure (the second test of Williamson and others, 1
 - **The ground** stops the lower wind within days. Land gives less water than the sea. Mountains stand in the lower
   air's way, up to 1200 m of it, and the air over high ground holds less vapour: so it rains where the wind comes up
   to them, and less behind them.
-- **Water** rises from the sea by wind and dryness. What is over the most that the air holds becomes cloud, and its
+- **What lies below** a planet without ground is not still. It streams in belts, and the lower wind is pulled to those
+  streams instead of to rest.
+- **Water**, or methane, ammonia or acid, rises from the sea by wind and dryness. What is over the most that the air holds becomes cloud, and its
   heat lifts air into the upper layer, which draws in more: this is what makes rain gather in bands and fronts. The
   lift spreads over the cells around, otherwise one cell draws in all the water near it and stays a point of rain.
   Cloud over a small amount rains out in hours. In dry air it is vapour again.
+- **Dust** is lifted by wind over a threshold, by its square, from loose ground. It is a cloud at once, goes with the
+  wind and settles in days.
 - **Storms.** Lows and highs grow out of the jets on a real planet. In this model they do too, but at 0.12 a day at
   this size of cells, which is too slow against the ground's friction. So they are started, as models of the upper
   air do (Vallis and others, 2004): a push that turns the air about a place for two to five days and goes along with
@@ -67,9 +73,31 @@ Trade winds, jets, clear subtropics and cloudy storm tracks are where Earth has 
 rains 1.0 mm a day (Earth about 2.7), the upper wind at the equator blows from the east at 16 m/s, and the wind near
 the ground under the jets is weak (Earth has about 5 m/s from the west there).
 
+## Other planets
+
+`World` has numbers to begin from. What the model makes of them (`examples/worlds.rs`, 24 to 40 cells a side):
+
+| World | Like | What comes of it |
+|---|---|---|
+| `earth` | Earth | See above |
+| `desert` | Mars | Jets of 34 to 38 m/s at 45 degrees, 40 K from the equator to the poles, dust over a quarter to two thirds of the sky |
+| `methane` | Titan | Winds of 1 to 3 m/s, clouds and rain within 20 degrees of the equator, next to none at the poles |
+| `acid` | Venus | All the air goes round against the planet's turning, 92 m/s at the equator. Closed clouds within 30 degrees, 0.8 of the sky at the poles, where the real ones are closed by a haze that this has not |
+| `gas_giant` | Jupiter | A jet to the east of 56 m/s at the equator and 34 m/s above it, belts of 1 to 3 m/s elsewhere (Jupiter has 10 to 40), cloudy zones and clearer belts in three decks |
+| `one_face` | A planet that shows its sun one side | Air rises under the sun, clouds gather there, and the night side is clear |
+
+A gas giant's belts are given from below, not found: what makes them on Jupiter is still argued about, and it is much
+finer than a cell here.
+
+`World::sound` changes numbers that the model cannot compute to the nearest that it can, so any an author writes are
+weather. A test runs random planets with each number up to a hundred times more or less than Earth's. Where storms
+make winds that outrun a step, that step goes in parts.
+
 ## What it leaves out
 
 - Heights within a layer: which clouds are deep comes from how full the air is, how it rises and how warm it is.
 - Clouds smaller than a cell. The cover of a cell is a share (Sundqvist's), and what shape that share has is for
   whoever draws it.
-- Seasons, day and night, currents of the sea.
+- The course of the seasons (where the sun is overhead is a number that a game can move), day and night, currents
+  of the sea.
+- Light and chemistry: haze, and what makes acid out of light.

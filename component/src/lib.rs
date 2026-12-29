@@ -4,6 +4,8 @@
 //! - The component ([`component`]): [`AtmosphereComponent`], a planet's air
 //!   and its clouds; a level has one over its ground ([`level_atmosphere`])
 //!   and one more for each planet.
+//! - What its simulated weather is made from: [`ClimateComponent`], on the same
+//!   object ([`climate`]).
 //! - Its row ([`AtmosphereSourceRow`]): the atmosphere row SceneDB derives
 //!   from the authored value; the plugin's row join places a planet at its
 //!   owner (`helio_pass_sky::scene_rows`).
@@ -23,10 +25,15 @@ mod rows;
 #[cfg(feature = "gpu")]
 pub use rows::*;
 
+pub mod climate;
 pub mod clouds;
 pub mod component;
 pub mod ground;
 pub mod weather;
+pub use climate::{
+    CLIMATE_CLASS, CLIMATE_NUMBERS, ClimateComponent, ClimateKind, ClimateSubstance,
+    SubstanceSource,
+};
 pub use ground::{AirPreset, same_sky, sky_for_air, sky_on_ground};
 
 pub use component::*;

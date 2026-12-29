@@ -12,6 +12,9 @@ sky_component = { workspace = true }
 # The level editor UI the root registers through its extension points
 # (`ui_level_editor::extend`).
 ui_level_editor = { workspace = true }
+# The inspector's list editor, for what a climate's air carries.
+ui_common = { workspace = true }
+pulsar_scenedb = { workspace = true }
 rust-i18n = { workspace = true }
 # Adding the CC0 Deep-Space panoramas to a project (`panoramas`): the shell
 # downloads and verifies the archive (`ui_level_editor::extend::StarterContent`),
