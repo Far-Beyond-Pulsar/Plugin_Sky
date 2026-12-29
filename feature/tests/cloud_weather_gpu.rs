@@ -53,7 +53,7 @@ fn drawn(
         frames.say_of_clouds(rows);
     }
     frames.every(0.0);
-    frames.until(|| ran.load(Ordering::Acquire));
+    frames.until(|| ran.load(Ordering::Acquire) > 0);
     // The planet's weather is made a part a frame.
     for map in maps {
         frames.tell_the_weather(*map);

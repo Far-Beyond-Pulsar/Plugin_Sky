@@ -3,20 +3,23 @@
 
 use glam::Vec3;
 use helio_pass_sky::{
-    AtmosphereCompositePass, AtmosphereRow, CloudLayer, CloudTracePass, PlanetWeather,
+    AtmosphereCompositePass, AtmosphereRow, CloudDrawing, CloudLayer, CloudLighting,
+    CloudTracePass, PlanetWeather,
 };
 
 mod common;
 use common::{gpu, sun, white, Frames, Noise, View, TARGET};
 
+/// The ways the clouds are lit.
+const LIGHTINGS: [CloudLighting; 2] = [CloudLighting::Octaves, CloudLighting::Network];
 /// Frames for the tables and the noise to be made in.
 const FIRST: usize = 24;
 /// Frames flown.
 const FLOWN: u32 = 32;
 
 /// The voxel planet's clouds over its unlit ground, in `view` from `eye`
-/// (metres), come to by `flown` a frame.
-fn seen(view: View, eye: Vec3, flown: Vec3) -> Vec<[f32; 4]> {
+/// (metres), come to by `flown` a frame, lit by `lighting`.
+fn seen(lighting: CloudLighting, view: View, eye: Vec3, flown: Vec3) -> Vec<[f32; 4]> {
     let gpu = gpu().expect("checked by the caller");
     let row = AtmosphereRow::earth().with_clouds(CloudLayer {
         weather: PlanetWeather {
@@ -26,9 +29,13 @@ fn seen(view: View, eye: Vec3, flown: Vec3) -> Vec<[f32; 4]> {
         ..CloudLayer::cumulus()
     });
     let suns = [sun(35.0, 30.0, [20.0; 3])];
-    let mut frames = Frames::seeing(gpu, row, eye.y, view, &suns, |graph| {
+    let drawing = CloudDrawing {
+        lighting,
+        ..Default::default()
+    };
+    let mut frames = Frames::drawing(gpu, drawing, row, eye.y, view, &suns, |graph| {
         graph.add_pass(Box::new(Noise::new(gpu, white)));
-        graph.add_pass(Box::new(CloudTracePass::new(&gpu.device)));
+        graph.add_pass(Box::new(CloudTracePass::drawing(&gpu.device, drawing)));
         graph.add_pass(Box::new(AtmosphereCompositePass::new(
             &gpu.device,
             TARGET,
@@ -60,16 +67,18 @@ fn clouds_stay_whole_while_the_eye_flies() {
         pitch: -0.7,
     };
     let eye = Vec3::Y * 40_000.0;
-    let still = seen(view, eye, Vec3::ZERO);
-    let bright: f32 = still.iter().map(|pixel| pixel[1]).sum();
-    for flown in [Vec3::NEG_Y * 1000.0, Vec3::NEG_Y * 4000.0, Vec3::X * 2000.0] {
-        let picture = seen(view, eye, flown);
-        let pixels = picture.iter().zip(&still);
-        let off = pixels.map(|(a, b)| (a[1] - b[1]).abs()).sum::<f32>() / bright;
-        println!("{flown} m a frame: off by {off}");
-        // 0.09 at most as it is; 0.30 coming down with last frame's distances
-        // taken for this frame's.
-        assert!(off < 0.15, "{flown} m a frame: off by {off}");
+    for lighting in LIGHTINGS {
+        let still = seen(lighting, view, eye, Vec3::ZERO);
+        let bright: f32 = still.iter().map(|pixel| pixel[1]).sum();
+        for flown in [Vec3::NEG_Y * 1000.0, Vec3::NEG_Y * 4000.0, Vec3::X * 2000.0] {
+            let picture = seen(lighting, view, eye, flown);
+            let pixels = picture.iter().zip(&still);
+            let off = pixels.map(|(a, b)| (a[1] - b[1]).abs()).sum::<f32>() / bright;
+            println!("{lighting:?}, {flown} m a frame: off by {off}");
+            // 0.09 at most as it is; 0.30 coming down with last frame's distances
+            // taken for this frame's.
+            assert!(off < 0.15, "{lighting:?}, {flown} m a frame: off by {off}");
+        }
     }
 }
 
@@ -86,17 +95,19 @@ fn a_cloud_is_as_bright_on_either_side_of_where_its_light_is_coarser() {
         fov_y: 0.8,
         pitch: -0.45,
     };
-    let picture = seen(view, Vec3::Y * 8000.0, Vec3::ZERO);
-    // One cloud fills these rows; the change is between them.
-    let bright = |rows: std::ops::Range<usize>| {
-        let rows = rows.flat_map(|y| &picture[y * 640..][..200]);
-        rows.map(|pixel| pixel[1]).sum::<f32>()
-    };
-    let step = bright(96..108) / bright(126..138);
-    println!("{step} times as bright beyond");
-    // 0.99 as it is, 1.40 when the far steps were two;
-    // with the near clouds' steps everywhere 1.04.
-    assert!((0.85..1.15).contains(&step), "{step}");
+    for lighting in LIGHTINGS {
+        let picture = seen(lighting, view, Vec3::Y * 8000.0, Vec3::ZERO);
+        // One cloud fills these rows; the change is between them.
+        let bright = |rows: std::ops::Range<usize>| {
+            let rows = rows.flat_map(|y| &picture[y * 640..][..200]);
+            rows.map(|pixel| pixel[1]).sum::<f32>()
+        };
+        let step = bright(96..108) / bright(126..138);
+        println!("{lighting:?}: {step} times as bright beyond");
+        // 0.99 as it is, 1.40 when the far steps were two;
+        // with the near clouds' steps everywhere 1.04.
+        assert!((0.85..1.15).contains(&step), "{lighting:?}: {step}");
+    }
 }
 
 /// A cloud's edge is found in the last frame where the cloud was, not where
@@ -115,7 +126,7 @@ fn a_clouds_edge_is_smooth_while_the_eye_flies() {
     let eye = Vec3::Y * 9000.0;
     // One cloud and the ground around it.
     let cloud = |flown| {
-        let picture = seen(view, eye, flown);
+        let picture = seen(CloudLighting::Octaves, view, eye, flown);
         let rows = (290..418).flat_map(|y| picture[y * 512..][..192].to_vec());
         rows.map(|pixel| pixel[1]).collect::<Vec<_>>()
     };
