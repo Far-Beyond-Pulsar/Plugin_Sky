@@ -65,8 +65,8 @@ use helio_frame_api::sampling;
 
 use crate::atmosphere::{
     plan_args_offset, ATMOSPHERE_ACTIVE, ATMOSPHERE_MULTI_SCATTERING, ATMOSPHERE_TRANSMITTANCE,
-    SKY_AERIAL, SKY_FRAME, SKY_FRAME_COVER_OFFSET, SKY_LAYERS, SKY_LAYERS_SNIPPET,
-    SKY_PLAN_WEATHER, SKY_SNIPPET, SKY_TABLE, SKY_TABLE_SNIPPET,
+    SKY_AERIAL, SKY_AERIAL_TRANSMITTANCE, SKY_FRAME, SKY_FRAME_COVER_OFFSET, SKY_LAYERS,
+    SKY_LAYERS_SNIPPET, SKY_PLAN_WEATHER, SKY_SNIPPET, SKY_TABLE, SKY_TABLE_SNIPPET,
 };
 use crate::steps::Steps;
 
@@ -214,6 +214,7 @@ pub struct CloudTracePorts {
     transmittance: Port<Texture>,
     multi_scattering: Port<Texture>,
     aerial: Port<Texture>,
+    aerial_transmittance: Port<Texture>,
     planet_weather: Port<Texture>,
     weather: Port<Texture>,
     shape: Port<Texture>,
@@ -244,6 +245,7 @@ impl Ports for CloudTracePorts {
             transmittance: io.read("atmosphere_transmittance", ATMOSPHERE_TRANSMITTANCE),
             multi_scattering: io.read("atmosphere_multi_scattering", ATMOSPHERE_MULTI_SCATTERING),
             aerial: io.read("sky_aerial", SKY_AERIAL),
+            aerial_transmittance: io.read("sky_aerial_transmittance", SKY_AERIAL_TRANSMITTANCE),
             planet_weather: io.read(
                 "atmosphere_cloud_planet_weather",
                 ATMOSPHERE_CLOUD_PLANET_WEATHER,
@@ -628,6 +630,7 @@ pub(crate) struct LightTables<'a> {
     pub transmittance: &'a wgpu::TextureView,
     pub multi_scattering: &'a wgpu::TextureView,
     pub aerial: &'a wgpu::TextureView,
+    pub aerial_transmittance: &'a wgpu::TextureView,
 }
 
 /// The clouds' march, with its passes (`shaders/cloud_trace.wgsl`).
@@ -964,6 +967,7 @@ impl CloudVolumes {
                 sampled(3, wgpu::TextureViewDimension::D2),
                 sampled(4, wgpu::TextureViewDimension::D2),
                 sampled(5, d3),
+                sampled(35, d3),
                 sampled(7, d3),
                 sampled(8, d3),
                 sampled(9, d3),
@@ -1006,6 +1010,7 @@ impl CloudVolumes {
                         (3, view(tables.transmittance)),
                         (4, view(tables.multi_scattering)),
                         (5, view(tables.aerial)),
+                        (35, view(tables.aerial_transmittance)),
                         (7, view(&weather)),
                         (8, view(&shape)),
                         (9, view(&detail)),
@@ -1304,6 +1309,7 @@ impl CloudTracePass {
                 sampled(3, d2),
                 sampled(4, d2),
                 sampled(5, d3),
+                sampled(35, d3),
                 depth,
                 sampled(7, d3),
                 sampled(8, d3),
@@ -1477,6 +1483,7 @@ impl RenderPass for CloudTracePass {
             transmittance,
             multi,
             aerial,
+            aerial_transmittance,
             planet_weather,
             weather,
             shape,
@@ -1496,6 +1503,7 @@ impl RenderPass for CloudTracePass {
             ctx.view(self.io.transmittance),
             ctx.view(self.io.multi_scattering),
             ctx.view(self.io.aerial),
+            ctx.view(self.io.aerial_transmittance),
             ctx.view(self.io.planet_weather),
             ctx.view(self.io.weather),
             ctx.view(self.io.shape),
@@ -1534,6 +1542,7 @@ impl RenderPass for CloudTracePass {
             transmittance.clone(),
             multi.clone(),
             aerial.clone(),
+            aerial_transmittance.clone(),
             planet_weather.clone(),
             weather.clone(),
             shape.clone(),
@@ -1567,6 +1576,7 @@ impl RenderPass for CloudTracePass {
                     (3, view(transmittance)),
                     (4, view(multi)),
                     (5, view(aerial)),
+                    (35, view(aerial_transmittance)),
                     (6, view(depth)),
                     (7, view(weather)),
                     (8, view(shape)),
