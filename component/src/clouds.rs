@@ -848,6 +848,33 @@ mod tests {
         assert_eq!(rain(&world, place), 0.0);
     }
 
+    /// Who stands on a planet with a clear sky is not under the clouds of another.
+    #[test]
+    fn a_place_has_the_sky_of_its_own_planet() {
+        let (mut world, cloudy) = sky_in_play();
+        let place = under_a_cloud(&world);
+        world
+            .get_mut::<AtmosphereComponent>(cloudy)
+            .unwrap()
+            .rain_mm_per_hour = 36.0;
+        assert!(rain(&world, place) > 0.0 && over(&world, place, 500.0).is_some());
+        // A smaller planet, whose ground falls off faster: 500 m in 10 km.
+        let (owner, clear) = (world.spawn(), world.spawn());
+        world.insert(clear, attachments::ComponentOwner::new(owner, true));
+        world.insert(
+            clear,
+            AtmosphereComponent {
+                planet_radius_km: 100.0,
+                ..AtmosphereComponent::default()
+            },
+        );
+        let place = DVec3::new(10_000.0, -500.0, 0.0);
+        assert_eq!(Sky::over(&world, place).unwrap().instance, clear);
+        assert_eq!(rain(&world, place), 0.0);
+        assert!(over(&world, place, 500.0).is_none());
+        assert!(asked(&world, clear, place.as_vec3()).is_err());
+    }
+
     #[test]
     fn the_wind_takes_a_hole_along_and_it_closes() {
         let (mut world, instance) = sky_in_play();
