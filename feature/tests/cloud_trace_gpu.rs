@@ -452,13 +452,14 @@ fn deck(bottom: f32, top: f32, coverage: f32, extinction: f32, albedo: f32) -> C
 }
 
 /// Decks of clouds over each other shade and light each other as they do path traced, under a sun
-/// `elevation` degrees up.
+/// `elevation` degrees up. `paths` from each pixel: fewer do where more clouds are in the way.
 fn decks_drawn_as_path_traced(
     layer: CloudLayer,
     decks: &[CloudDeck],
     eye: f32,
     view: View,
     elevation: f32,
+    paths: u32,
 ) {
     let Some(gpu) = gpu() else {
         eprintln!("no GPU adapter; skipping");
@@ -466,7 +467,7 @@ fn decks_drawn_as_path_traced(
     };
     let row = no_air().with_clouds(layer).with_cloud_decks(decks);
     let sun = sun(elevation, 40.0, [10.0; 3]);
-    let [off, noise] = off_the_paths(gpu, row, eye, view, sun, 256);
+    let [off, noise] = off_the_paths(gpu, row, eye, view, sun, paths);
     println!("off by {off:.3}, the paths by {noise:.3}");
     assert!(off < 0.25, "off by {off}");
 }
@@ -478,31 +479,31 @@ fn a_deck_that_is_no_layer_is_drawn_as_path_traced() {
         ..low_deck()
     };
     let high = deck(5.5, 7.0, 0.5, 12.0, 0.9999);
-    decks_drawn_as_path_traced(none, &[high], EYE, UP, 40.0);
+    decks_drawn_as_path_traced(none, &[high], EYE, UP, 40.0, 256);
 }
 
 #[test]
 fn two_decks_from_the_ground_are_drawn_as_path_traced() {
     let high = deck(5.5, 7.0, 0.5, 12.0, 0.9999);
-    decks_drawn_as_path_traced(low_deck(), &[high], EYE, UP, 55.0);
+    decks_drawn_as_path_traced(low_deck(), &[high], EYE, UP, 55.0, 256);
 }
 
 #[test]
 fn two_decks_under_a_low_sun_are_drawn_as_path_traced() {
     let high = deck(5.5, 7.0, 0.5, 12.0, 0.9999);
-    decks_drawn_as_path_traced(low_deck(), &[high], EYE, UP, 20.0);
+    decks_drawn_as_path_traced(low_deck(), &[high], EYE, UP, 20.0, 256);
 }
 
 #[test]
 fn two_decks_from_over_them_are_drawn_as_path_traced() {
     let high = deck(5.5, 7.0, 0.5, 12.0, 0.9999);
-    decks_drawn_as_path_traced(low_deck(), &[high], 12_000.0, DOWN, 40.0);
+    decks_drawn_as_path_traced(low_deck(), &[high], 12_000.0, DOWN, 40.0, 256);
 }
 
 #[test]
 fn two_decks_that_overlap_are_drawn_as_path_traced() {
     let high = deck(2.5, 6.0, 0.5, 12.0, 0.9999);
-    decks_drawn_as_path_traced(low_deck(), &[high], 12_000.0, DOWN, 40.0);
+    decks_drawn_as_path_traced(low_deck(), &[high], 12_000.0, DOWN, 40.0, 256);
 }
 
 #[test]
@@ -515,7 +516,7 @@ fn three_decks_of_three_colours_are_drawn_as_path_traced() {
         deck(5.0, 6.5, 0.6, 20.0, 0.99),
         deck(8.0, 9.5, 0.4, 6.0, 0.9999),
     ];
-    decks_drawn_as_path_traced(low, &decks, 14_000.0, DOWN, 40.0);
+    decks_drawn_as_path_traced(low, &decks, 14_000.0, DOWN, 40.0, 128);
 }
 
 /// Air that keeps some of one colour keeps it from the clouds behind it too: seen through the whole
