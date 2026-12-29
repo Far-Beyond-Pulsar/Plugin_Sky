@@ -471,6 +471,7 @@ fn any_planet_an_author_writes_goes_on() {
                 warmest: times(planet.warmest),
                 warmer: times(planet.warmer),
             },
+            from_soil: false,
             climate: Climate {
                 sun: if times(1.0) > 3.0 {
                     Sun::Stays([times(1.0), times(1.0), 0.0])

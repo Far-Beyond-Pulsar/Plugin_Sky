@@ -34,6 +34,9 @@ pulsar_scenedb_derive = { workspace = true }
 pulsar_world_registry = { workspace = true }
 pulsar_scene_model = { workspace = true }
 pulsar_air = { workspace = true }
+# The planet that the weather blows over: its ground and its sea.
+pulsar_solids = { workspace = true }
+pulsar_liquids = { workspace = true }
 pulsar_class = { workspace = true }
 pulsar_component_lifecycle = { workspace = true }
 glam = { workspace = true }

@@ -41,7 +41,8 @@ A wind in balance with its pressure (the second test of Williamson and others, 1
   thick (cold) at the poles. The winds that hold that slope are the jets.
 - **The ground** stops the lower wind within days. Land gives less water than the sea. Mountains stand in the lower
   air's way, up to 1200 m of it, and the air over high ground holds less vapour: so it rains where the wind comes up
-  to them, and less behind them.
+  to them, and less behind them. A cell has the mean of many places in it (`Land`), and the ground may change while
+  the weather goes on (`Weather::lay`): the lower air then ends as high as before.
 - **What lies below** a planet without ground is not still. It streams in belts, and the lower wind is pulled to those
   streams instead of to rest. The streams are warm on one side and cold on the other, as far as the planet's turning
   holds that up (`Held`): the lower layer is pulled to that height too. A belt is a few cells wide, and the waves that
