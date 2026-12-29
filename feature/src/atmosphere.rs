@@ -94,7 +94,8 @@ pub const SKY_LAYERS: Contract<Buffer> = Contract::buffer(
 );
 /// Bytes of `SkyLayersFrame`: the row's layers, five wind offsets and
 /// two for each other deck of clouds, the night, the way since the game's word, then the night sky's and the panorama's turns.
-pub const SKY_LAYERS_BYTES: u64 = SKY_LAYERS_PARAMS_BYTES + (7 + 2 * crate::MORE_DECKS as u64) * 16 + 2 * 48;
+pub const SKY_LAYERS_BYTES: u64 =
+    SKY_LAYERS_PARAMS_BYTES + (7 + 2 * crate::MORE_DECKS as u64) * 16 + 2 * 48;
 /// Bytes of the row's layers (`SkyLayers`): what follows the frame's medium
 /// in an [`AtmosphereRow`].
 pub const SKY_LAYERS_PARAMS_BYTES: u64 = 416;
@@ -130,7 +131,7 @@ pub const ATMOSPHERE_TRANSMITTANCE: Contract<Texture> = Contract::texture(
 pub const ATMOSPHERE_MULTI_SCATTERING: Contract<Texture> = Contract::texture(
     "atmosphere_multi_scattering",
     TextureType::internal(wgpu::TextureFormat::Rgba16Float).extent(
-        helio_core::graph::ports::Extent::Absolute(MULTI_SCATTERING, MULTI_SCATTERING),
+        helio_core::graph::ports::Extent::Absolute(MULTI_SCATTERING[0], MULTI_SCATTERING[1]),
     ),
 );
 /// Whether the frame has an atmosphere (the sky's own passes).
@@ -244,10 +245,8 @@ pub const SKY_AIRS: Contract<Buffer> = Contract::buffer(
 /// layer 0 [`ATMOSPHERE_TRANSMITTANCE`] and [`ATMOSPHERE_MULTI_SCATTERING`].
 pub const SKY_AIRS_TRANSMITTANCE: Contract<Texture> =
     Contract::texture("sky_airs_transmittance", airs_table(TRANSMITTANCE));
-pub const SKY_AIRS_MULTI_SCATTERING: Contract<Texture> = Contract::texture(
-    "sky_airs_multi_scattering",
-    airs_table([MULTI_SCATTERING; 2]),
-);
+pub const SKY_AIRS_MULTI_SCATTERING: Contract<Texture> =
+    Contract::texture("sky_airs_multi_scattering", airs_table(MULTI_SCATTERING));
 const fn airs_table([width, height]: [u32; 2]) -> TextureType {
     let extent = helio_core::graph::ports::Extent::Absolute(width, height);
     let mut table = TextureType::internal(wgpu::TextureFormat::Rgba16Float).extent(extent);
@@ -299,7 +298,8 @@ const _: () = assert!(std::mem::size_of::<AtmosphereRow>() == 528);
 pub const HASHED_ROW_WORDS: usize = std::mem::offset_of!(AtmosphereRow, sky_yaw) / 4;
 
 const TRANSMITTANCE: [u32; 2] = [256, 64];
-const MULTI_SCATTERING: u32 = 32;
+/// Columns by sun cosine; rows by height, then the ground's.
+const MULTI_SCATTERING: [u32; 2] = [32, 33];
 const AERIAL: u32 = 32;
 
 #[repr(C)]
@@ -548,11 +548,18 @@ impl AtmospherePass {
         let airs_multi_scattering = lut_texture(
             device,
             "Atmosphere multiple scattering",
-            [MULTI_SCATTERING, MULTI_SCATTERING, AIRS],
+            [MULTI_SCATTERING[0], MULTI_SCATTERING[1], AIRS],
             wgpu::TextureDimension::D2,
         );
         let transmittance = air_layer(&airs_transmittance, 0);
         let multi = air_layer(&airs_multi_scattering, 0);
+        // An air's multiple scattering on its way: what the column solve and the
+        // first sweep leave the kernel after them.
+        let [deep_light, swept_once] =
+            ["Atmosphere deep light", "Atmosphere swept light"].map(|label| {
+                let size = [MULTI_SCATTERING[0], MULTI_SCATTERING[1], 1];
+                lut(device, label, size, wgpu::TextureDimension::D2)
+            });
         let airs = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Sky airs"),
             size: SKY_AIR_BYTES * AIRS as u64,
@@ -742,20 +749,36 @@ impl AtmospherePass {
             kernels.push(gated(
                 slots[1],
                 kernel(
-                    "Atmosphere: multi-scattering LUT",
-                    "multi_scattering_kernel",
+                    "Atmosphere: deep light",
+                    "deep_light_kernel",
                     &[
                         medium(),
                         (sampled_texture(1, compute, d2), view(own_transmittance)),
-                        (storage_texture(2, d2), view(own_multi)),
+                        (storage_texture(2, d2), view(&deep_light)),
                     ],
-                    [
-                        MULTI_SCATTERING.div_ceil(8),
-                        MULTI_SCATTERING.div_ceil(8),
-                        1,
-                    ],
+                    [MULTI_SCATTERING[0].div_ceil(8), 1, 1],
                 ),
             ));
+            for (held, swept) in [(&deep_light, &swept_once), (&swept_once, own_multi)] {
+                kernels.push(gated(
+                    slots[1],
+                    kernel(
+                        "Atmosphere: multi-scattering LUT",
+                        "multi_scattering_kernel",
+                        &[
+                            medium(),
+                            (sampled_texture(1, compute, d2), view(own_transmittance)),
+                            (storage_texture(2, d2), view(swept)),
+                            (sampled_texture(3, compute, d2), view(held)),
+                        ],
+                        [
+                            MULTI_SCATTERING[0].div_ceil(8),
+                            MULTI_SCATTERING[1].div_ceil(8),
+                            1,
+                        ],
+                    ),
+                ));
+            }
         }
         kernels.extend([
             gated(
@@ -924,7 +947,10 @@ impl AtmospherePass {
         for kernel in &self.kernels {
             // The shells' tables are the frame's sky's, of other media.
             if let Some(slot) = kernel.gate.filter(|slot| *slot < SKY_PLAN_SHELLS) {
-                groups[slot as usize] = [kernel.groups[0], kernel.groups[1], kernel.groups[2], 0];
+                // The kernels of one slot get as many as the largest asks for.
+                for (most, asked) in groups[slot as usize].iter_mut().zip(kernel.groups) {
+                    *most = (*most).max(asked);
+                }
             }
         }
         let (whole, slice) = self.clouds.weather_groups();
