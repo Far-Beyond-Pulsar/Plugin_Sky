@@ -59,6 +59,7 @@ fn sky_shaders_validate() {
         CLOUD_LIGHT_SNIPPETS[1],
         CLOUD_LIGHT_SNIPPETS[2],
         CLOUD_LIGHT_SNIPPETS[3],
+        CLOUD_LIGHT_SNIPPETS[4],
         SKY_SNIPPET,
         SKY_LAYERS_SNIPPET,
         CLOUDS_SNIPPET,

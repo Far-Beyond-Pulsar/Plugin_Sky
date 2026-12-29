@@ -39,7 +39,7 @@ pub static SKY: Group = Group {
             "octaves",
             "How light that bounces many times inside a cloud is worked out. Approximate: a few \
              scaled copies of the first bounce, which leaves thick clouds too dark. Path Traced \
-             Fit: two small networks trained on path traced clouds, brighter and closer to the \
+             Fit: small networks trained on path traced clouds, brighter and closer to the \
              truth, for a little more work at each step",
         ),
         toggle(

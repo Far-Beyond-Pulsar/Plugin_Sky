@@ -8,9 +8,13 @@ use helio_pass_sky::{AtmosphereRow, CloudDrawing, CloudLayer, CloudLighting, Pla
 use super::quadrature::Quadrature;
 use super::{gpu, read, sun, Frames, Gpu};
 
-/// How much light the droplets keep each time, in the truth: `TRUTH_ALBEDOS`.
-pub const ALBEDOS: [f32; 4] = [0.95, 0.99, 0.997, 0.9999];
+/// How much light the droplets keep each time, in the truth: as many as
+/// `CLOUD_ALBEDOS` (`cloud_light.wgsl`).
+pub const ALBEDOS: usize = 4;
 const ROWS: usize = 11;
+/// What the networks are asked: `cloud_sun_inputs` and `cloud_sky_inputs`.
+pub const SUN_INPUTS: usize = 15;
+pub const SKY_INPUTS: usize = 10;
 /// The first skies: the default clouds under a high, a middle and a low sun.
 pub const SHOWN: u32 = 3;
 const SHOWN_SUNS: [f32; SHOWN as usize] = [55.0, 25.0, 9.0];
@@ -53,7 +57,7 @@ pub fn sky(index: u32) -> Sky {
     let mut draws = Draws(index.wrapping_mul(0x9e37_79b9) ^ 0x51f1_5ee7);
     let thickness = draws.between(0.8, 3.5);
     // The layer's optical depth at full density, spread evenly by its log.
-    let depth = (draws.between(20f32.ln(), 350f32.ln())).exp();
+    let depth = (draws.between(5f32.ln(), 350f32.ln())).exp();
     let bottom_km = draws.between(0.6, 3.0);
     Sky {
         clouds: CloudLayer {
@@ -83,26 +87,16 @@ pub fn sky(index: u32) -> Sky {
 /// more than once towards the eye for each of [`ALBEDOS`].
 #[derive(Clone, Copy, Debug)]
 pub struct Point {
-    pub sun_inputs: [f32; 16],
-    pub sky_inputs: [f32; 11],
-    /// Of the sun, an even sky and an even ground.
-    pub light: [[f32; 3]; 4],
+    pub sun_inputs: [f32; SUN_INPUTS],
+    pub sky_inputs: [f32; SKY_INPUTS],
+    /// Of the sun, of an even sky and of an even ground.
+    pub light: [[f32; ALBEDOS]; 3],
     /// Of the sun scattered once, and what the march has for it.
     pub once: [f32; 2],
     /// What the march's octaves give for all of the sun's.
     pub octaves: f32,
     /// The noise of the paths in the last albedo's light of the sun.
     pub noise: f32,
-}
-
-impl Point {
-    /// The inputs under `albedo`: the last of the sun's, and of the sky's.
-    pub fn asked(&self, albedo: f32) -> ([f32; 16], [f32; 11]) {
-        let absorption = (1.0 - albedo).max(0.0).sqrt();
-        let (mut sun, mut sky) = (self.sun_inputs, self.sky_inputs);
-        (sun[15], sky[10]) = (absorption, absorption);
-        (sun, sky)
-    }
 }
 
 /// Path traces skies, one after the other, on one device.
@@ -164,9 +158,7 @@ impl CloudTruth {
                 Point {
                     sun_inputs: std::array::from_fn(|k| flat[k]),
                     sky_inputs: std::array::from_fn(|k| flat[16 + k]),
-                    light: std::array::from_fn(|albedo| {
-                        std::array::from_fn(|from| rows[7 + from][albedo])
-                    }),
+                    light: std::array::from_fn(|from| rows[7 + from]),
                     once: [rows[10][0], rows[10][1]],
                     octaves: rows[10][2],
                     noise: rows[10][3] - 1.0,

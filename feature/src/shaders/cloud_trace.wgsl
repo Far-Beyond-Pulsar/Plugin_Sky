@@ -8,6 +8,7 @@
 //!use cloud_light
 //!use cloud_sun_network
 //!use cloud_sky_network
+//!use cloud_ground_network
 //!use sky_table
 //!use sun_transmittance
 // The clouds seen from the camera (`clouds` module docs), at half the
@@ -178,13 +179,13 @@ fn cloud_directional_radiance(
         let transmittance = sky_sun_transmittance_lut(
             sky_frame.params, transmittance_lut, lut_sampler, r, dot(x / r, toward_light));
         let cos_theta = dot(view_ray, toward_light);
-        var scattered: f32;
+        var scattered: vec3<f32>;
         if CLOUD_FITTED_LIGHT {
             let sine = dot(x / r, toward_light);
             let od = cloud_sun_depth(c, x, at, footprint, toward_light, i, sine);
             scattered = cloud_sun_scattering_fitted(c, at, od, i, cos_theta, sine);
         } else {
-            scattered = cloud_sun_scattering(cos_theta, light_optical_depth(c, x, at.weather, footprint, toward_light));
+            scattered = vec3<f32>(cloud_sun_scattering(cos_theta, light_optical_depth(c, x, at.weather, footprint, toward_light)));
         }
         let gain = select(1.0, c.moon_gain, sky_is_celestial(sky_frame.directional_lights[base + 2u]));
         direct += gain * transmittance * energy * scattered;
@@ -331,21 +332,21 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
         let h = sample.y;
         var at: CloudLightPoint;
         if CLOUD_FITTED_LIGHT {
-            at = cloud_light_point(c, x, sample.x, h, sample.zw);
+            at = cloud_light_point(c, x, d, sample.x, h, sample.zw);
         } else {
             at.weather = sample.zw;
         }
         let direct = cloud_directional_radiance(c, x, at, footprint, d);
         // The sky's light above and the ground's below, as evenly spread.
-        var sky: vec2<f32>;
+        var sky: CloudSkyLight;
         if CLOUD_FITTED_LIGHT {
             sky = cloud_sky_scattering_fitted(c, at, dot(x / r_x, d));
         } else {
             // In-scattering alike to all sides: half of each hemisphere's
             // irradiance / pi.
-            sky = 0.5 * vec2<f32>(mix(0.3, 1.0, h), mix(1.0, 0.5, h));
+            sky = CloudSkyLight(vec3<f32>(0.5 * mix(0.3, 1.0, h)), vec3<f32>(0.5 * mix(1.0, 0.5, h)));
         }
-        let ambient = sky_above * sky.x + sky_below * sky.y + c.night_fill * mix(0.35, 1.0, h);
+        let ambient = sky_above * sky.above + sky_below * sky.below + c.night_fill * mix(0.35, 1.0, h);
         let source = c.albedo * (direct + ambient) * sigma;
         let step_t = exp(-sigma * dt);
         radiance += transmittance * source * (1.0 - step_t) / sigma;

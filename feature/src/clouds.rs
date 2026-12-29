@@ -17,7 +17,8 @@
 //! through the air (the atmosphere's transmittance), with multiple
 //! scattering by octaves (Wrenninge, as Hillaire 2016) or by networks fitted
 //! to path traced clouds ([`CloudLighting`](crate::CloudLighting),
-//! `shaders/cloud_light.wgsl`), and by the sky's light from the atmosphere's
+//! `shaders/cloud_light.wgsl`), which see the cloud by a grid of the light in
+//! it (the `light_grid` module), and by the sky's light from the atmosphere's
 //! sky table.
 //!
 //! [`AtmospherePass`](crate::AtmospherePass) builds the noise once, the
@@ -81,15 +82,19 @@ pub const CLOUDS_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(CLOUDS_MARKER, "shaders/clouds_common.wgsl");
 
 /// How light reaches the clouds and scatters in them
-/// (`shaders/cloud_light.wgsl`), and the networks it asks: the light of a sun
-/// and of the sky scattered more than once, fitted to path traced clouds
-/// (`tests/cloud_light_gpu.rs` makes both files), and the grid they see the
-/// cloud by. A shader takes all four.
-pub const CLOUD_LIGHT_SNIPPETS: [helio_core::shader::ShaderSnippet; 4] = [
+/// (`shaders/cloud_light.wgsl`), and the networks it asks: the light of a sun,
+/// of the sky and of the ground scattered more than once, fitted to path
+/// traced clouds (`tests/cloud_light_gpu.rs` makes their files), and the grid
+/// they see the cloud by. A shader takes all of them.
+pub const CLOUD_LIGHT_SNIPPETS: [helio_core::shader::ShaderSnippet; 5] = [
     CLOUD_LIGHT_GRID_SNIPPET,
     helio_core::wgsl_snippet!("//!use cloud_light", "shaders/cloud_light.wgsl"),
     helio_core::wgsl_snippet!("//!use cloud_sun_network", "shaders/cloud_sun_network.wgsl"),
     helio_core::wgsl_snippet!("//!use cloud_sky_network", "shaders/cloud_sky_network.wgsl"),
+    helio_core::wgsl_snippet!(
+        "//!use cloud_ground_network",
+        "shaders/cloud_ground_network.wgsl"
+    ),
 ];
 
 /// Graph keys of the clouds seen from the camera (half resolution): colour
@@ -627,7 +632,7 @@ pub(crate) struct LightTables<'a> {
 
 /// The clouds' march, with its passes (`shaders/cloud_trace.wgsl`).
 fn trace_module(device: &wgpu::Device) -> wgpu::ShaderModule {
-    let [grid, light, sun_network, sky_network] = CLOUD_LIGHT_SNIPPETS;
+    let [grid, light, sun_network, sky_network, ground_network] = CLOUD_LIGHT_SNIPPETS;
     helio_core::shader::module_with(
         device,
         "Cloud trace",
@@ -640,6 +645,7 @@ fn trace_module(device: &wgpu::Device) -> wgpu::ShaderModule {
             light,
             sun_network,
             sky_network,
+            ground_network,
             SKY_TABLE_SNIPPET,
             sun_transmittance::SNIPPET,
             sampling::HASH_SNIPPET,

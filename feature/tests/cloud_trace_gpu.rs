@@ -324,8 +324,9 @@ fn the_side_of_a_cloud_shows_no_steps() {
     }
 }
 
-/// Under a high, a middle and a low sun, the clouds a view shows are within a quarter of the light
-/// path traced through them where the networks light them, and nearer to it than by octaves.
+/// Under a high, a middle and a low sun, white clouds and brown ones, the clouds a view shows are
+/// within a quarter of the light path traced through them where the networks light them, and nearer
+/// to it than by octaves.
 #[test]
 fn the_networks_draw_the_clouds_as_path_traced() {
     let Some(gpu) = gpu() else {
@@ -339,7 +340,7 @@ fn the_networks_draw_the_clouds_as_path_traced() {
     };
     // Clouds alone: no air in front of them, no sky or ground to light them.
     let none = [0.0; 3];
-    let row = AtmosphereRow {
+    let air = AtmosphereRow {
         rayleigh_scattering: none,
         mie_scattering: none,
         mie_absorption: none,
@@ -347,14 +348,24 @@ fn the_networks_draw_the_clouds_as_path_traced() {
         ground_albedo: none,
         ..AtmosphereRow::earth()
     };
-    let row = row.with_clouds(CloudLayer {
-        albedo: [0.9999; 3],
+    let clouds = CloudLayer {
         coverage: 0.6,
         weather: PlanetWeather::calm(),
         ..CloudLayer::cumulus()
-    });
+    };
     let side = view.side / 2;
-    for elevation in [55.0, 25.0, 9.0] {
+    // The sun's height, how much light the droplets keep, and a field of clouds.
+    for (elevation, albedo, shape_km) in [
+        (55.0, 0.9999, 6.0),
+        (25.0, 0.9999, 5.93),
+        (9.0, 0.9999, 6.0),
+        (25.0, 0.96, 6.05),
+    ] {
+        let row = air.with_clouds(CloudLayer {
+            albedo: [albedo; 3],
+            shape_km,
+            ..clouds
+        });
         let suns = [sun(elevation, 40.0, [10.0; 3])];
         let traced = view_truth(gpu, &ways(gpu, view, EYE, 1e6), side * side / 64, 16);
         let (light, ran) = (traced.depth.clone(), traced.ran.clone());
@@ -397,12 +408,12 @@ fn the_networks_draw_the_clouds_as_path_traced() {
         let noise = 0.5 * off(&|i| traced[i][0]) + 0.5 * off(&|i| traced[i][1]);
         let [octaves, network] = [octaves, network].map(|drawn| off(&|i| drawn[i][0][0]));
         println!(
-            "sun {elevation} degrees up: off by {network:.3} (octaves {octaves:.3}), the paths by \
-             {noise:.3}"
+            "sun {elevation} degrees up, {albedo} kept: off by {network:.3} (octaves \
+             {octaves:.3}), the paths by {noise:.3}"
         );
         assert!(
             network < 0.25 && network < 0.6 * octaves,
-            "sun {elevation} degrees up: off by {network}, octaves by {octaves}"
+            "sun {elevation} degrees up, {albedo} kept: off by {network}, octaves by {octaves}"
         );
     }
 }
@@ -477,7 +488,8 @@ fn what_the_clouds_light_costs() {
         });
         (lighting, frames, Vec::new())
     });
-    const PASSES: [&str; 2] = ["CloudTrace", "Atmosphere"];
+    // The grid's time is part of the atmosphere's.
+    const PASSES: [&str; 3] = ["CloudTrace", "Clouds: light grid", "Atmosphere"];
     // By turns, for whatever else the card does.
     for round in 0..8 {
         for (_, frames, times) in &mut ways {
@@ -500,8 +512,13 @@ fn what_the_clouds_light_costs() {
     }
     for (lighting, _, times) in ways {
         assert!(!times.is_empty(), "no times of the clouds' pass");
-        for (what, of) in [("the clouds", 1), ("with the atmosphere", 2)] {
-            let mut times: Vec<f64> = times.iter().map(|t| t[..of].iter().sum()).collect();
+        type Of = fn(&[f64; 3]) -> f64;
+        for (what, of) in [
+            ("the clouds", (|t| t[0]) as Of),
+            ("the light grid", |t| t[1]),
+            ("the clouds and the atmosphere", |t| t[0] + t[2]),
+        ] {
+            let mut times: Vec<f64> = times.iter().map(of).collect();
             times.sort_by(f64::total_cmp);
             let at = |share: f64| times[((times.len() - 1) as f64 * share) as usize];
             println!(

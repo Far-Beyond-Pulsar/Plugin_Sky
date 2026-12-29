@@ -1,6 +1,6 @@
 // The clouds' light grid: what a point of a cloud asks of the cloud round it.
-// A volume round the camera with the clouds' mean density and how much of each
-// light, and of the sky above, reaches it, kept at several widths by its mips
+// A volume round the camera with the clouds' density and how open they are
+// towards each light and towards the sky above, kept at several widths by its mips
 // (`cloud_grid_build.wgsl` makes it). Needs `atmosphere_clouds` and
 // bindings named `cloud_light` (texture_3d<f32>, read by `cloud_noise_sampler`),
 // `cloud_light_weather` (texture_2d_array<f32>, the weather over each square's
@@ -12,9 +12,9 @@
 // it is the height in the cloud layer. Its cells stay on the planet and wrap
 // round the texture, so those the camera keeps in reach are never moved.
 //
-// A texel: x the mean density (0..1), y and z the share of each of
-// `CloudLightGrid.lights` that reaches the clouds there (over a mip's cells, by
-// their density), w how open the sky above is (`cloud_sky_open`).
+// A texel: x the density of its clouds (0..1), y and z how open the way to each
+// of `CloudLightGrid.lights` is from the clouds there (`cloud_open`; over a
+// mip's cells, by their density), w how open the way straight up is.
 
 const CLOUD_GRID_RINGS: u32 = 4u;
 // Cells along a square, and up the layer.
@@ -44,10 +44,11 @@ struct CloudLightGrid {
     blocks: vec4<u32>,
 }
 
-// How open the sky is through a cloud of optical depth `od`: about what a
-// thick cloud lets through.
-fn cloud_sky_open(od: f32) -> f32 { return 1.0 / (1.0 + 0.25 * od); }
-fn cloud_sky_depth(open: f32) -> f32 { return 4.0 / max(open, 1e-4) - 4.0; }
+// How open a cloud of optical depth `od` is: about what a thick cloud lets
+// through once its light has turned many times, and so what still tells one
+// thick cloud from another. And the depth it stands for.
+fn cloud_open(od: f32) -> f32 { return 1.0 / (1.0 + 0.25 * od); }
+fn cloud_open_depth(open: f32) -> f32 { return 4.0 / max(open, 1e-4) - 4.0; }
 
 // Where planet-relative point `x` (km) is on the map: xy (km), and its height
 // in the layer.
@@ -77,13 +78,6 @@ fn cloud_grid_edge(ring: u32, p: vec2<f32>) -> f32 {
     let r = cloud_light_grid.rings[ring];
     let away = abs(p / r.z - r.xy);
     return max(away.x, away.y) * (2.0 / CLOUD_GRID_SIDE);
-}
-
-// The cell (km) of the finest square that reaches `place`.
-fn cloud_grid_cell(place: vec3<f32>) -> f32 {
-    var ring = 0u;
-    while ring < CLOUD_GRID_RINGS - 1u && cloud_grid_edge(ring, place.xy) >= CLOUD_GRID_FADE.y { ring++; }
-    return cloud_light_grid.rings[ring].z;
 }
 
 fn cloud_grid_in(grid: texture_3d<f32>, ring: u32, place: vec3<f32>, width: f32) -> vec4<f32> {

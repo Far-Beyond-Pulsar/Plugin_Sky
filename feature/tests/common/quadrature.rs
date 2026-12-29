@@ -115,7 +115,7 @@ pub struct Quadrature {
     /// Times it ran.
     pub ran: Arc<AtomicU32>,
     /// The bindings the kernel leaves out.
-    unused: &'static [u32],
+    pub unused: &'static [u32],
 }
 
 impl Quadrature {
