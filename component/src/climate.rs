@@ -247,6 +247,7 @@ pub const CLIMATE_NUMBERS: &[&str] = &[
     "one_face",
     "sun_side",
     "sun_latitude_deg",
+    "day_and_night_c",
     "air_km",
     "air_density_kg_m3",
     "air_heat_j_kg",
@@ -312,6 +313,12 @@ pub struct ClimateComponent {
     /// northern summer, -23 in its winter.
     #[property(min = -90.0, max = 90.0, step = 1.0, category = "Sun")]
     pub sun_latitude_deg: f32,
+    /// How far dry ground gets from the coldest to the warmest hour of a clear
+    /// day where the sun is overhead at noon. Damp ground, clouds and a low sun
+    /// make it less, and a sea has none. The level's sun tells the hour. By day
+    /// it raises storms over land, and by night the cold brings mist.
+    #[property(min = 0.0, max = 1000.0, step = 1.0, category = "Sun")]
+    pub day_and_night_c: f32,
     /// How thick the air is that has the weather.
     #[property(min = 1.0, max = 30000.0, step = 1.0, category = "Air")]
     pub air_km: f32,
@@ -402,6 +409,8 @@ impl Default for ClimateComponent {
 }
 
 const DAY: f64 = 86_400.0;
+/// From the coldest hour to the warmest, as a part of [`Climate::swings`].
+const DAY_AND_NIGHT: f64 = 1.1;
 
 impl ClimateComponent {
     /// The numbers of `world`, as Custom.
@@ -422,6 +431,7 @@ impl ClimateComponent {
             one_face: matches!(climate.sun, Sun::Stays(_)),
             sun_side,
             sun_latitude_deg: sun_latitude as f32,
+            day_and_night_c: (climate.swings * DAY_AND_NIGHT) as f32,
             air_km: km(planet.air),
             air_density_kg_m3: planet.weight as f32,
             air_heat_j_kg: planet.heat as f32,
@@ -502,6 +512,7 @@ impl ClimateComponent {
                     belts: self.belts_m_s.into(),
                     pairs: self.belt_pairs.into(),
                 },
+                swings: f64::from(self.day_and_night_c) / DAY_AND_NIGHT,
                 colder: f64::from(self.colder_each_km_c) / 1000.0,
                 substances: self
                     .substances

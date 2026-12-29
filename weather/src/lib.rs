@@ -9,6 +9,7 @@
 //!
 //! Start at [`Weather`]. `MODEL.md` has the equations and what they leave out.
 
+mod day;
 mod faces;
 mod flow;
 mod grid;
@@ -24,6 +25,7 @@ mod storms;
 mod weather;
 mod worlds;
 
+pub use day::{Day, at_hour};
 pub use faces::{BORDER, Faces, between};
 pub use grid::{Grid, around, cell_at, direction, place};
 pub use kept::{flat, round};

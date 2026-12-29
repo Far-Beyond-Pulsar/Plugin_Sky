@@ -30,7 +30,7 @@ use pulsar_component_lifecycle::SessionScope;
 use pulsar_scene_model::attachments;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::SystemContext;
-use weather_sim::{Ground, Land, Pattern, Source, Weather, World as Planet, around};
+use weather_sim::{Day, Ground, Land, Pattern, Source, Weather, World as Planet, around, at_hour};
 
 use crate::{AtmosphereComponent, ClimateComponent, climate, clouds};
 use land::{Below, Planets, Tops, Under};
@@ -107,6 +107,11 @@ impl Asked {
         Some((asked, speed * larger.min(FASTEST)))
     }
 
+    /// The hours that a `sun` in that direction makes.
+    fn day(&self, sun: Option<[f64; 3]>) -> Option<Day> {
+        Day::new(&self.planet.planet, &self.planet.climate, sun?)
+    }
+
     /// Whether weather of `other` can go on as this one's.
     fn goes_on(&self, other: &Self) -> bool {
         self.planet.planet == other.planet.planet
@@ -164,6 +169,10 @@ struct Near {
     /// K.
     warmth: f32,
     damp: f32,
+    /// How the hours of a day change that ([`weather_sim::Sky`]).
+    each_degree: f32,
+    mists: f32,
+    swings: f32,
     /// m/s, in the world's axes.
     wind: Vec3,
     /// kg/m² an hour that fall under each share of the sky that is hidden, as
@@ -188,6 +197,9 @@ impl Near {
     fn of(weather: &Weather, cell: usize, sky: &weather_sim::Sky) -> Self {
         let mut near = Self {
             damp: sky.damp as f32,
+            each_degree: sky.each_degree as f32,
+            mists: sky.mists as f32,
+            swings: sky.swings as f32,
             wind: DVec3::from_array(sky.wind[0]).as_vec3(),
             warmth: (sky.warmth + weather.planet.lapse() * weather.ground(cell).height.max(0.0))
                 as f32,
@@ -221,6 +233,9 @@ impl Near {
         Self {
             warmth: self.warmth * part,
             damp: self.damp * part,
+            each_degree: self.each_degree * part,
+            mists: self.mists * part,
+            swings: self.swings * part,
             wind: self.wind * part,
             wet: self.wet * part,
             // What rains more has more to say on it.
@@ -244,6 +259,9 @@ impl Near {
             let near = near.part(part);
             all.warmth += near.warmth;
             all.damp += near.damp;
+            all.each_degree += near.each_degree;
+            all.mists += near.mists;
+            all.swings += near.swings;
             all.wind += near.wind;
             all.wet += near.wet;
             all.freezes += near.freezes;
@@ -349,6 +367,7 @@ impl Span {
 pub struct Seen {
     span: Arc<Span>,
     later: f32,
+    day: Option<Day>,
 }
 
 impl Seen {
@@ -372,13 +391,22 @@ impl Seen {
                     ]
                 }),
         );
-        let warmth = near.warmth - self.span.lapse * height as f32;
+        // The hour is that of now, however long ago the weather was computed.
+        let shares = self.day.map_or(0.0, |day| day.warmer(up.to_array()));
+        let warmer = shares * f64::from(near.swings);
+        let (damp, mist) = at_hour(
+            [near.damp, near.each_degree, near.mists].map(f64::from),
+            warmer,
+            f64::from(near.wind.length()),
+        );
+        let warmth = near.warmth + warmer as f32 - self.span.lapse * height as f32;
         let snows = (0.5 * (near.freezes - warmth) + 0.5).clamp(0.0, 1.0);
         // kg/m² of water are mm, and those of all else are taken as water.
         let falls = near.wet * cover as f32 * 0.001 / 3600.0;
         pulsar_air::weather::Weather {
             warmth: warmth.max(0.0),
-            damp: near.damp,
+            damp: damp as f32,
+            mist: mist as f32,
             wind: near.wind,
             rain: falls * (1.0 - snows),
             snow: falls * snows,
@@ -397,6 +425,8 @@ impl Seen {
 /// What the game wants of one sky's weather, and what of it is ready.
 struct Inbox {
     asked: Asked,
+    /// Where the sun is now.
+    day: Option<Day>,
     /// Where it begins, if not anew.
     begins: Option<Arc<[u8]>>,
     /// Another when it begins again: what was computed before is of no use.
@@ -451,7 +481,7 @@ fn run(shared: &Shared, ctx: &TaskContext) {
     let mut tops: BTreeMap<u64, Tops> = BTreeMap::new();
     loop {
         // The one with the least ready.
-        let (sky, asked, begins, made) = {
+        let (sky, asked, day, begins, made) = {
             let mut skies = shared.skies.lock();
             loop {
                 if shared.stopped() {
@@ -462,7 +492,8 @@ fn run(shared: &Shared, ctx: &TaskContext) {
                 if let Some((sky, inbox)) = least.min_by_key(|(_, inbox)| inbox.ready.len()) {
                     going.retain(|sky, _| skies.contains_key(sky));
                     tops.retain(|sky, _| skies.contains_key(sky));
-                    break (*sky, inbox.asked.clone(), inbox.begins.clone(), inbox.made);
+                    let (asked, begins) = (inbox.asked.clone(), inbox.begins.clone());
+                    break (*sky, asked, inbox.day, begins, inbox.made);
                 }
                 ctx.set_idle(true);
                 shared.wake.wait(&mut skies);
@@ -525,6 +556,7 @@ fn run(shared: &Shared, ctx: &TaskContext) {
             *over = (asked.clone(), has_land);
         }
         weather.climate = asked.planet.climate;
+        weather.day = day;
         weather.step(weather.longest_step());
         let from = std::mem::replace(last, Arc::new(Moment::of(weather, asked.room)));
         let fine = Fine {
@@ -599,6 +631,8 @@ pub struct WeatherInPlay {
     shared: Arc<Shared>,
     key: u64,
     asked: Asked,
+    /// Where the sun is. None without one, or where it makes no days.
+    day: Option<Day>,
     /// Seconds of its own since it began, and where it should be: later while
     /// a player's machine catches up with the server.
     now: f64,
@@ -615,7 +649,11 @@ impl WeatherInPlay {
     pub fn seen(&self) -> Option<Seen> {
         let span = self.shown.clone()?;
         let later = span.later(self.now);
-        Some(Seen { span, later })
+        Some(Seen {
+            span,
+            later,
+            day: self.day,
+        })
     }
 
     /// Begins again, from `state` if there is one. What is shown stays until
@@ -624,6 +662,7 @@ impl WeatherInPlay {
         let mut skies = self.shared.skies.lock();
         let inbox = skies.entry(self.key).or_insert_with(|| Inbox {
             asked: asked.clone(),
+            day: self.day,
             begins: None,
             made: 0,
             ready: VecDeque::new(),
@@ -671,6 +710,7 @@ impl WeatherInPlay {
         let Some(inbox) = skies.get_mut(&self.key) else {
             return false;
         };
+        inbox.day = self.day;
         let mut other = false;
         // The first one stays until there is another to go on with.
         while let Some(first) = inbox.ready.front() {
@@ -746,6 +786,7 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
         return;
     }
     let follows = plays && !has_authority(world);
+    let sun = pulsar_air::sun::toward(world).map(|sun| sun.as_dvec3().to_array());
     for (sky, (mut asked, speed)) in asked {
         let below = world
             .get::<AtmosphereComponent>(sky)
@@ -767,6 +808,7 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
                 shared: shared.clone(),
                 key: sky.bits(),
                 asked: asked.clone(),
+                day: asked.day(sun),
                 now: 0.0,
                 wanted: kept.as_ref().map_or(0.0, |kept| kept.now),
                 shown: None,
@@ -780,6 +822,11 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
         }
         let Some(mut weather) = world.get_mut::<WeatherInPlay>(sky) else {
             continue;
+        };
+        let day = asked.day(sun);
+        weather.day = match (day, &weather.day) {
+            (Some(day), Some(was)) => Some(day.after(was)),
+            (day, _) => day,
         };
         if comes {
             // What was there goes on until it is.

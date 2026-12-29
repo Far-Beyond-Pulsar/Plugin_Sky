@@ -70,6 +70,41 @@ A wind in balance with its pressure (the second test of Williamson and others, 1
   air do (Vallis and others, 2004): a push that turns the air about a place for two to five days and goes along with
   it. It moves no air together and makes no cloud. Fronts and rain are what the air does with it.
 
+## Day and night
+
+All of the above is the mean of a day. `Weather::day` says where the sun is, and the hours are what that adds.
+
+The ground is as warm as heat that goes down into it leaves it. For a wave of sunshine that is a wave of warmth an eighth
+of its length late, and smaller the quicker it is. `Day` has the two slowest waves of a day's sunshine, for any latitude
+and season: warmest at a quarter past two, coldest a little before the sun rises. A test computes the ground layer by
+layer and is within 0.07 of a swing that goes from -0.47 to 0.63. `Climate::swings` is how many degrees one is. Soil that
+is wet through takes half of it, a closed sky 0.7, and the sea all.
+
+- **The air** gets as much warmer up to 1000 m. It is lifted between the layers by what the ground changed since the last
+  step, so a day leaves nothing behind, and a sun that stands still does nothing.
+- **What the soil gives** goes with the sunshine. Where the sun stands still in the weather's time it is the mean.
+- **Towers.** The air that warm ground stirs gets deeper for hours (3 of them). What rises in it gets 0.4 as much colder
+  than the air around as the ground is warmer, so it becomes cloud sooner, and a tower rains out up to five times as fast
+  as a sheet. It brings down gusts, which lift dust.
+- **Mist** is what the night makes too cold for its vapour. The heat of that slows the cooling, 15 % of it stays in the
+  air, and wind mixes it away. Low land is a tenth damper than the country's mean.
+
+`examples/day.rs`, 24 cells a side, 8 days, mm of rain a day:
+
+| Hour | Land to 30 degrees | Land from 24 to 64 degrees | Sea to 30 degrees | Land with mist |
+|---|---|---|---|---|
+| 5 | 4.5 | 1.0 | 4.6 | 9 % and 6 % |
+| 9 | 4.1 | 0.7 | 4.6 | 0 |
+| 12 | 4.9 | 0.8 | 4.7 | 0 |
+| 15 | 6.5 | 1.1 | 4.4 | 0 |
+| 17 | 5.5 | 1.2 | 4.2 | 0 |
+| 20 | 3.8 | 1.0 | 4.2 | 0 |
+
+Over 30 days it rains 2.1 mm a day on land with these hours and 2.0 without, and 2.8 at sea with both.
+
+On Earth it rains most over land in the late afternoon, and at sea a little more before dawn. Without the hours in which
+the stirred air gets deeper it rained most at 11, which is a fault of many weather models.
+
 ## Patterns finer than a cell
 
 The clouds in a cell are not the same all over, and whoever draws them needs to know how. `Weather::patterns` says where
@@ -132,6 +167,6 @@ make winds that outrun a step, that step goes in parts.
 - Heights within a layer: which clouds are deep comes from how full the air is, how it rises and how warm it is.
 - Clouds smaller than a cell. The cover of a cell is a share (Sundqvist's), and what shape that share has is for
   whoever draws it.
-- The course of the seasons (where the sun is overhead is a number that a game can move), day and night, currents
-  of the sea.
+- The course of the seasons (where the sun is overhead is a number that a game can move), currents of the sea.
+- Sea fog: warm air over cold water. Breezes finer than a cell.
 - Light and chemistry: haze, and what makes acid out of light.

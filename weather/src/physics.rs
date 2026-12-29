@@ -249,6 +249,10 @@ pub struct Climate {
     pub ground_days: f64,
     pub aloft_days: f64,
     pub below: Stream,
+    /// K by which dry ground gets warmer by day and colder by night than its mean,
+    /// under a clear sky where the sun is overhead at noon ([`Day`](crate::Day)).
+    /// From its coldest to its warmest hour it is 1.1 of that.
+    pub swings: f64,
     /// How much colder the lower air is for each metre that it is thicker (K).
     pub colder: f64,
     /// Up to [`SUBSTANCES`] of them.
@@ -273,6 +277,7 @@ impl Default for Climate {
             ground_days: 3.0,
             aloft_days: 12.0,
             below: Stream::default(),
+            swings: 16.0,
             colder: 0.009,
             substances: vec![Substance::water()],
             storminess: 0.6,
@@ -378,6 +383,25 @@ pub(crate) struct Moved {
     pub heat: f64,
 }
 
+/// What the hour of the day does over a cell.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Hour {
+    /// How much the sun shines, of its mean of a day.
+    pub shines: f64,
+    /// K that the air which the ground stirs is warmer than in that.
+    pub stirs: f64,
+}
+
+/// Air that rises off ground this much warmer than usual (K) goes up in towers,
+/// which rain out in an hour or two: so many times as fast as sheets of cloud.
+const TOWERS: f64 = 5.0;
+const TOWERS_RAIN: f64 = 4.0;
+/// How much more wind they bring to the ground, as a share of it.
+const GUSTS: f64 = 0.3;
+/// Of what that ground is warmer, how much colder the air gets that rises off it
+/// than the mean of what it rises through.
+const RISES_PAST: f64 = 0.4;
+
 /// `seconds` of it in one cell, `up` from the planet's centre, where the lower
 /// air's top is pulled `towards` a height.
 pub(crate) fn step(
@@ -385,6 +409,7 @@ pub(crate) fn step(
     climate: &Climate,
     ground: &Ground,
     (up, towards): (V3, f64),
+    hour: Hour,
     (air, soil): (&mut Air, &mut Soil),
     seconds: f64,
 ) -> Moved {
@@ -406,6 +431,7 @@ pub(crate) fn step(
     air.flow[1] = scale(air.flow[1], 1.0 - part(climate.aloft_days * DAY));
 
     let mut moved = Moved::default();
+    let towers = (hour.stirs / TOWERS).min(1.0);
     let colder = climate.colder_at(air.thick[0] + ground.in_the_way());
     let past = sub(air.flow[0], below);
     let wind = dot(past, past).sqrt() / air.thick[0];
@@ -423,12 +449,14 @@ pub(crate) fn step(
                 let gives = (sea - air.vapour[i]).max(0.0) * fills;
                 moved.risen[i] = gives * ground.wet;
                 if land > 0.0 {
-                    moved.risen[i] += land * soil.gives(i, ground, gives);
+                    moved.risen[i] += land * soil.gives(i, ground, gives * hour.shines);
                 }
                 air.vapour[i] += moved.risen[i];
             }
             Source::Blown { over, lifts } => {
-                let past = ((wind / over).powi(2) - 1.0).max(0.0) / 3.0;
+                // What rises off warm ground brings down gusts.
+                let gusts = wind * (1.0 + GUSTS * towers);
+                let past = ((gusts / over).powi(2) - 1.0).max(0.0) / 3.0;
                 moved.risen[i] = lifts * past * loose * seconds / 3600.0;
                 air.cloud[i] += moved.risen[i];
             }
@@ -437,6 +465,7 @@ pub(crate) fn step(
         // More than the air holds becomes cloud; a cloud in dry air is vapour
         // again. What that does to the air, `warm` sees to.
         if substance.holds > 0.0 {
+            let most = most * (-substance.each_degree * RISES_PAST * hour.stirs).exp();
             let over = air.vapour[i] - most;
             let condenses = if over > 0.0 {
                 over * part(3600.0)
@@ -454,7 +483,7 @@ pub(crate) fn step(
         }
 
         moved.fallen[i] = (air.cloud[i] - substance.stays_below).max(0.0)
-            * part(substance.falling_hours * 3600.0);
+            * part(substance.falling_hours * 3600.0 / (1.0 + TOWERS_RAIN * towers));
         air.cloud[i] -= moved.fallen[i];
         if land > 0.0 && matches!(substance.source, Source::Rises(_)) {
             soil.takes((i, substance), ground, moved.fallen[i], warmth, seconds);
@@ -510,7 +539,7 @@ pub(crate) fn warm(
 
 /// Moves `metres` of air from the lower layer to the upper one with its wind.
 /// Each keeps some.
-fn rise(air: &mut Air, metres: f64) {
+pub(crate) fn rise(air: &mut Air, metres: f64) {
     let least = LEAST * (air.thick[0] + air.thick[1]);
     let metres = metres.clamp(
         least.min(air.thick[1]) - air.thick[1],

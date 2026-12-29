@@ -65,6 +65,7 @@ impl World {
                 loses: 0.0,
                 ground_days: 1.5,
                 aloft_days: 6.0,
+                swings: 60.0,
                 colder: 0.007,
                 substances: vec![Substance::dust()],
                 storm_size: 2.5e6,
@@ -97,6 +98,7 @@ impl World {
                 loses: 0.0,
                 ground_days: 10.0,
                 aloft_days: 60.0,
+                swings: 1.0,
                 colder: 0.0009,
                 substances: vec![Substance {
                     source: Source::Rises(20.0),
@@ -156,6 +158,7 @@ impl World {
                     reach: 1.1,
                     ..Stream::default()
                 },
+                swings: 0.0,
                 colder: 0.0015,
                 substances: vec![Substance {
                     source: Source::Rises(0.5),
@@ -231,6 +234,7 @@ impl World {
                     belts: 35.0,
                     pairs: 3.5,
                 },
+                swings: 0.0,
                 colder: 0.001,
                 // Ammonia, ammonium hydrosulphide and water, from the top.
                 substances: vec![

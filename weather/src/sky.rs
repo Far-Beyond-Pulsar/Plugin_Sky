@@ -23,6 +23,14 @@ pub struct Sky {
     /// How near the air at the ground is to dew, 0 to 1, of the substance that
     /// is nearest to it. 0 where there is no vapour.
     pub damp: f64,
+    /// Of that substance, the share that air holds less for each degree that it is
+    /// colder, and kg/m³ of mist where the ground has e times too much
+    /// ([`at_hour`](crate::at_hour)).
+    pub each_degree: f64,
+    pub mists: f64,
+    /// K by which the hour makes the ground warmer and colder than `warmth`,
+    /// which is the mean of a day ([`Day::warmer`](crate::Day::warmer)).
+    pub swings: f64,
     /// m/s, in the planet's axes: near the ground, and where high clouds are.
     pub wind: [V3; 2],
 }
@@ -53,12 +61,55 @@ impl Substance {
         let left = (1.0 - full.min(1.0)) / (1.0 - self.clouds_from).max(1.0e-3);
         1.0 - left.clamp(0.0, 1.0).sqrt()
     }
+
+    /// What `vapour` and `cloud` of it over `ground` do to the sky.
+    fn over(&self, ground: &Ground, colder: f64, vapour: f64, cloud: f64) -> Hides {
+        let hidden = 1.0 - (-cloud / self.hides).exp();
+        let holds = self.most(ground, colder);
+        if holds <= 0.0 {
+            return Hides {
+                holds,
+                full: 0.0,
+                hidden,
+                cover: hidden,
+            };
+        }
+        let full = (vapour / holds).min(1.0);
+        Hides {
+            holds,
+            full,
+            hidden,
+            cover: self.hidden(full).max(hidden),
+        }
+    }
+}
+
+/// How a substance hides the sky.
+struct Hides {
+    /// The most that the air holds, kg/m², and how full of that it is.
+    holds: f64,
+    full: f64,
+    /// The share that its cloud hides where it lies evenly, and as it does.
+    hidden: f64,
+    cover: f64,
 }
 
 impl Weather {
     /// What lies under `cell`.
     pub fn ground(&self, cell: usize) -> &Ground {
         &self.ground[cell]
+    }
+
+    /// The share of the sky over `cell` that clouds hide, 0 to 1.
+    pub(crate) fn cover(&self, cell: usize) -> f64 {
+        let (climate, air, ground) = (&self.climate, &self.air[cell], &self.ground[cell]);
+        let colder = climate.colder_at(air.thick[0] + ground.in_the_way());
+        let clear = climate.carried().map(|(i, substance)| {
+            1.0 - substance
+                .over(ground, colder, air.vapour[i], air.cloud[i])
+                .cover
+        });
+        1.0 - clear.product::<f64>()
     }
 
     /// The sky over the middle of `cell`.
@@ -74,6 +125,7 @@ impl Weather {
 
         let mut sky = Sky {
             warmth,
+            swings: self.swings(cell),
             open: (0.5 + 1.5 * unstable).clamp(0.0, 1.0),
             wind: [air.wind(0), air.wind(1)],
             ..Sky::default()
@@ -83,30 +135,35 @@ impl Weather {
             // As a share of what water would do on Earth.
             let scale = substance.hides / 0.1;
             let (falls, grows) = (now.falls[i], now.grows[i]);
-            let hidden = 1.0 - (-air.cloud[i] / substance.hides).exp();
-            let holds = substance.most(ground, colder);
-            let full = if holds > 0.0 {
-                (air.vapour[i] / holds).min(1.0)
-            } else {
-                0.0
-            };
+            let Hides {
+                holds,
+                full,
+                hidden,
+                cover,
+            } = substance.over(ground, colder, air.vapour[i], air.cloud[i]);
             let deep = if holds > 0.0 {
                 1.0 - (-falls / scale).exp()
             } else {
                 0.0
             };
-            let form = (0.35 + 0.8 * unstable + 0.5 * warm + 0.3 * deep).clamp(0.0, 1.0);
-            let cover = if holds > 0.0 {
-                substance.hidden(full).max(hidden)
-            } else {
-                hidden
-            };
+            let form =
+                (0.35 + 0.8 * (unstable + 0.065 * self.stirs(cell)) + 0.5 * warm + 0.3 * deep)
+                    .clamp(0.0, 1.0);
             let deck = &substance.deck;
             let base = ground.height.max(0.0) + deck.base + deck.dry * (1.0 - full);
             if holds > 0.0 {
                 let up = base - ground.height.max(0.0);
                 let damp = self.planet.damp_under(up, substance.each_degree);
-                sky.damp = sky.damp.max(damp);
+                if damp > sky.damp {
+                    // It gets colder with height, so the air has all that it
+                    // holds in so many metres.
+                    let up_to = 1.0 / (substance.each_degree * self.planet.lapse()).max(1.0e-9);
+                    sky.damp = damp;
+                    sky.each_degree = substance.each_degree;
+                    sky.mists =
+                        self.planet
+                            .mists(holds / up_to, substance.each_degree, substance.heat);
+                }
             }
             sky.decks[i] = Clouds {
                 cover,

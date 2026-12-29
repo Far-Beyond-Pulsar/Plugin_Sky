@@ -1,7 +1,10 @@
 //! What must hold in any weather, and what is known without a computer.
 
+use std::f64::consts::{PI, TAU};
+
 use weather_sim::{
-    Air, Climate, Dice, Ground, Planet, SUBSTANCES, Source, Stream, Substance, Sun, Weather, World,
+    Air, Climate, Day, Dice, Ground, Planet, SUBSTANCES, Source, Stream, Substance, Sun, Weather,
+    World, at_hour,
 };
 
 fn whole(weather: &Weather, of: impl Fn(usize) -> f64) -> f64 {
@@ -27,6 +30,14 @@ fn a_continent(up: [f64; 3]) -> Ground {
     }
 }
 
+/// The sun of an equinox, over the middle of the grid's first face as `weather`
+/// begins.
+fn at_noon_turned(weather: &Weather) -> Day {
+    let turned = weather.planet.turning * weather.seconds;
+    let sun = [-turned.sin(), 0.0, turned.cos()];
+    Day::new(&weather.planet, &weather.climate, sun).expect("the planet turns")
+}
+
 #[test]
 fn neither_air_nor_water_is_made_or_lost() {
     let mut weather = Weather::new(12, Planet::earth(), Climate::default(), 3, a_continent);
@@ -38,7 +49,8 @@ fn neither_air_nor_water_is_made_or_lost() {
     };
     let (air_before, water_before) = (air(&weather), water(&weather));
     let seconds = weather.longest_step();
-    for _ in 0..300 {
+    for step in 0..300 {
+        weather.day = (step > 100).then(|| at_noon_turned(&weather));
         weather.step(seconds);
     }
     assert!(whole(&weather, |cell| weather.fallen[cell][0]) > 0.0);
@@ -534,6 +546,7 @@ fn any_planet_an_author_writes_goes_on() {
             },
             from_soil: false,
             climate: Climate {
+                swings: times(16.0),
                 sun: if times(1.0) > 3.0 {
                     Sun::Stays([times(1.0), times(1.0), 0.0])
                 } else {
@@ -603,4 +616,164 @@ fn air_at_the_ground_is_as_damp_as_its_clouds_are_low() {
     let decks = (0..weather.grid.cells()).map(|cell| weather.sky(cell).decks[0]);
     let storm = decks.max_by(|a, b| a.rises.total_cmp(&b.rises)).unwrap();
     assert!(storm.rises > storm.falls && storm.amount > 0.0, "{storm:?}");
+}
+
+/// Every hour of a day, as the angle that the planet has turned since noon.
+fn hours() -> impl Iterator<Item = f64> {
+    (0..240).map(|i| f64::from(i) / 240.0 * TAU)
+}
+
+/// The sun over the latitude whose sine is `overhead`, at `hour`.
+fn sun_at(overhead: f64, hour: f64) -> Day {
+    let across = (1.0 - overhead * overhead).sqrt();
+    let sun = [-across * hour.sin(), overhead, across * hour.cos()];
+    Day::new(&Planet::earth(), &Climate::default(), sun).expect("Earth turns")
+}
+
+/// A place on the meridian where it is noon at hour 0.
+fn place(latitude: f64) -> [f64; 3] {
+    [0.0, latitude.sin(), latitude.cos()]
+}
+
+/// The ground is as warm as heat that goes down into it leaves it, computed
+/// layer by layer. In units of that heat's own, so nothing is fitted.
+#[test]
+fn the_ground_is_as_warm_as_the_sun_makes_it() {
+    const LAYERS: usize = 80;
+    let (deep, steps) = (0.1, 2400);
+    let later = TAU / f64::from(steps);
+    for (latitude, overhead) in [(0.0, 0.0), (0.8, 0.39), (0.8, -0.39), (1.2, -0.2)] {
+        let up = place(latitude);
+        let day = |step: i32| sun_at(overhead, f64::from(step) * later);
+        let height = |step: i32| {
+            let hour = f64::from(step) * later;
+            let swing = latitude.cos() * (1.0f64 - overhead * overhead).sqrt();
+            (overhead * latitude.sin() + swing * hour.cos()).max(0.0)
+        };
+        let mean = (0..steps).map(height).sum::<f64>() / f64::from(steps);
+        let mut warm = [0.0; LAYERS];
+        let mut worst = 0.0f64;
+        for step in 0..12 * steps {
+            let mut into = height(step) - mean;
+            for layer in 0..LAYERS {
+                let below = warm.get(layer + 1).copied().unwrap_or(warm[layer]);
+                let out = (warm[layer] - below) / deep;
+                warm[layer] += later * (into - out) / deep;
+                into = out;
+            }
+            if step >= 11 * steps {
+                // Half a layer under the surface, so a little less than there.
+                let surface = warm[0] + 0.5 * deep * (height(step) - mean);
+                worst = worst.max((surface - day(step).warmer(up)).abs());
+            }
+        }
+        // The quicker waves that it leaves out.
+        assert!(worst < 0.07, "{worst} at {latitude}, {overhead}");
+    }
+    let day = |hour: f64| sun_at(0.0, hour).warmer(place(0.0));
+    let of = |better: fn(f64, f64) -> bool| {
+        let best = hours().reduce(|a, b| if better(day(b), day(a)) { b } else { a });
+        12.0 + best.unwrap() / TAU * 24.0
+    };
+    let (warmest, coldest) = (of(|b, a| b > a), of(|b, a| b < a) - 0.0);
+    assert!((13.5..15.5).contains(&warmest), "{warmest}");
+    assert!((28.0..30.5).contains(&coldest), "{}", coldest - 24.0);
+}
+
+/// A day takes nothing from its mean and adds nothing, at any latitude and in
+/// any season.
+#[test]
+fn a_day_is_its_mean() {
+    for overhead in [-0.39, 0.0, 0.2, 0.39] {
+        for latitude in [-1.5, -1.0, -0.4, 0.0, 0.7, 1.3, PI / 2.0] {
+            let of = |day: &dyn Fn(Day) -> f64| {
+                hours().map(|h| day(sun_at(overhead, h))).sum::<f64>() / 240.0
+            };
+            let up = place(latitude);
+            let warmer = of(&|day| day.warmer(up));
+            let shines = of(&|day| day.shines(up));
+            let all = format!("{warmer} K and {shines} at {latitude}, {overhead}");
+            assert!(
+                warmer.abs() < 1.0e-6 && (shines - 1.0).abs() < 2.0e-3,
+                "{all}"
+            );
+        }
+    }
+}
+
+/// A sun that goes round the other way has its mornings where the other's
+/// evenings are.
+#[test]
+fn a_sun_that_goes_back_has_its_mornings_in_the_west() {
+    let up = place(0.0);
+    let (before, now) = (sun_at(0.0, 0.70), sun_at(0.0, 0.71));
+    assert_eq!(now.after(&before), now);
+    let back = before.after(&now);
+    assert!(before.warmer(up) > 0.5 && back.warmer(up) < 0.1);
+    // One that stands still goes on as it did.
+    assert_eq!(before.after(&back), back);
+}
+
+/// Mist comes before the sun does, in damp and calm air, and the day has none.
+#[test]
+fn mist_is_there_at_dawn() {
+    let mist = |damp: f64, warmer: f64, wind: f64| at_hour([damp, 0.065, 6.0e-4], warmer, wind).1;
+    // One sees 100 m to 1 km through it: 0.02 to 0.2 g in a cubic metre.
+    assert!((2.0e-5..2.0e-4).contains(&mist(0.85, -5.0, 3.0)));
+    assert_eq!(mist(0.85, 5.0, 3.0), 0.0);
+    assert_eq!(mist(0.6, -5.0, 3.0), 0.0);
+    assert!(mist(0.85, -5.0, 20.0) < 0.05 * mist(0.85, -5.0, 3.0));
+    assert_eq!(at_hour([0.0, 0.065, 6.0e-4], -20.0, 0.0), (0.0, 0.0));
+    let damp = |warmer: f64| at_hour([0.6, 0.065, 6.0e-4], warmer, 3.0).0;
+    assert!((damp(0.0) - 0.6).abs() < 1.0e-12 && damp(-5.0) > 0.8 && damp(5.0) < 0.45);
+}
+
+/// Over land it rains most in the late afternoon, when the air that the sun has
+/// stirred is deepest. Nothing in the model names that hour, and the sea knows
+/// none.
+#[test]
+fn storms_over_land_come_in_the_afternoon() {
+    let land = |up: [f64; 3]| Ground {
+        height: 200.0,
+        moist: 0.5,
+        ..a_continent(up)
+    };
+    let land = |up| {
+        if a_continent(up) == Ground::SEA {
+            Ground::SEA
+        } else {
+            land(up)
+        }
+    };
+    let mut weather = Weather::new(16, Planet::earth(), Climate::default(), 2, land);
+    let seconds = weather.longest_step();
+    // mm on land and at sea in each eighth of a day.
+    let (mut mm, mut area) = ([[0.0; 8]; 2], [[0.0; 8]; 2]);
+    while weather.seconds < 30.0 * 86_400.0 {
+        weather.day = Some(at_noon_turned(&weather));
+        weather.step(seconds);
+        if weather.seconds < 10.0 * 86_400.0 {
+            continue;
+        }
+        for cell in 0..weather.grid.cells() {
+            let up = weather.grid.up(cell);
+            let turned = Planet::earth().turning * weather.seconds;
+            let hour = (0.5 + (up[0].atan2(up[2]) + turned) / TAU).rem_euclid(1.0);
+            let (of, part) = (
+                usize::from(weather.ground(cell).wet > 0.0),
+                ((hour * 8.0) as usize).min(7),
+            );
+            mm[of][part] += weather.sky(cell).decks[0].falls * weather.grid.area(cell);
+            area[of][part] += weather.grid.area(cell);
+        }
+    }
+    let [land, sea] = [0, 1].map(|of| [0, 1, 2, 3, 4, 5, 6, 7].map(|i| mm[of][i] / area[of][i]));
+    let all = format!("{land:.3?} mm an hour on land, {sea:.3?} at sea");
+    let most = |of: [f64; 8]| (0..8).max_by(|a, b| of[*a].total_cmp(&of[*b]));
+    assert_eq!(most(land), Some(5), "{all}");
+    let range = |of: [f64; 8]| {
+        let mean = of.iter().sum::<f64>() / 8.0;
+        (of.iter().fold(0.0f64, |a, b| a.max(*b)) - of.iter().fold(9.0f64, |a, b| a.min(*b))) / mean
+    };
+    assert!(range(land) > 0.3 && range(sea) < 0.2, "{all}");
 }
