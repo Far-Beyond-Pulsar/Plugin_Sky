@@ -24,13 +24,13 @@ var<private> truth_met: u32;
 fn truth_sky() {
     truth_count = 0u;
     for (var k = 0u; k <= CLOUD_MORE_DECKS; k++) {
-        if !cloud_deck_on(layers, k) { continue; }
-        let deck = cloud_deck_params(sky_frame.params, layers, k);
+        if !cloud_deck_on(k) { continue; }
+        let deck = cloud_deck_params(sky_frame.params, k);
         truth_decks[truth_count] = deck;
         truth_keeps[truth_count] = deck.albedo.xyzz;
         truth_count++;
     }
-    truth_span = cloud_decks_span(sky_frame.params, layers);
+    truth_span = cloud_decks_span(sky_frame.params);
 }
 
 fn draw() -> f32 {

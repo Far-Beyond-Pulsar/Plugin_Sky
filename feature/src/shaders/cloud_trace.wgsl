@@ -223,8 +223,8 @@ fn cloud_decks_under(c: CloudLayerParams) -> vec3<f32> {
         var share = 0.0;
         var albedo = vec3<f32>(0.0);
         for (var k = 0u; k <= CLOUD_MORE_DECKS; k++) {
-            if k == c.deck || !cloud_deck_on(layers, k) { continue; }
-            let deck = cloud_deck_params(sky_frame.params, layers, k);
+            if k == c.deck || !cloud_deck_on(k) { continue; }
+            let deck = cloud_deck_params(sky_frame.params, k);
             if deck.inner <= over || deck.inner >= next { continue; }
             next = deck.inner;
             share = cloud_logistic(deck.coverage_logit);
@@ -388,15 +388,15 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
     out.color = vec4<f32>(0.0);
     out.front = limit;
     let eye = sky_frame.eye.xyz;
-    let layer = cloud_layer_params(sky_frame.params, layers);
+    let layer = cloud_layer_params(sky_frame.params);
     var seen = CloudSeen(vec3<f32>(0.0), 1.0, 0.0, 0.0);
     let cirrus_t = cirrus_crossing(layer, eye, d);
     var cirrus = layer.cirrus > 0.0 && cirrus_t > 0.0 && cirrus_t < limit;
     // Where each deck begins along the ray: past the limit, none.
     var begins = array<f32, 4>(CLOUD_NOWHERE, CLOUD_NOWHERE, CLOUD_NOWHERE, CLOUD_NOWHERE);
     for (var k = 0u; k <= CLOUD_MORE_DECKS; k++) {
-        if !cloud_deck_on(layers, k) { continue; }
-        let segment = cloud_layer_segment(cloud_deck_params(sky_frame.params, layers, k), eye, d);
+        if !cloud_deck_on(k) { continue; }
+        let segment = cloud_layer_segment(cloud_deck_params(sky_frame.params, k), eye, d);
         if min(segment.y, limit) > segment.x { begins[k] = segment.x; }
     }
     for (var n = 0u; n <= CLOUD_MORE_DECKS; n++) {
@@ -410,7 +410,7 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
             cirrus = false;
         }
         begins[k] = CLOUD_NOWHERE;
-        let c = cloud_deck_params(sky_frame.params, layers, k);
+        let c = cloud_deck_params(sky_frame.params, k);
         march_deck(&seen, c, cloud_layer_segment(c, eye, d), d, limit, jitter, pixel_angle);
         if seen.transmittance < 0.01 { break; }
     }
@@ -512,8 +512,8 @@ fn sky_capture_trace(@builtin(local_invocation_index) lane: u32) {
     let i = first + (turn + 3u * lane) % turns;
     // Above the clouds they lie under the eye: nothing to add to the
     // sky over it.
-    if sky_has_clouds(sky_frame.planet, layers)
-        && length(sky_frame.eye.xyz) < cloud_decks_span(sky_frame.params, layers).y {
+    if sky_has_clouds(sky_frame.planet)
+        && length(sky_frame.eye.xyz) < cloud_decks_span(sky_frame.params).y {
         if sky_capture[i].w == 0.0 {
             for (var k = first; k < first + turns; k++) { sky_capture_march(k); }
         } else {
@@ -551,7 +551,7 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
     var result: CloudTrace;
     result.color = vec4<f32>(0.0);
     result.front = limit;
-    if sky_has_clouds(sky_frame.planet, layers) {
+    if sky_has_clouds(sky_frame.planet) {
         // A different start along the ray each time the pixel is traced.
         let jitter = cloud_jitter(id.xy, params.frame);
         let uv = (vec2<f32>(p) + 0.5) / vec2<f32>(params.half);
@@ -590,7 +590,7 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
     let p = id.xy;
     // No clouds: clear targets, with nothing to reproject or clamp (a front
     // only means something where there are clouds).
-    if !sky_has_clouds(sky_frame.planet, layers) {
+    if !sky_has_clouds(sky_frame.planet) {
         textureStore(color_out, p, vec4<f32>(0.0));
         textureStore(depth_out, p, vec4<f32>(0.0));
         return;

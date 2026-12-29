@@ -60,11 +60,11 @@ fn near_cascade(c: CloudLayerParams, height: f32) -> vec2<f32> {
 fn cloud_shadow_resolve() {
     // No clouds, or clouds told not to shade: nothing is published, and every
     // reader of the sun's transmittance takes the sun whole.
-    if !sky_has_clouds(frame.planet, layers) || layers.params.clouds_unshaded_sun != 0u {
+    if !sky_has_clouds(frame.planet) || layers.params.clouds_unshaded_sun != 0u {
         sun_transmittance_frame.high.right = vec4<f32>(0.0);
         return;
     }
-    let c = cloud_layer_params(frame.params, layers);
+    let c = cloud_layer_params(frame.params);
     let eye = frame.eye.xyz;
     let r = length(eye);
     let ground = eye * min(c.planet_radius / r, 1.0);
@@ -72,7 +72,7 @@ fn cloud_shadow_resolve() {
     let near = near_shown.x;
     // The far cascade reaches the horizon of the layer's top seen from the
     // eye.
-    let top = cloud_decks_span(frame.params, layers).y;
+    let top = cloud_decks_span(frame.params).y;
     let horizon = sqrt(max(r * r - c.planet_radius * c.planet_radius, 0.0))
         + sqrt(max(top * top - c.planet_radius * c.planet_radius, 0.0));
     let largest = max(top, near);
@@ -159,11 +159,11 @@ fn cloud_shadow_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(shadow_out, id.xy, vec4<f32>(0.0));
         return;
     }
-    let cirrus = cirrus_shadow(cloud_layer_params(frame.params, layers), o, sun, texel);
+    let cirrus = cirrus_shadow(cloud_layer_params(frame.params), o, sun, texel);
     var held = vec3<f32>(-1e9, 1e9, 0.0);
     for (var k = 0u; k <= CLOUD_MORE_DECKS; k++) {
-        if !cloud_deck_on(layers, k) { continue; }
-        let by = deck_shadow(cloud_deck_params(frame.params, layers, k), o, sun, texel, is_far);
+        if !cloud_deck_on(k) { continue; }
+        let by = deck_shadow(cloud_deck_params(frame.params, k), o, sun, texel, is_far);
         if by.z <= 0.0 { continue; }
         held = vec3<f32>(max(held.x, by.x), min(held.y, by.y), held.z + by.z);
     }

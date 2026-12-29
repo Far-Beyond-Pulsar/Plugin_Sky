@@ -34,7 +34,7 @@ fn reached(x: vec3<f32>, toward: vec3<f32>) -> f32 {
 
 @compute @workgroup_size(64)
 fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
-    clouds = cloud_layer_params(sky_frame.params, layers);
+    clouds = cloud_layer_params(sky_frame.params);
     let at = id.y * 64u + id.x;
     depth[at] = vec4<f32>(-1.0);
     var seed = frame_hash(at + 77u);

@@ -26,7 +26,7 @@ const POINTS: u32 = 16;
 const QUADRATURE: &str = r#"
 @compute @workgroup_size(64)
 fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
-    clouds = cloud_layer_params(sky_frame.params, layers);
+    clouds = cloud_layer_params(sky_frame.params);
     let ray = rays[id.y * EACH];
     let o = from_planet(ray.origin);
     let reach = ray.t_max * 0.001;
@@ -57,10 +57,10 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
 const WEATHER: &str = r#"
 @compute @workgroup_size(64)
 fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
-    clouds = cloud_layer_params(sky_frame.params, layers);
+    clouds = cloud_layer_params(sky_frame.params);
     let at = id.y * ROWS + id.x;
     // Of the deck that the ray says.
-    let deck = cloud_deck_params(sky_frame.params, layers, u32(rays[at].dir.x));
+    let deck = cloud_deck_params(sky_frame.params, u32(rays[at].dir.x));
     let there = cloud_weather_at(deck, normalize(rays[at].origin) * deck.inner, 0.0);
     depth[at] = vec4<f32>(there.xy, there.w, 1.0);
 }

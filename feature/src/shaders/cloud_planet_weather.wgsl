@@ -406,7 +406,7 @@ fn planet_weather(@builtin(global_invocation_id) id: vec3<u32>) {
     let stride = select(bake.stride, 1u, whole);
     let row = id.y * stride + select(bake.phase, 0u, whole);
     if id.x >= size || row >= size || id.z >= 6u { return; }
-    if !sky_has_clouds(frame.planet, layers) { return; }
+    if !sky_has_clouds(frame.planet) { return; }
     let told = told_cells();
     if told.y != 0u {
         let uv = (vec2<f32>(vec2<u32>(id.x, row)) + 0.5) / f32(size) * 2.0 - 1.0;
