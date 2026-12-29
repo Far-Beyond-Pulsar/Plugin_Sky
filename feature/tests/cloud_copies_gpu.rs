@@ -35,7 +35,7 @@ const BILLOWS: &str = "fn seen(up: vec3<f32>) -> f32 {
     for (var i = 0u; i < 24u; i++) {
         let h = (f32(i) + 0.5) / 24.0;
         let x = up * mix(clouds.inner, clouds.outer, h);
-        sum += cloud_density_under(clouds, x, h, vec3<f32>(0.5, 1.0, 0.0), 0.0, true);
+        sum += cloud_density_under(clouds, x, h, vec4<f32>(0.5, 1.0, 0.0, 0.0), 0.0, true);
     }
     return 1.0 - exp(-sum / 24.0 * (clouds.outer - clouds.inner) * clouds.extinction);
 }";

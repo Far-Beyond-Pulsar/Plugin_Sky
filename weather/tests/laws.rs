@@ -618,6 +618,36 @@ fn air_at_the_ground_is_as_damp_as_its_clouds_are_low() {
     assert!(storm.rises > storm.falls && storm.amount > 0.0, "{storm:?}");
 }
 
+/// Clouds stand higher over dry air than over damp air, and over mountains than
+/// over the sea: a sky draws them there.
+#[test]
+fn clouds_stand_higher_over_dry_air_and_mountains() {
+    let earth = World::earth();
+    let ground = |up: [f64; 3]| Ground {
+        height: if up[0] > 0.5 { 2_000.0 } else { 0.0 },
+        ..earth.ground
+    };
+    let mut weather = Weather::new(12, earth.planet.clone(), earth.climate.clone(), 3, ground);
+    while weather.seconds < 5.0 * 86_400.0 {
+        weather.step(weather.longest_step());
+    }
+    let (high, low): (Vec<_>, Vec<_>) = (0..weather.grid.cells())
+        .map(|cell| (weather.ground(cell).height > 0.0, weather.sky(cell)))
+        .partition(|(high, _)| *high);
+    let lift = |of: &[(bool, weather_sim::Sky)]| {
+        of.iter().map(|(_, sky)| sky.decks[0].lift).sum::<f64>() / of.len() as f64
+    };
+    let mut low = low;
+    low.sort_by(|a, b| a.1.damp.total_cmp(&b.1.damp));
+    let third = low.len() / 3;
+    let (dry, damp) = (lift(&low[..third]), lift(&low[low.len() - third..]));
+    assert!(dry > 2.0 * damp, "{dry} over dry air, {damp} over damp air");
+    let deck = &earth.climate.substances[0].deck;
+    let mountain = 2_000.0 / (deck.dry + deck.sheet + deck.heap);
+    let high = lift(&high);
+    assert!(high > lift(&low) + 0.5 * mountain, "{high} over mountains");
+}
+
 /// Every hour of a day, as the angle that the planet has turned since noon.
 fn hours() -> impl Iterator<Item = f64> {
     (0..240).map(|i| f64::from(i) / 240.0 * TAU)

@@ -111,12 +111,12 @@ pub const ATMOSPHERE_CLOUD_DEPTH: Contract<Texture> = cloud_image(
     CLOUD_DEPTH_FORMAT,
     wgpu::TextureViewDimension::D2,
 );
-/// Graph keys of the clouds' noise volumes and of the planet's weather (a
-/// cube map, `shaders/cloud_planet_weather.wgsl`).
+/// Graph keys of the clouds' noise volumes and of the planet's weather (two
+/// cube maps, `shaders/cloud_planet_weather.wgsl`).
 pub const ATMOSPHERE_CLOUD_PLANET_WEATHER: Contract<Texture> = cloud_image(
     "atmosphere_cloud_planet_weather",
     PLANET_WEATHER_FORMAT,
-    wgpu::TextureViewDimension::Cube,
+    wgpu::TextureViewDimension::CubeArray,
 );
 pub const ATMOSPHERE_CLOUD_WEATHER: Contract<Texture> = cloud_image(
     "atmosphere_cloud_weather",
@@ -792,7 +792,7 @@ impl CloudVolumes {
             size: wgpu::Extent3d {
                 width: PLANET_WEATHER_SIDE,
                 height: PLANET_WEATHER_SIDE,
-                depth_or_array_layers: 6,
+                depth_or_array_layers: 2 * 6,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -807,7 +807,7 @@ impl CloudVolumes {
             ..Default::default()
         });
         let planet_weather = planet_weather.create_view(&wgpu::TextureViewDescriptor {
-            dimension: Some(wgpu::TextureViewDimension::Cube),
+            dimension: Some(wgpu::TextureViewDimension::CubeArray),
             ..Default::default()
         });
         let bake_module = helio_core::shader::module_with(
@@ -891,7 +891,7 @@ impl CloudVolumes {
                 sampler_entry(4),
                 storage_texture(5, sun_transmittance::FORMAT, wgpu::TextureViewDimension::D2),
                 buffer(6, wgpu::BufferBindingType::Storage { read_only: false }),
-                sampled(8, wgpu::TextureViewDimension::Cube),
+                sampled(8, wgpu::TextureViewDimension::CubeArray),
                 buffer(9, wgpu::BufferBindingType::Storage { read_only: true }),
                 buffer(10, wgpu::BufferBindingType::Storage { read_only: true }),
             ],
@@ -970,7 +970,7 @@ impl CloudVolumes {
                 sampler_entry(10),
                 sampler_entry(11),
                 buffer(12, wgpu::BufferBindingType::Uniform),
-                sampled(25, wgpu::TextureViewDimension::Cube),
+                sampled(25, wgpu::TextureViewDimension::CubeArray),
                 buffer(26, read_only),
                 buffer(30, wgpu::BufferBindingType::Storage { read_only: false }),
                 buffer(31, read_only),
@@ -1313,7 +1313,7 @@ impl CloudTracePass {
                 buffer(12, wgpu::BufferBindingType::Uniform),
                 storage_texture(13, CLOUD_FORMAT, d2),
                 storage_texture(14, CLOUD_DEPTH_FORMAT, d2),
-                sampled(25, wgpu::TextureViewDimension::Cube),
+                sampled(25, wgpu::TextureViewDimension::CubeArray),
                 buffer(26, read_only),
                 buffer(31, read_only),
                 sampled(32, d3),

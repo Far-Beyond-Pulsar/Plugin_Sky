@@ -11,8 +11,6 @@ pub struct Sky {
     pub cover: f64,
     /// Those of each of the climate's substances.
     pub decks: [Clouds; SUBSTANCES],
-    /// 0 flat sheets, 1 towers.
-    pub form: f64,
     /// 0 clouds with clear lanes between them, 1 clear cells with a ring of
     /// clouds round each: cold air over a warmer sea makes those.
     pub open: f64,
@@ -46,6 +44,11 @@ pub struct Clouds {
     /// m over the sea.
     pub base: f64,
     pub top: f64,
+    /// 0 flat sheets, 1 towers.
+    pub form: f64,
+    /// How much higher than the lowest the base is, as a share of all the heights
+    /// that they have where they are no towers.
+    pub lift: f64,
     /// kg/m² an hour that came from the ground into the air.
     pub rises: f64,
     /// kg/m² an hour that fall (mm of rain), and the share of it that is snow.
@@ -131,7 +134,7 @@ impl Weather {
             wind: [air.wind(0), air.wind(1)],
             ..Sky::default()
         };
-        let (mut clear, mut most, mut thin) = (1.0, 0.0, 1.0);
+        let (mut clear, mut thin) = (1.0, 1.0);
         for (i, substance) in climate.carried() {
             // As a share of what water would do on Earth.
             let scale = substance.hides / 0.1;
@@ -166,7 +169,10 @@ impl Weather {
                             .mists(holds / up_to, substance.each_degree, substance.heat);
                 }
             }
+            let room = (deck.dry + deck.sheet + deck.heap).max(1.0);
             sky.decks[i] = Clouds {
+                form,
+                lift: ((base - deck.base) / room).clamp(0.0, 1.0),
                 cover,
                 amount: air.cloud[i],
                 base,
@@ -180,10 +186,6 @@ impl Weather {
                 grows: (grows / (0.3 * scale)).clamp(-1.0, 1.0),
             };
             clear *= 1.0 - cover;
-            // The form is that of what hides most of it.
-            if cover >= most {
-                (most, sky.form) = (cover, form);
-            }
             if holds > 0.0 {
                 // They are what towers and fronts leave up there.
                 thin *= (-(falls + grows.max(0.0)) / (0.5 * scale)).exp() * (1.0 - 0.3 * hidden);

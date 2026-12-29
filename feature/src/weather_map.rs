@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use glam::{DVec3, Vec3};
 pub use weather_sim::Faces;
-use weather_sim::{between, Pattern, BORDER};
+use weather_sim::{between, Pattern, BORDER, SUBSTANCES};
 
 use crate::weather::{fbm, gradient_noise};
 
@@ -25,57 +25,64 @@ const WEATHER_ANOMALY: f32 = 4.0;
 /// What the largest anomalies come to: a sky without a gap, or without a cloud,
 /// is that in a cell, and has some of the other in it.
 const WEATHER_MOST: f32 = 1.1;
+/// The highest the clouds' base is in its band: over it they still have room.
+const WEATHER_LIFT: f32 = 0.6;
 /// How much the finer patterns add to it, about.
 const WEATHER_FINE: f32 = 0.65;
 /// How much more or less cirrus they bring.
 const WEATHER_STREAKS: f32 = 0.8;
 
-/// The weather of one region, in the order the map of the passes has it.
+/// The weather of one region, in the order the maps of the passes have it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Region {
-    /// How much cloudier (above 0) or clearer than the layer's mean cover.
-    pub anomaly: f32,
-    /// 0 sheets, 1 heaps and towers.
-    pub regime: f32,
+    /// How much cloudier (above 0) or clearer than its mean cover each deck of
+    /// clouds is: the cloud layer, the first deck beside it, and those after
+    /// that.
+    pub anomalies: [f32; SUBSTANCES],
     /// How much high cirrus there is, 0 to 1.
     pub cirrus: f32,
+    /// 0 sheets, 1 heaps and towers.
+    pub regime: f32,
     /// 0 cloudy cells with clear lanes between them, 1 clear cells ringed by
     /// clouds.
     pub open: f32,
+    /// How far up its band the base of the cloud layer is, 0 to 1. No more than
+    /// 0.6 shows.
+    pub lift: f32,
 }
 
 impl Region {
-    fn numbers(self) -> [f32; 4] {
-        [
-            self.anomaly / WEATHER_ANOMALY,
-            self.regime,
-            self.cirrus,
-            self.open,
-        ]
+    fn numbers(self) -> [f32; 8] {
+        let [a, b, c] = self.anomalies.map(|anomaly| anomaly / WEATHER_ANOMALY);
+        [a, b, c, self.cirrus, self.regime, self.open, self.lift, 0.0]
     }
 
-    fn of([anomaly, regime, cirrus, open]: [f32; 4]) -> Self {
+    fn of([a, b, c, cirrus, regime, open, lift, _]: [f32; 8]) -> Self {
         let share = |v: f32| v.clamp(0.0, 1.0);
         Self {
-            anomaly: anomaly * WEATHER_ANOMALY,
-            regime: share(regime),
+            anomalies: [a, b, c].map(|anomaly| anomaly * WEATHER_ANOMALY),
             cirrus: share(cirrus),
+            regime: share(regime),
             open: share(open),
+            lift: lift.clamp(0.0, WEATHER_LIFT),
         }
     }
 }
 
-/// Four numbers of -1 to 1 in 16 bits each.
-fn packed(numbers: [f32; 4]) -> [u32; 2] {
+/// Eight numbers of -1 to 1 in 16 bits each.
+fn packed(numbers: [f32; 8]) -> [u32; 4] {
     let one = |v: f32| u32::from((v.clamp(-1.0, 1.0) * 32_767.0).round() as i16 as u16);
-    let [a, b, c, d] = numbers.map(one);
-    [a | b << 16, c | d << 16]
+    std::array::from_fn(|i| one(numbers[2 * i]) | one(numbers[2 * i + 1]) << 16)
 }
 
-fn unpacked([low, high]: [u32; 2]) -> [f32; 4] {
+fn unpacked(row: [u32; 4]) -> [f32; 8] {
     let one = |v: u32| (f32::from(v as u16 as i16) / 32_767.0).max(-1.0);
-    [one(low), one(low >> 16), one(high), one(high >> 16)]
+    std::array::from_fn(|i| one(row[i / 2] >> (16 * (i % 2))))
 }
+
+/// Of the rows of a map's cell the one of where its air was.
+const ORIGINS: usize = 2;
+const ROWS: usize = 3;
 
 /// How much of an `anomaly` of a whole cell shows.
 pub fn shown(anomaly: f32) -> f32 {
@@ -160,7 +167,7 @@ fn fine_at(from: Vec3, waves: f32, seed: u32) -> f32 {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WeatherMap {
     side: usize,
-    /// The [`Head`], then two rows for each cell: its region at the earlier and at
+    /// The [`Head`], then [`ROWS`] for each cell: its region at the earlier and at
     /// the later time, and where the air of both patterns was at each.
     cells: Arc<[[u32; 4]]>,
 }
@@ -169,16 +176,12 @@ impl WeatherMap {
     /// Of the regions of all cells, in their order, at two times.
     pub fn new(faces: &Faces, [earlier, later]: [&[Region]; 2], fine: Option<&Fine>) -> Self {
         let count = 6 * (faces.side() + 2 * BORDER).pow(2);
-        let mut cells = Vec::with_capacity(Head::ROWS + 2 * count);
+        let mut cells = Vec::with_capacity(Head::ROWS + ROWS * count);
         cells.extend(fine.map(Head::of).unwrap_or_default().rows());
-        let regions = faces.with_borders(|cell| {
-            let ([a, b, c, d], [e, f, g, h]) = (earlier[cell].numbers(), later[cell].numbers());
-            [a, b, c, d, e, f, g, h]
-        });
-        for [a, b, c, d, e, f, g, h] in regions {
-            let ([a, b], [c, d]) = (packed([a, b, c, d]), packed([e, f, g, h]));
-            cells.push([a, b, c, d]);
-            cells.push([0; 4]);
+        let regions = [earlier, later].map(|time| faces.with_borders(|cell| time[cell].numbers()));
+        let [earlier, later] = regions;
+        for (earlier, later) in earlier.zip(later) {
+            cells.extend([packed(earlier), packed(later), [0; 4]]);
         }
         if let Some(fine) = fine {
             for k in 0..2 {
@@ -192,8 +195,9 @@ impl WeatherMap {
                 for (cell, [a, b, c, d, e, f]) in from.enumerate() {
                     let ([x, y], [z, w]) =
                         (weather_sim::flat([a, b, c]), weather_sim::flat([d, e, f]));
-                    let at = &mut cells[Head::ROWS + 2 * cell + 1];
-                    [at[2 * k], at[2 * k + 1]] = packed([x, y, z, w]);
+                    let at = &mut cells[Head::ROWS + ROWS * cell + ORIGINS];
+                    let [low, high, ..] = packed([x, y, z, w, 0.0, 0.0, 0.0, 0.0]);
+                    [at[2 * k], at[2 * k + 1]] = [low, high];
                 }
             }
         }
@@ -214,12 +218,12 @@ impl WeatherMap {
     pub fn at(&self, towards: DVec3, later: f32) -> Region {
         let mix = |a: f32, b: f32| a + (b - a) * later;
         let told = between(self.side, towards.to_array(), |cell| {
-            let [a, b, c, d] = self.cells[Head::ROWS + 2 * cell];
-            let (earlier, now) = (unpacked([a, b]), unpacked([c, d]));
-            [0, 1, 2, 3].map(|k| mix(earlier[k], now[k]))
+            let row = Head::ROWS + ROWS * cell;
+            let [earlier, now] = [row, row + 1].map(|row| unpacked(self.cells[row]));
+            std::array::from_fn(|k| mix(earlier[k], now[k]))
         });
         let mut region = Region::of(told);
-        region.anomaly = shown(region.anomaly);
+        region.anomalies = region.anomalies.map(shown);
         let head = Head::read(&self.cells);
         let fine = |k: usize| {
             let shows = mix(head.shows[0][k], head.shows[1][k]);
@@ -227,8 +231,8 @@ impl WeatherMap {
                 return 0.0;
             }
             let from = between(self.side, towards.to_array(), |cell| {
-                let at = self.cells[Head::ROWS + 2 * cell + 1];
-                let [x, y, z, w] = unpacked([at[2 * k], at[2 * k + 1]]);
+                let at = self.cells[Head::ROWS + ROWS * cell + ORIGINS];
+                let [x, y, z, w, ..] = unpacked([at[2 * k], at[2 * k + 1], 0, 0]);
                 let (was, is) = (weather_sim::round([x, y]), weather_sim::round([z, w]));
                 [0, 1, 2].map(|k| mix(was[k], is[k]))
             });
@@ -236,7 +240,10 @@ impl WeatherMap {
             shows * fine_at(from, head.waves, head.seeds[k])
         };
         let fine = fine(0) + fine(1);
-        region.anomaly += WEATHER_FINE * fine;
+        // One wind stirs them all.
+        region.anomalies = region
+            .anomalies
+            .map(|anomaly| anomaly + WEATHER_FINE * fine);
         region.cirrus = (region.cirrus * (1.0 + WEATHER_STREAKS * fine)).clamp(0.0, 1.0);
         region
     }
@@ -250,10 +257,11 @@ mod tests {
     fn smooth(at: [f64; 3]) -> Region {
         let [x, y, z] = at.map(|v| v as f32);
         Region {
-            anomaly: 1.5 * x * y - z,
+            anomalies: [1.5 * x * y - z, z - x, 1.2 * y],
             regime: 0.5 + 0.4 * z,
             cirrus: 0.5 - 0.4 * x,
             open: 0.5 + 0.4 * y,
+            lift: 0.3 - 0.2 * z,
         }
     }
 
@@ -272,7 +280,7 @@ mod tests {
             let s = (1.0 - z * z).sqrt();
             let up = DVec3::new(s * a.cos(), z, s * a.sin());
             let (is, mut known) = (map.at(up, 1.0), smooth(up.to_array()));
-            known.anomaly = shown(known.anomaly);
+            known.anomalies = known.anomalies.map(shown);
             let off = is.numbers().into_iter().zip(known.numbers());
             let off = off.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
             // A cell is 0.065 across: the field turns by 0.0005 in that.
@@ -288,6 +296,8 @@ mod tests {
         for own in [
             format!("const WEATHER_BORDER: u32 = {BORDER}u;"),
             format!("const WEATHER_HEAD: u32 = {}u;", Head::ROWS),
+            format!("const WEATHER_ROWS: u32 = {ROWS}u;"),
+            format!("const WEATHER_LIFT: f32 = {WEATHER_LIFT};"),
             format!("const WEATHER_ANOMALY: f32 = {WEATHER_ANOMALY:.1};"),
             format!("const WEATHER_MOST: f32 = {WEATHER_MOST};"),
             format!("const WEATHER_FINE: f32 = {WEATHER_FINE};"),

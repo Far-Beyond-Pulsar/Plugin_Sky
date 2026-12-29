@@ -24,13 +24,16 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use editor_task_queue::{ServiceDescription, ServiceHandle, TaskContext, ThreadRole};
 use glam::{DVec2, DVec3, Vec2, Vec3};
 use helio_pass_sky::weather_map::{Faces, Fine, Region, WeatherMap, shown};
+use helio_pass_sky::{AtmosphereRow, MORE_DECKS};
 use parking_lot::{Condvar, Mutex};
 use pulsar_class::replication::has_authority;
 use pulsar_component_lifecycle::SessionScope;
 use pulsar_scene_model::attachments;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::SystemContext;
-use weather_sim::{Day, Ground, Land, Pattern, Source, Weather, World as Planet, around, at_hour};
+use weather_sim::{
+    Day, Ground, Land, Pattern, SUBSTANCES, Source, Weather, World as Planet, around, at_hour,
+};
 
 use crate::{AtmosphereComponent, ClimateComponent, climate, clouds};
 use land::{Below, Planets, Tops, Under};
@@ -57,8 +60,17 @@ struct Asked {
     seed: u64,
     /// How much of it shows: none on planets too small for a few storms.
     room: f64,
+    /// How many decks of clouds the sky has. Each shows one of the climate's
+    /// substances, in their order, and the last all that are left.
+    decks: usize,
     /// The planet of the level that it blows over, if there is one.
     under: Option<Under>,
+}
+
+/// How many decks of clouds a sky has, up to the last that is there.
+fn decks_of(row: &AtmosphereRow) -> usize {
+    let is_there = |deck: &usize| row.has_deck(*deck);
+    (0..=MORE_DECKS).rev().find(is_there).unwrap_or(0) + 1
 }
 
 /// The ground of a planet in the cells of the weather. None: it is the same all
@@ -102,6 +114,7 @@ impl Asked {
             planet,
             seed: u64::from(sky.cloud_seed),
             room: room * room * (3.0 - 2.0 * room),
+            decks: decks_of(&sky.to_row()),
             under: None,
         };
         Some((asked, speed * larger.min(FASTEST)))
@@ -294,28 +307,35 @@ struct Moment {
 }
 
 impl Moment {
-    fn of(weather: &Weather, room: f64) -> Self {
+    /// The `weather` of a sky with so many `decks`, of which `room` shows.
+    fn of(weather: &Weather, room: f64, decks: usize) -> Self {
         let cells = 0..weather.grid.cells();
-        let skies: Vec<_> = cells.clone().map(|cell| weather.sky(cell)).collect();
-        let odds = |sky: &weather_sim::Sky| {
-            let cover = sky.cover.clamp(CLEAREST, 1.0 - CLEAREST);
-            (cover / (1.0 - cover)).ln() / CONTRAST
-        };
-        let told: Vec<f64> = skies.iter().map(odds).collect();
-        let mut soft = Vec::new();
-        weather.grid.soften(&told, &mut soft);
-        let areas = cells.map(|cell| weather.grid.area(cell));
-        let odds: Vec<(f64, f64)> = soft.into_iter().zip(areas).collect();
-        let mean = middle(&odds);
-        let region = |(sky, (odds, _)): (&weather_sim::Sky, &(f64, f64))| Region {
-            anomaly: (room * (odds - mean)) as f32,
-            regime: (0.5 + room * (sky.form - 0.5)) as f32,
-            cirrus: (room * sky.high) as f32,
-            open: (0.5 + room * (sky.open - 0.5)) as f32,
+        let skies: Vec<_> = cells.map(|cell| weather.sky(cell)).collect();
+        // A deck for each substance, or for all that are left.
+        let kinds = weather.climate.substances.len().clamp(1, SUBSTANCES);
+        let last = decks.clamp(1, kinds) - 1;
+        let shown_by = |deck: usize| deck..if deck == last { kinds } else { deck + 1 };
+        let anomalies: Vec<_> = (0..=last)
+            .map(|deck| anomalies(weather, &skies, room, shown_by(deck)))
+            .collect();
+        let region = |(cell, sky): (usize, &weather_sim::Sky)| {
+            // The layer stands as what hides most of the sky in it does.
+            let first = sky.decks[shown_by(0)]
+                .iter()
+                .copied()
+                .reduce(|most, deck| if deck.cover > most.cover { deck } else { most })
+                .unwrap_or_default();
+            Region {
+                anomalies: std::array::from_fn(|deck| anomalies[deck.min(last)][cell]),
+                cirrus: (room * sky.high) as f32,
+                regime: (0.5 + room * (first.form - 0.5)) as f32,
+                open: (0.5 + room * (sky.open - 0.5)) as f32,
+                lift: (room * first.lift) as f32,
+            }
         };
         Self {
             at: weather.seconds,
-            regions: skies.iter().zip(&odds).map(region).collect(),
+            regions: skies.iter().enumerate().map(region).collect(),
             patterns: weather.patterns().clone(),
             near: skies
                 .iter()
@@ -325,6 +345,30 @@ impl Moment {
             state: weather.write().into(),
         }
     }
+}
+
+/// How much more of each cell than of the whole planet the clouds of `kinds` of
+/// substances hide, as [`Region::anomalies`] has it.
+fn anomalies(
+    weather: &Weather,
+    skies: &[weather_sim::Sky],
+    room: f64,
+    kinds: std::ops::Range<usize>,
+) -> Vec<f32> {
+    let odds = |sky: &weather_sim::Sky| {
+        let clear = sky.decks[kinds.clone()].iter().map(|deck| 1.0 - deck.cover);
+        let cover = 1.0 - clear.product::<f64>();
+        let cover = cover.clamp(CLEAREST, 1.0 - CLEAREST);
+        (cover / (1.0 - cover)).ln() / CONTRAST
+    };
+    let told: Vec<f64> = skies.iter().map(odds).collect();
+    let mut soft = Vec::new();
+    weather.grid.soften(&told, &mut soft);
+    let areas = (0..skies.len()).map(|cell| weather.grid.area(cell));
+    let odds: Vec<(f64, f64)> = soft.into_iter().zip(areas).collect();
+    let mean = middle(&odds);
+    let anomaly = |(odds, _): &(f64, f64)| (room * (odds - mean)) as f32;
+    odds.iter().map(anomaly).collect()
 }
 
 /// What is as far from as much of the planet above it as below, as far as it
@@ -542,7 +586,7 @@ fn run(shared: &Shared, ctx: &TaskContext) {
             let Some(weather) = begins.or_else(|| asked.settled(&land, &stop)) else {
                 continue;
             };
-            let last = Arc::new(Moment::of(&weather, asked.room));
+            let last = Arc::new(Moment::of(&weather, asked.room, asked.decks));
             going.insert(
                 sky,
                 Going {
@@ -570,7 +614,7 @@ fn run(shared: &Shared, ctx: &TaskContext) {
         weather.climate = asked.planet.climate;
         weather.day = day;
         weather.step(weather.longest_step());
-        let from = std::mem::replace(last, Arc::new(Moment::of(weather, asked.room)));
+        let from = std::mem::replace(last, Arc::new(Moment::of(weather, asked.room, asked.decks)));
         let fine = Fine {
             // From one low to the next there are two of them.
             waves: (2.0 * weather.planet.radius / weather.climate.storm_size) as f32,
@@ -1150,6 +1194,50 @@ mod tests {
         assert!(off(&earth, &covers(&world)) > 0.05);
         attachments::set_enabled(&mut world, climate, false);
         assert_eq!(asked(&world).0.planet.climate.substances.len(), 1);
+    }
+
+    /// Each deck shows a substance of its own, and a sky with fewer decks than
+    /// the air has substances leaves none out.
+    #[test]
+    fn each_deck_shows_its_own_substance() {
+        let gas = Planet::gas_giant();
+        let mut weather = Weather::new(ROUGH_SIDE, gas.planet, gas.climate, 3, move |_| gas.ground);
+        // Each has clouds on another side of the planet.
+        let hides: Vec<_> = weather
+            .climate
+            .substances
+            .iter()
+            .map(|kind| kind.hides)
+            .collect();
+        for (cell, air) in weather.air.iter_mut().enumerate() {
+            let up = weather.grid.up(cell);
+            air.vapour = Default::default();
+            for (kind, hides) in hides.iter().enumerate() {
+                air.cloud[kind] = if up[kind] > 0.3 { 10.0 * hides } else { 0.0 };
+            }
+        }
+        let cloudy = |cell: usize, kinds: &std::ops::Range<usize>| {
+            kinds.clone().any(|kind| weather.grid.up(cell)[kind] > 0.3)
+        };
+        for (decks, shows) in [
+            (1, [0..3, 0..3, 0..3]),
+            (2, [0..1, 1..3, 1..3]),
+            (3, [0..1, 1..2, 2..3]),
+            (4, [0..1, 1..2, 2..3]),
+        ] {
+            let regions = Moment::of(&weather, 1.0, decks).regions;
+            for (deck, kinds) in shows.iter().enumerate() {
+                let of = |full: bool| {
+                    let cells = (0..regions.len()).filter(move |cell| cloudy(*cell, kinds) == full);
+                    let (all, count) = cells.fold((0.0, 0.0), |(all, count), cell| {
+                        (all + shown(regions[cell].anomalies[deck]), count + 1.0)
+                    });
+                    all / count
+                };
+                let (full, clear) = (of(true), of(false));
+                assert!(full > clear + 1.0, "deck {deck} of {decks}: {full} {clear}");
+            }
+        }
     }
 
     #[test]

@@ -19,7 +19,7 @@
 @group(0) @binding(4) var<storage, read> cameras: array<Camera, 2>;
 @group(0) @binding(5) var<storage, read> sky_frame: SkyFrame;
 @group(0) @binding(6) var<storage, read> layers: SkyLayersFrame;
-@group(0) @binding(7) var cloud_planet_weather: texture_cube<f32>;
+@group(0) @binding(7) var cloud_planet_weather: texture_cube_array<f32>;
 @group(0) @binding(8) var cloud_weather: texture_3d<f32>;
 @group(0) @binding(9) var cloud_shape: texture_3d<f32>;
 @group(0) @binding(10) var cloud_detail: texture_3d<f32>;

@@ -8,7 +8,7 @@
 
 use std::f32::consts::PI;
 
-use glam::{DMat3, DVec3, Mat3, Quat, Vec3};
+use glam::{DMat3, DVec3, Mat3, Quat, Vec3, Vec3Swizzles};
 
 use crate::volume::{volume, FIELD};
 use crate::weather_map::{Region, WeatherMap};
@@ -58,10 +58,19 @@ pub struct Weather {
     pub around: f32,
     /// Their form: 0 a flat sheet, 1 heaps that fill the layer.
     pub kind: f32,
+    /// How far up the layer their base is.
+    pub lift: f32,
 }
 
-/// The weather that `sky` has over `up`, a direction from its planet's centre,
-/// with the regions that the game simulates, if it does, and how far they are
+impl Weather {
+    /// How much of the layer's height the clouds have (`cloud_tall`).
+    pub fn tall(&self) -> f32 {
+        lerp(0.35, 1.0, self.kind).min(1.0 - self.lift)
+    }
+}
+
+/// The weather that the cloud layer of `sky` has over `up`, a direction from its
+/// planet's centre, with the regions that the game simulates, if it does, and how far they are
 /// from the map's earlier time to its later one. What a game changed of it is
 /// not in it ([`crate::changes::changed`]).
 pub fn over(
@@ -70,16 +79,37 @@ pub fn over(
     regions: Option<(&WeatherMap, f32)>,
     up: DVec3,
 ) -> Weather {
-    let mean_kind = sky.cloud_type.clamp(0.0, 1.0);
-    if sky.clouds_enabled == 0 || sky.cloud_coverage <= 0.0 {
+    deck_over(sky, 0, carried, regions, up)
+}
+
+/// That of one of its decks: 0 the cloud layer, then [`AtmosphereRow::cloud_decks`].
+pub fn deck_over(
+    sky: &AtmosphereRow,
+    deck: usize,
+    carried: &Carried,
+    regions: Option<(&WeatherMap, f32)>,
+    up: DVec3,
+) -> Weather {
+    let (bottom, coverage, kind) = match deck {
+        0 => (sky.cloud_bottom, sky.cloud_coverage, sky.cloud_type),
+        _ => {
+            let own = sky.cloud_decks[deck - 1];
+            (own.bottom.max(0.0), own.coverage, own.kind)
+        }
+    };
+    let mean_kind = kind.clamp(0.0, 1.0);
+    if !sky.has_deck(deck) {
         return Weather {
             cover: 0.0,
             around: 0.0,
             kind: mean_kind,
+            lift: 0.0,
         };
     }
+    // Other clouds than the other decks': the noise is read elsewhere.
+    let apart = (DVec3::new(0.7549, 0.5698, 0.3247) * deck as f64).fract();
     let up = up.try_normalize().unwrap_or(DVec3::Y);
-    let anchor = up * f64::from(sky.bottom_radius + sky.cloud_bottom);
+    let anchor = up * f64::from(sky.bottom_radius + bottom);
     let planet = match regions {
         Some((map, later)) => map.at(up, later).into(),
         None => planet_weather(sky, carried.phase, up.as_vec3()),
@@ -105,11 +135,11 @@ pub fn over(
     let long = mesoscale / CLOUD_MESO_WAVES;
     let waved = rise(CLOUD_MESO_SLOPE, long, CLOUD_MESO_TURN_B * (anchor / long));
     let meso = (from + waved) / mesoscale;
-    let meso_at = CLOUD_MESO_TURN_A * meso;
+    let meso_at = CLOUD_MESO_TURN_A * meso + apart.yzx();
     let a = volume(meso_at);
-    let b = volume(CLOUD_MESO_TURN_B * (meso * CLOUD_MESO_RATIO));
+    let b = volume(CLOUD_MESO_TURN_B * (meso * CLOUD_MESO_RATIO) + apart.zxy());
     let groups_at = CLOUD_TURN * (from + rise(CLOUD_GROUPS_SLOPE, mesoscale, meso_at));
-    let groups = volume(groups_at / f64::from(sky.cloud_weather_scale.max(1e-3)))[0];
+    let groups = volume(groups_at / f64::from(sky.cloud_weather_scale.max(1e-3)) + apart)[0];
 
     let across = sky.bottom_radius / sky.cloud_mesoscale_scale.max(1e-3);
     let meso_share = CLOUD_MESO_SHARE * smoothstep(1.0, 4.0, across);
@@ -121,7 +151,7 @@ pub fn over(
     let mean = meso_share * meso_field(noise_mean, cells_mean) + groups_share * noise_mean;
     let spread = meso_share.powi(2) * 0.52 * whole + (groups_share * noise_spread).powi(2);
     let sigma = spread.max(1e-8).sqrt();
-    let share = (logit(sky.cloud_coverage) + CLOUD_WEATHER_CONTRAST * planet.anomaly)
+    let share = (logit(coverage) + CLOUD_WEATHER_CONTRAST * planet.anomalies[deck.min(2)])
         .clamp(-CLOUD_SHARE_LIMIT, CLOUD_SHARE_LIMIT);
     let s = CLOUD_EDGE * spread.sqrt();
     let x = 1.6 * (q - mean) / s + (sigma / s) * share;
@@ -133,6 +163,8 @@ pub fn over(
         around: logistic(mean_share),
         kind: (mean_kind + (planet.regime - 0.5) * CLOUD_REGIME_SPAN + (groups - noise_mean) * 0.6)
             .clamp(0.0, 1.0),
+        // The other decks' bases are where their rows have them.
+        lift: if deck == 0 { planet.lift } else { 0.0 },
     }
 }
 
@@ -195,20 +227,22 @@ struct Planet {
     phase: f32,
 }
 
-/// What of the map the cover needs: the cirrus is not in it.
+/// What of the maps the clouds need: the cirrus is not in it.
 #[derive(Clone, Copy)]
 struct PlanetWeather {
-    anomaly: f32,
+    anomalies: [f32; 3],
     regime: f32,
     open: f32,
+    lift: f32,
 }
 
 impl From<Region> for PlanetWeather {
     fn from(region: Region) -> Self {
         Self {
-            anomaly: region.anomaly,
+            anomalies: region.anomalies,
             regime: region.regime,
             open: region.open,
+            lift: region.lift,
         }
     }
 }
@@ -241,9 +275,12 @@ fn planet_weather(sky: &AtmosphereRow, phase: f64, n: Vec3) -> PlanetWeather {
     }
     let trades = weather_at(&w, turned(turn), tropics);
     PlanetWeather {
-        anomaly: lerp(weather.anomaly, trades.anomaly, tropics),
+        anomalies: std::array::from_fn(|i| {
+            lerp(weather.anomalies[i], trades.anomalies[i], tropics)
+        }),
         regime: lerp(weather.regime, trades.regime, tropics),
         open: lerp(weather.open, trades.open, tropics),
+        lift: 0.0,
     }
 }
 
@@ -369,11 +406,12 @@ fn weather_at(w: &Planet, n: Vec3, tropics: f32) -> PlanetWeather {
         .clamp(0.0, 1.0);
     let convective = (convergence + s.cold * 0.8 + variety.clamp(0.0, 1.0) * 0.3).clamp(0.0, 1.0);
     PlanetWeather {
-        anomaly,
+        anomalies: [anomaly; 3],
         regime: (0.5 + 0.5 * convective - 0.5 * stratiform).clamp(0.0, 1.0),
         open: (0.5 + 0.7 * s.cold + 0.4 * convergence - 0.7 * decks
             + 0.3 * regional * w.storminess)
             .clamp(0.0, 1.0),
+        lift: 0.0,
     }
 }
 

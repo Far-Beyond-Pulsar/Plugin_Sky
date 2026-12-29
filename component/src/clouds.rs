@@ -17,7 +17,7 @@ use std::sync::atomic::AtomicU64;
 use glam::{DVec3, Vec3};
 use helio_pass_sky::changes::{self, CloudState, CloudStateRow};
 use helio_pass_sky::weather::{self, Carried};
-use helio_pass_sky::{AtmosphereRow, placement};
+use helio_pass_sky::{AtmosphereRow, MORE_DECKS, placement};
 use pulsar_air::clouds::Clouds;
 use pulsar_air::weather::Weather;
 use pulsar_class::replication::has_authority;
@@ -160,10 +160,10 @@ impl Sky {
         up * self.shell()
     }
 
-    /// m³ of water over `area` m² without a gap in the clouds, of `kind`.
-    fn full(&self, area: f64, kind: f32) -> f64 {
+    /// m³ of water over `area` m² without a gap in the clouds, in that `weather`.
+    fn full(&self, area: f64, weather: &weather::Weather) -> f64 {
         let thickness = f64::from(self.row.cloud_top - self.row.cloud_bottom).max(0.0) * 1000.0;
-        area * thickness * filled(kind) * self.water
+        area * thickness * filled(weather) * self.water
     }
 
     /// The clouds at a point ([`Self::point`]) with `changes`: how much of the
@@ -182,6 +182,23 @@ impl Sky {
         });
         let cover = changes::changed(weather.cover, near);
         (f64::from(cover), weather)
+    }
+
+    /// The share of the sky over `place` that the decks beside the cloud layer
+    /// leave open.
+    fn open_beside(&self, carried: &Carried, place: DVec3) -> f64 {
+        let regions = self.weather.as_ref().map(Seen::regions);
+        let up = place - self.centre;
+        let height = self.height(place) * 0.001;
+        let over = |deck: &usize| {
+            let bottom = f64::from(self.row.cloud_decks[*deck - 1].bottom);
+            self.row.has_deck(*deck) && height <= bottom.max(0.0)
+        };
+        let open = |deck| {
+            let there = weather::deck_over(&self.row, deck, carried, regions, up);
+            1.0 - f64::from(there.cover)
+        };
+        (1..=MORE_DECKS).filter(over).map(open).product()
     }
 
     /// The wind blows straight on and the layer is round.
@@ -218,8 +235,8 @@ impl Sky {
             let weight = inside(share);
             let with = [(share as f32, change.amount as f32)];
             cover += f64::from(changes::changed(without as f32, with.into_iter())) * weight;
-            most += without * weight * self.full(1.0, whole.kind);
-            room += (1.0 - without) * weight * self.full(1.0, whole.kind);
+            most += without * weight * self.full(1.0, &whole);
+            room += (1.0 - without) * weight * self.full(1.0, &whole);
             all += weight;
         }
         // The mean of `inside` over a disc is a third.
@@ -297,9 +314,9 @@ const PLACES: [(f64, f64); 7] = {
     ]
 };
 
-/// How much of the layer's height clouds of `kind` fill.
-fn filled(kind: f32) -> f64 {
-    BILLOWS * (0.35 + 0.65 * f64::from(kind))
+/// How much of the layer's height its clouds fill.
+fn filled(weather: &weather::Weather) -> f64 {
+    BILLOWS * f64::from(weather.tall())
 }
 
 /// The clouds over a place, for `pulsar_air`.
@@ -354,6 +371,8 @@ pub fn weather_at(world: &World, places: &[DVec3], into: &mut Vec<Option<Weather
         if !sky.is_under(*place) {
             (near.rain, near.snow, near.cover) = (0.0, 0.0, 0.0);
         }
+        let open = sky.open_beside(&clouds.carried, *place);
+        near.cover = (1.0 - (1.0 - f64::from(near.cover)) * open) as f32;
         Some(near)
     }));
 }

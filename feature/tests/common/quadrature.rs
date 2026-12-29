@@ -59,7 +59,10 @@ const WEATHER: &str = r#"
 fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
     clouds = cloud_layer_params(sky_frame.params, layers);
     let at = id.y * ROWS + id.x;
-    depth[at] = vec4<f32>(cloud_weather_at(clouds, rays[at].origin, 0.0).xy, 0.0, 1.0);
+    // Of the deck that the ray says.
+    let deck = cloud_deck_params(sky_frame.params, layers, u32(rays[at].dir.x));
+    let there = cloud_weather_at(deck, normalize(rays[at].origin) * deck.inner, 0.0);
+    depth[at] = vec4<f32>(there.xy, there.w, 1.0);
 }
 "#;
 

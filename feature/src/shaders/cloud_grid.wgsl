@@ -111,9 +111,9 @@ fn cloud_grid_square(ring: u32, deck: u32) -> u32 { return deck * CLOUD_GRID_RIN
 
 // The weather (`cloud_weather_at`) at `place`, as the grid's cells have it: one
 // lookup in place of the noise's, for what may be a cell wide of the mark.
-fn cloud_grid_weather(squares: texture_2d_array<f32>, c: CloudLayerParams, place: vec3<f32>) -> vec3<f32> {
+fn cloud_grid_weather(squares: texture_2d_array<f32>, c: CloudLayerParams, place: vec3<f32>) -> vec4<f32> {
     var ring = 0u;
     while ring < CLOUD_GRID_RINGS - 1u && cloud_grid_edge(ring, place.xy) >= CLOUD_GRID_FADE.y { ring++; }
     let uv = place.xy / (cloud_light_grid.rings[ring].z * CLOUD_GRID_SIDE);
-    return textureSampleLevel(squares, cloud_noise_sampler, uv, cloud_grid_square(ring, c.deck), 0.0).xyz;
+    return textureSampleLevel(squares, cloud_noise_sampler, uv, cloud_grid_square(ring, c.deck), 0.0);
 }
