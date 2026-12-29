@@ -724,10 +724,13 @@ fn the_skys_light_has_its_clouds_from_the_first_frame() {
         let measured: Vec<[f32; 4]> = (0..32).map(|_| cover()).collect();
         let settled = measured[31];
         assert!(settled[1] > 1.0e-4, "{name}: the clouds add {settled:?}");
+        // Of the mean over the channels: in blue broken clouds add about as
+        // much as they cover, which leaves next to nothing to be a share of.
+        let added = settled[..3].iter().sum::<f32>() / 3.0;
         for (frame, measured) in measured.iter().enumerate() {
             for k in 0..3 {
                 assert!(
-                    (measured[k] - settled[k]).abs() < 0.02 * settled[k],
+                    (measured[k] - settled[k]).abs() < 0.02 * added,
                     "{name}, frame {frame}: {measured:?}, in the end {settled:?}"
                 );
             }

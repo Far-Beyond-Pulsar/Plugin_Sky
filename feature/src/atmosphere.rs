@@ -709,6 +709,7 @@ impl AtmospherePass {
             transmittance: &transmittance,
             multi_scattering: &multi,
             aerial: &aerial,
+            aerial_transmittance: &aerial_transmittance,
         };
         let clouds = CloudVolumes::new(device, &frame, &layers, &plan, &sun, tables, clouds);
         // An atmosphere's own tables: the frame's sky's, then the shells'.
