@@ -330,7 +330,7 @@ fn what_the_game_says_of_its_clouds_reaches_the_sky() {
         amount: -0.5,
         sky: sky.index() + 1,
         epoch,
-        pad: 0,
+        tall: 0.5,
     };
     let mut all: Vec<CloudStateRow> = Vec::new();
     for (sky, changes) in skies.into_iter().zip([2, 1]) {
@@ -350,6 +350,48 @@ fn what_the_game_says_of_its_clouds_reaches_the_sky() {
     let out = said(&mut scene);
     assert_eq!(out.len(), 2, "{out:?}");
     assert!(out.iter().all(|row| row.sky == skies[1].index() + 1));
+}
+
+/// The lightning that the eye sees reaches the passes, and is gone with the play.
+#[test]
+fn lightning_reaches_the_sky() {
+    use helio_pass_sky::flashes::{FlashRow, Flashes};
+    use sky_component::{AtmosphereComponent, FlashSource};
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let mut scene = SceneDb::new();
+    let object = place(&mut scene, "sky", at([0.0; 3]));
+    let sky = AtmosphereComponent::default();
+    let sky = pulsar_world_registry::attach_value(&mut scene.world, object, sky).unwrap();
+    engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
+    let mut join = Join {
+        join: engine_backend::scene::environment_join(&device),
+        device,
+        queue,
+    };
+    let mut lit = |scene: &mut SceneDb| -> Vec<FlashRow> {
+        let out = join.run(scene);
+        let rows: Vec<FlashRow> = join.read(&out, "sky_flashes");
+        rows.into_iter().filter(|row| row.light != 0.0).collect()
+    };
+    assert_eq!(lit(&mut scene), []);
+    let mut flashes = Flashes::default();
+    let flash = |light, seed| FlashRow {
+        at: [1.0, 6362.0, 3.0],
+        light,
+        ground: [1.5, 6360.0, 3.5],
+        // As a float it is no number.
+        seed,
+    };
+    // Between two strokes the second gives none.
+    (flashes.0[0], flashes.0[1]) = (flash(5.0e5, 0x7fc0_1234), flash(0.0, 7));
+    flashes.0[7] = flash(2.0, 0xffff_ffff);
+    scene.world.insert(sky, FlashSource::of(&flashes));
+    assert_eq!(lit(&mut scene), [flashes.0[0], flashes.0[7]]);
+    scene.world.remove::<FlashSource>(sky);
+    assert_eq!(lit(&mut scene), []);
 }
 
 /// The weather that is simulated for a sky reaches the passes: the newest map

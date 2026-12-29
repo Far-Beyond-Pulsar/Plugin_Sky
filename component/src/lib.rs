@@ -29,7 +29,9 @@ pub mod climate;
 pub mod clouds;
 pub mod component;
 pub mod ground;
+pub mod lightning;
 pub mod planets;
+mod storms;
 pub mod weather;
 pub use climate::{
     CLIMATE_CLASS, CLIMATE_NUMBERS, ClimateComponent, ClimateKind, ClimateSubstance,

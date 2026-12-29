@@ -19,6 +19,7 @@ gpu = [
     "dep:helio",
     "dep:helio-feature-api",
     "dep:helio-scene-join",
+    "dep:helio-light-api",
     "helio-pass-sky/gpu",
     "helio_component/gpu",
     "pulsar_scenedb/gpu",
@@ -39,6 +40,7 @@ pulsar_solids = { workspace = true }
 pulsar_liquids = { workspace = true }
 pulsar_class = { workspace = true }
 pulsar_component_lifecycle = { workspace = true }
+pulsar_events = { workspace = true }
 glam = { workspace = true }
 helio_component = { workspace = true }
 engine_state = { workspace = true }
@@ -57,6 +59,8 @@ wgpu = { workspace = true, optional = true }
 helio = { workspace = true, optional = true }
 helio-feature-api = { workspace = true, optional = true }
 helio-scene-join = { workspace = true, optional = true }
+# The light of lightning on the ground (`LiveLight`).
+helio-light-api = { workspace = true, optional = true }
 # The planet's weather, simulated, on a thread of its own.
 weather_sim = { workspace = true }
 editor_task_queue = { workspace = true }

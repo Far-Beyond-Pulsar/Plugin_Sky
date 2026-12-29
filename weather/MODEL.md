@@ -127,6 +127,11 @@ its pattern along to within a sixth of a cell after half a turn, over all edges 
 
 It takes about 3 ms a step with 48 cells a side, and 8 of the 24 bytes a cell that are saved (30 where the planet has soil).
 
+What is saved is the state: the air, the soil, the storms and the patterns. What falls and rises is found in a step, so it
+is not saved, and it does not go over to cells of another size. `Weather::foresee` works it out before the first step, so
+it rains and there is lightning from the first moment of a level or of a loaded game. Without it both began at zero and
+grew for the length of a step, some minutes. What it finds is within 6 % of what fell before the weather was saved.
+
 ## What comes of it
 
 40 days of an Earth with two continents, 48 cells a side, the last 12 days (`examples/climate.rs`):
@@ -149,6 +154,24 @@ east at 10 m/s, and the wind near the ground under the jets is weak (Earth has a
 On the engine's voxel Earth, 40 days after 15 to settle, it rains 3.0 mm a day. Deserts come to lie beside the equator's
 belt, where the soil is empty at the end, and it is full under the belt and in the middle latitudes. Snow lies on land
 beyond about 60 degrees.
+
+### Showers
+
+`Clouds::showers` is the share of the rain that falls from towers, each a shower of its own. Where all clouds are towers it
+is 60 %, because the sheets that they leave bring the rest. In the tropics it comes to 57 %, where radar in orbit sees 60 %
+(Schumacher and Houze, 2003; `showers_bring_most_of_the_rain_of_the_tropics`). Far from the equator it is 2 %, less than on
+Earth. Where in a country each shower is belongs to `sky_component::storms`.
+
+### Lightning
+
+`Sky::flashes` is how many flashes an hour there are over a km². It is the rain that falls from towers times the energy
+that the air frees between the freezing height and the tower's top (Romps and others, 2014): ice that meets drops there is
+what charges a cloud. Snow at the ground takes from it, because a cold tower has no drops.
+
+A planet like Earth has 27 flashes a second, where satellites count 46. Four times as many of them are over a km² of land
+as of sea, where satellites count ten times as many, and most over land are in the afternoon
+(`lightning_strikes_as_often_as_on_earth`). It says how often for a wide country only. Where in it each flash is belongs
+to `sky_component::storms` and `sky_component::lightning`.
 
 ## Other planets
 

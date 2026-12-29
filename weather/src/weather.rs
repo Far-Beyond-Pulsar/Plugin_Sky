@@ -2,7 +2,7 @@ use crate::day::{Day, Swung};
 use crate::flow::{Room, rates};
 use crate::grid::Grid;
 use crate::math::{V3, dot, scale};
-use crate::physics::{self, Amounts, Climate, Ground, Held, Now, SUBSTANCES};
+use crate::physics::{self, Amounts, Climate, Ground, Held, Hour, Moved, Now, SUBSTANCES};
 use crate::soil::Soil;
 use crate::stirred::{Pattern, Stirred};
 use crate::storms::{self, Dice, Storm};
@@ -245,6 +245,38 @@ impl Weather {
         ((crossed / MOST_CROSSED).ceil() as u32).clamp(1, 8)
     }
 
+    /// What the `air` and the `soil` of `cell` do in `seconds` of an `hour`.
+    fn over(
+        &self,
+        cell: usize,
+        hour: Hour,
+        (air, soil): (&mut Air, &mut Soil),
+        seconds: f64,
+    ) -> Moved {
+        physics::step(
+            &self.planet,
+            &self.climate,
+            &self.ground[cell],
+            (self.grid.up[cell], self.tops[cell], self.held.belt(cell)),
+            hour,
+            (air, soil),
+            seconds,
+        )
+    }
+
+    /// Works out what rises and falls at this moment, for a weather that begins
+    /// from another or from [bytes](Self::read): they have what is in the air, and
+    /// a step finds what falls out of it. No time goes by.
+    pub fn foresee(&mut self) {
+        let seconds = self.longest_step();
+        self.swing(0.0);
+        for (cell, hour) in self.hours().into_iter().enumerate() {
+            let (mut air, mut soil) = (self.air[cell], self.soil[cell]);
+            let moved = self.over(cell, hour, (&mut air, &mut soil), seconds);
+            self.now[cell] = Now::of(&moved, seconds);
+        }
+    }
+
     /// `seconds` later. No longer than [`Self::longest_step`].
     pub fn step(&mut self, seconds: f64) {
         self.seconds += seconds;
@@ -269,29 +301,17 @@ impl Weather {
         let hours = self.hours();
         self.heat.clear();
         let fastest = self.strong() + self.planet.wave_speed();
-        for (cell, air) in self.air.iter_mut().enumerate() {
-            physics::mend(air, fastest);
-            let (ground, up) = (&self.ground[cell], self.grid.up[cell]);
-            let moved = physics::step(
-                &self.planet,
-                &self.climate,
-                ground,
-                (up, self.tops[cell], self.held.belt(cell)),
-                hours[cell],
-                (air, &mut self.soil[cell]),
-                seconds,
-            );
+        for (cell, hour) in hours.into_iter().enumerate() {
+            let (mut air, mut soil) = (self.air[cell], self.soil[cell]);
+            physics::mend(&mut air, fastest);
+            let moved = self.over(cell, hour, (&mut air, &mut soil), seconds);
+            (self.air[cell], self.soil[cell]) = (air, soil);
             self.heat.push(moved.heat);
-            let an_hour = 3600.0 / seconds;
             for i in 0..SUBSTANCES {
                 self.risen[cell][i] += moved.risen[i];
                 self.fallen[cell][i] += moved.fallen[i];
             }
-            self.now[cell] = Now {
-                rises: moved.risen.map(|v| v.max(0.0) * an_hour),
-                falls: moved.fallen.map(|v| v * an_hour),
-                grows: moved.condensed.map(|v| v * an_hour),
-            };
+            self.now[cell] = Now::of(&moved, seconds);
         }
         physics::warm(
             &self.grid,

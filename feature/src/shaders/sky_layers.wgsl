@@ -313,6 +313,8 @@ struct CloudChange {
     // How much of the clouds in its middle is gone (down to -1), or how much
     // of the clear sky there they fill (up to 1).
     amount: f32,
+    // A tower: how much of the clear sky in its middle it fills, up to the top.
+    tall: f32,
 }
 
 struct CloudChanges {
