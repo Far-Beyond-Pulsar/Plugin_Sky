@@ -320,6 +320,32 @@ struct CloudChanges {
     list: array<CloudChange, MOST_CLOUD_CHANGES>,
 }
 
+// How far ahead a cloud's droplets send light on average (the mean cosine).
+const CLOUD_DROPLETS_AHEAD: f32 = 0.85;
+
+// How much of even light on one side of a closed cloud of optical depth
+// `depth` comes out on the other: light turned many times diffuses through it
+// (a slab between two sides that give nothing back, its droplets keeping
+// `albedo` each time).
+fn cloud_lets_through(albedo: vec3<f32>, depth: f32) -> vec3<f32> {
+    let turned = (vec3<f32>(1.0) - albedo * CLOUD_DROPLETS_AHEAD) * depth;
+    let kept = albedo * (1.0 - CLOUD_DROPLETS_AHEAD) / (vec3<f32>(1.0) - albedo * CLOUD_DROPLETS_AHEAD);
+    let decay = sqrt(3.0 * max(vec3<f32>(1.0) - kept, vec3<f32>(1e-4)));
+    let a = decay * (2.0 / 3.0);
+    let over = exp(min(decay * turned, vec3<f32>(60.0)));
+    let one = vec3<f32>(1.0);
+    return 4.0 * a / ((one + a) * (one + a) * over - (one - a) * (one - a) / over);
+}
+
+// The same for a sun at cosine `mu_s` over it, and `along` the optical depth on
+// the sun's way through: all that comes out, turned or not.
+fn cloud_lets_sun_through(albedo: vec3<f32>, along: f32, mu_s: f32) -> vec3<f32> {
+    let straight = exp(-(vec3<f32>(1.0) - albedo * CLOUD_DROPLETS_AHEAD) * along);
+    // Light that falls steeply goes deeper before it turns.
+    let steep = 0.75 * mu_s;
+    return cloud_lets_through(albedo, along * mu_s) * (0.5 + steep + (0.5 - steep) * straight);
+}
+
 // Whether the frame draws clouds; `planet` is `SkyFrame.planet` (a function
 // taking the whole frame by value fails to link on Adreno drivers).
 fn sky_has_clouds(planet: vec4<f32>, layers: SkyLayersFrame) -> bool {

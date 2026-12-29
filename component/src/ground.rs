@@ -6,7 +6,7 @@
 
 use pulsar_scenedb::{Entity, World};
 
-use crate::{AtmosphereComponent, AtmospherePlacement};
+use crate::{AtmosphereComponent, AtmospherePlacement, SkyKind};
 use helio_pass_sky::AtmosphereRow;
 
 /// The air a ground has, by name (`follow_ground`'s `air`).
@@ -81,6 +81,7 @@ pub fn sky_for_air(
     let times = |v: [f32; 3], k: [f32; 3]| [v[0] * k[0], v[1] * k[1], v[2] * k[2]];
     Some(AtmosphereComponent {
         enabled: density > 0.0,
+        kind: SkyKind::Custom,
         thickness_km: preset.thickness_km,
         rayleigh_scattering: times(
             preset.rayleigh_scattering,

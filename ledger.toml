@@ -99,16 +99,6 @@ test = "plugins/vendor/sky/tests/scene_rows.rs (atmospheres_follow_their_owner_a
 status = "verified"
 
 [[buffer]]
-key = "sky_wind"
-producers = []
-consumers = ["helio-pass-sky"]
-owner = "the sky plugin's row join (helio_pass_sky::scene_rows; execution output, one row)"
-disposition = "keep: the join packs the level's enabled wind into one row, zero without one; the atmosphere pass carries the clouds with it unless they keep their own"
-target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
-test = "plugins/vendor/sky/tests/scene_rows.rs (the_levels_wind_carries_the_clouds)"
-status = "verified"
-
-[[buffer]]
 key = "cloud_state_sources"
 producers = ["CloudStateSource"]
 consumers = ["sky_component"]
@@ -133,7 +123,7 @@ status = "verified"
 [[pass]]
 crate = "helio-pass-sky"
 in_default_graph = false
-reads = ["atmospheres", "directional_lights", "sky_clouds", "sky_weather_cells", "sky_weather_cells::handles", "sky_wind", "wind_sources"]
+reads = ["atmospheres", "directional_lights", "sky_clouds", "sky_weather_cells", "sky_weather_cells::handles"]
 owner = "helio-presets (mapping); helio-pass-sky (algorithm)"
 disposition = "runs in the editor graph. The sky is the level's one AtmosphereComponent (#1057), read through the environment join (atmospheres), with the sun from the scene join's lights; without one the sky is the graph's black background. The procedural SkyPass and its sky_components rows are retired"
 target_contract = "Phase 6; 03-gpu-reflection-and-rendering.md"

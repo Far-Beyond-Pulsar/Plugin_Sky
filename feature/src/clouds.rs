@@ -159,8 +159,8 @@ pub(crate) const fn cloud_image(
 
 /// What [`CloudVolumes`] publishes: the clouds' weather, noise and shadow.
 pub struct CloudVolumePorts {
-    shadow_map: Port<Texture>,
-    shadow_frame: Port<Buffer>,
+    _shadow_map: Port<Texture>,
+    _shadow_frame: Port<Buffer>,
     planet_weather: Port<Texture>,
     weather: Port<Texture>,
     shape: Port<Texture>,
@@ -174,12 +174,12 @@ pub struct CloudVolumePorts {
 impl Ports for CloudVolumePorts {
     fn declare(io: &mut Io) -> Self {
         Self {
-            shadow_map: io.modify(
+            _shadow_map: io.modify(
                 "sun_transmittance_map",
                 sun_transmittance::MAP,
                 Access::StorageWrite,
             ),
-            shadow_frame: io.modify(
+            _shadow_frame: io.modify(
                 "sun_transmittance_frame",
                 sun_transmittance::FRAME,
                 Access::StorageReadWrite,

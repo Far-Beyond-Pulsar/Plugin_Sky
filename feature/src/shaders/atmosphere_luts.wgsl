@@ -3,6 +3,7 @@
 //!use sky_layers
 //!use light_list
 //!use sun_transmittance
+//!use frame_wind
 // Atmosphere LUT kernels (see frame_sky.wgsl). Every kernel reads
 // the frame `resolve` wrote; all leave their outputs untouched while no
 // atmosphere is active.
@@ -38,10 +39,8 @@ struct Resolve {
 @group(0) @binding(6) var<storage, read_write> layers: SkyLayersFrame;
 // The same rows as words, to tell whether the one in use changed.
 @group(0) @binding(7) var<storage, read> atmosphere_words: array<u32>;
-// The level's wind (`helio_foliage_api::FoliageWindRow`, zero without one):
-// its direction and speed, its gusts, and in the third's z the mark that it is
-// one.
-@group(0) @binding(8) var<storage, read> level_wind: array<vec4<f32>, 3>;
+// The frame's wind near the ground, zero without one.
+@group(0) @binding(8) var<storage, read> frame_wind: FrameWind;
 
 @group(1) @binding(0) var transmittance_out: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(1) var transmittance_lut: texture_2d<f32>;
@@ -350,8 +349,8 @@ const WIND_ALOFT: f32 = 4.0;
 
 // What carries the clouds (m/s): the level's wind, or their own.
 fn cloud_wind_of(own: SkyLayers) -> vec3<f32> {
-    if own.cloud_own_wind != 0u || level_wind[2].z == 0.0 { return own.cloud_wind; }
-    return level_wind[0].xyz * (max(level_wind[0].w, 0.0) * WIND_ALOFT);
+    if own.cloud_own_wind != 0u || frame_wind.present == 0.0 { return own.cloud_wind; }
+    return frame_wind.velocity * WIND_ALOFT;
 }
 
 // How much of the clouds shows (`SkyLayersFrame::night.y`): only the frame's
@@ -684,6 +683,25 @@ struct AerialStep {
 }
 var<workgroup> aerial_steps: array<AerialStep, 32>;
 
+// What a step of the air, its middle at `x` from the eye, scatters of the light
+// that comes to it from all around, where clouds let the share `lit` of the sun
+// through unturned: the air's own light, less for them, and the sun's that they
+// turned. That one comes from every way down, the most of it straight down (a
+// thick cloud's is 2/3 + its cosine), so the air gets 7/4 of what a level
+// surface does.
+fn air_under_clouds(air: SkyMedium, x: vec3<f32>, lit: f32, clear: Scattering) -> vec3<f32> {
+    let at = frame.eye.xyz + x;
+    let r = length(at);
+    let mu_s = max(dot(at / r, frame.directional_lights[0].xyz), 0.0);
+    let along = -log(max(lit, 1e-30));
+    let albedo = layers.params.cloud_albedo;
+    let m = medium_at(air, r - air.bottom_radius);
+    let scattered = m.scattering / max(m.extinction, vec3<f32>(1e-7)) * (vec3<f32>(1.0) - clear.transmittance);
+    let turned = max(cloud_lets_sun_through(albedo, along, mu_s) - vec3<f32>(lit), vec3<f32>(0.0));
+    return clear.diffuse * cloud_lets_through(albedo, along * mu_s)
+        + scattered * turned * sun_transmittance(r, mu_s) * mu_s * (7.0 / 4.0) / (4.0 * SKY_PI);
+}
+
 // Aerial perspective: per froxel column, summed in-scattered radiance from
 // all directional lights and mean transmittance to each slice's distance. A
 // workgroup is a column and a lane a slice: each integrates its own step, then
@@ -716,13 +734,18 @@ fn aerial_kernel(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation
                 let base = i * 3u;
                 let s = sky_integrate(air, frame.directional_lights[base].xyz, transmittance_lut,
                     multi_scattering_lut, lut_sampler, eye, d, a, b, 4.0, true);
-                // The sun's single scattering is shadowed by the clouds over the
-                // step's middle (camera-relative metres); without a shadow map, 1.
-                var lit = 1.0;
+                var radiance = s.radiance;
                 if i == 0u {
-                    lit = sun_transmittance_high(d * ((a + b) * 500.0));
+                    // The clouds over the step's middle (camera-relative metres)
+                    // shade the sun; without a shadow map, 1. What they let
+                    // through they turn every way.
+                    let lit = sun_transmittance_high(d * ((a + b) * 500.0));
+                    if lit < 1.0 {
+                        radiance = (s.radiance - s.diffuse) * lit
+                            + air_under_clouds(air, d * (0.5 * (a + b)), lit, s);
+                    }
                 }
-                own.radiance += s.radiance * frame.directional_lights[base + 1u].rgb * lit;
+                own.radiance += radiance * frame.directional_lights[base + 1u].rgb;
                 if i == 0u { own.transmittance = s.transmittance; }
             }
         }

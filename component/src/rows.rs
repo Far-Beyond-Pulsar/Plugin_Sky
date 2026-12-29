@@ -273,7 +273,10 @@ mod tests {
     #[test]
     fn rows_have_the_documented_word_counts() {
         assert_eq!(std::mem::size_of::<AtmosphereSourceRow>(), 132 * 4);
-        assert_eq!(std::mem::size_of::<helio_pass_sky::AtmosphereRow>(), 132 * 4);
+        assert_eq!(
+            std::mem::size_of::<helio_pass_sky::AtmosphereRow>(),
+            132 * 4
+        );
         assert_eq!(
             std::mem::size_of::<AtmosphereSourceRow>() as u64,
             helio_pass_sky::scene_rows::ATMOSPHERE_SOURCE_ROW_BYTES
