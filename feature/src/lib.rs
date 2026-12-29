@@ -19,6 +19,7 @@ mod row;
 pub use row::*;
 pub mod changes;
 pub use changes::CloudStateRow;
+pub mod flashes;
 pub mod night;
 mod texture_files;
 mod volume;

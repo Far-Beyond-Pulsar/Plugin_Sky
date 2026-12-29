@@ -177,6 +177,19 @@ pub struct Deck {
     pub tower: f64,
 }
 
+/// Most vapour is near the sea: this far up, in m, there is a third of it left.
+const VAPOUR_HEIGHT: f64 = 2200.0;
+
+impl Planet {
+    /// K that air gets warmer up in a tower for each that it is warmer at the
+    /// ground and as damp, where it can hold `holds` kg/m²: it brings more vapour,
+    /// which gives its heat up there.
+    pub(crate) fn rises_by(&self, substance: &Substance, holds: f64) -> f64 {
+        let vapour = holds / (self.weight * VAPOUR_HEIGHT);
+        1.0 + substance.heat * vapour * substance.each_degree / self.heat
+    }
+}
+
 impl Substance {
     /// Water as on Earth.
     pub fn water() -> Self {
@@ -235,8 +248,6 @@ impl Substance {
     /// The most vapour the lower air can hold over `ground` (kg/m²) when it is
     /// `colder` than where it is warmest (K).
     pub(crate) fn most(&self, ground: &Ground, colder: f64) -> f64 {
-        // Most vapour is near the sea: this far up there is a third of it left.
-        const VAPOUR_HEIGHT: f64 = 2200.0;
         let less = self.each_degree * colder + ground.height.max(0.0) / VAPOUR_HEIGHT;
         // Not even the warmest air holds many times what it does where the sun
         // warms it most.
@@ -385,6 +396,18 @@ pub(crate) struct Now {
     pub rises: Amounts,
     pub falls: Amounts,
     pub grows: Amounts,
+}
+
+impl Now {
+    /// What `moved` in so many `seconds`.
+    pub fn of(moved: &Moved, seconds: f64) -> Self {
+        let an_hour = |amounts: Amounts| amounts.map(|v| v * 3600.0 / seconds);
+        Self {
+            rises: an_hour(moved.risen.map(|v| v.max(0.0))),
+            falls: an_hour(moved.fallen),
+            grows: an_hour(moved.condensed),
+        }
+    }
 }
 
 /// What one step moved in a cell.

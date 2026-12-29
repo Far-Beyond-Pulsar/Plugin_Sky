@@ -100,6 +100,26 @@ takes its strength from that law and the two sizes, not from a setting. What it 
 a region keeps the mean cover that the weather gave it. `feature/tests/cloud_weather_gpu.rs` holds what a game knows of
 it to what is drawn.
 
+## Storms and lightning
+
+The simulated weather says how much of a country's rain falls as showers and how often lightning strikes there.
+`component/src/storms.rs` puts both into storms, which follow from their place, the weather's seed, its clock and the drift
+of the clouds. Nothing is kept or sent, so all players and the server have the same ones.
+
+- **The rain**: a shower under each, and the rest of the country's rain under all its clouds. The country's mean stays what
+  the weather has.
+- **The cloud**: a tower for each, a row among the clouds' changes (`CloudStateRow::tall`), which fills the sky up to the
+  layer's top. The game finds the same one (`helio_pass_sky::changes::raised`).
+
+`component/src/lightning.rs` gives the storms their flashes, and `pulsar_air::lightning::around` answers any plugin that
+asks for them.
+
+- **In the sky**: the row join packs the flashes that shine into `sky_flashes`, and the composite pass lights the clouds
+  round each and draws its bolt (`feature/src/shaders/atmosphere_composite.wgsl`, `feature/tests/lightning_gpu.rs`).
+- **On the ground**: the two brightest are lights of the lights plugin (`helio_light_api::LiveLight`) for as long as they
+  shine.
+- **For scripts**: the event `AtmosphereComponent.lightning_struck`.
+
 ## The light under clouds
 
 What the clouds take from the sun they give to the air below in part, from every way down. The clouds' shadow map says

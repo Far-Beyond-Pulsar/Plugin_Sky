@@ -209,6 +209,7 @@ pub struct AtmosphereCompositePorts {
     aerial_transmittance: Opt<Texture>,
     clouds: Opt<Texture>,
     cloud_depth: Opt<Texture>,
+    flashes: Port<Buffer>,
     active: Opt<Value<bool>>,
 }
 
@@ -229,6 +230,7 @@ impl Ports for AtmosphereCompositePorts {
             aerial_transmittance: io.maybe("sky_aerial_transmittance", SKY_AERIAL_TRANSMITTANCE),
             clouds: io.maybe("atmosphere_clouds", ATMOSPHERE_CLOUDS),
             cloud_depth: io.maybe("atmosphere_cloud_depth", ATMOSPHERE_CLOUD_DEPTH),
+            flashes: io.scene(FLASHES),
             active: io.maybe("atmosphere_active", ATMOSPHERE_ACTIVE),
         }
     }
@@ -272,6 +274,10 @@ pub const ATMOSPHERES: helio_core::BufferContract<AtmosphereRow> =
 /// ([`crate::CloudStateRow`]): none while nothing plays.
 pub const CLOUD_STATE: helio_core::BufferContract<crate::CloudStateRow> =
     helio_core::BufferContract::new("sky_clouds");
+
+/// The lightning that there is now ([`crate::flashes::FlashRow`]).
+pub const FLASHES: helio_core::BufferContract<crate::flashes::FlashRow> =
+    helio_core::BufferContract::new("sky_flashes");
 
 /// The cells of the weather that a game simulates
 /// ([`crate::weather_map::WeatherMap::cells`]), and by the rows of the
@@ -1167,6 +1173,10 @@ pub struct AtmosphereCompositePass {
     /// The same draws for another atmosphere in sight, over its disk.
     shell: helio_core::shader::DeferredRender,
     shell_colour: Option<ColourComposite>,
+    /// The light of lightning on the clouds, then its bolts.
+    flashes: [helio_core::shader::DeferredRender; 2],
+    /// A flash that is none, bound while no game says of any.
+    no_flashes: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
     shell_layout: wgpu::BindGroupLayout,
     /// The shells' tables, one group each, and the arrays they are layers of.
@@ -1198,6 +1208,11 @@ struct ColourComposite {
     add: helio_core::shader::DeferredRender,
 }
 
+/// Vertices of a flash's bolt: a square for each of its pieces (`vs_bolt`).
+const BOLT_CORNERS: u32 = 6 * (96 + 6 * 24);
+/// Rows of flashes that are drawn at most.
+const MOST_FLASH_ROWS: u64 = crate::scene_rows::SKIES as u64 * crate::flashes::MOST as u64;
+
 impl AtmosphereCompositePass {
     /// The composite; `colour` scales the scene by the air's transmittance
     /// per channel (two draws) instead of their mean (one draw).
@@ -1206,7 +1221,11 @@ impl AtmosphereCompositePass {
             device,
             "Atmosphere composite",
             helio_core::include_wgsl!("shaders/atmosphere_composite.wgsl"),
-            &[SKY_SNIPPET, SKY_LAYERS_SNIPPET],
+            &[
+                SKY_SNIPPET,
+                helio_frame_api::sampling::HASH_SNIPPET,
+                SKY_LAYERS_SNIPPET,
+            ],
         );
         let fragment = wgpu::ShaderStages::FRAGMENT;
         // What places a shell on the screen.
@@ -1222,7 +1241,7 @@ impl AtmosphereCompositePass {
                 sampled_texture(4, fragment, wgpu::TextureViewDimension::D3),
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
-                    visibility: fragment,
+                    visibility: both,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Depth,
                         view_dimension: wgpu::TextureViewDimension::D2,
@@ -1261,6 +1280,7 @@ impl AtmosphereCompositePass {
                 buffer_entry(13, fragment, read_only),
                 sampled_texture(14, fragment, wgpu::TextureViewDimension::D3),
                 buffer_entry(15, both, read_only),
+                buffer_entry(16, wgpu::ShaderStages::VERTEX, read_only),
             ],
         });
         let shell_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1354,6 +1374,18 @@ impl AtmosphereCompositePass {
             blend(One, SrcAlpha),
         );
         let shell = pipeline_of("Atmosphere shell", disk, "fs_shell", blend(One, SrcAlpha));
+        let flashes = [
+            (screen.0, "vs_flash", screen.2, "fs_flash"),
+            (screen.0, "vs_bolt", screen.2, "fs_bolt"),
+        ]
+        .map(|(layout, vertex, topology, fragment)| {
+            pipeline_of(
+                "Lightning",
+                (layout, vertex, topology),
+                fragment,
+                blend(One, One),
+            )
+        });
         // dst * src: the scene scaled per channel (0 where the sky goes);
         // dst + src: the air's light, the sky where nothing was drawn.
         let shell_colour = colour.then(|| ColourComposite {
@@ -1420,6 +1452,13 @@ impl AtmosphereCompositePass {
             colour,
             shell,
             shell_colour,
+            flashes,
+            no_flashes: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("No lightning"),
+                size: std::mem::size_of::<crate::flashes::FlashRow>() as u64,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
             layout,
             shell_layout,
             shells: None,
@@ -1506,6 +1545,8 @@ impl RenderPass for AtmosphereCompositePass {
             ctx.view(self.io.depth),
         );
         let airs = &ctx.buffer(self.io.airs);
+        let flashes = ctx.rows(self.io.flashes);
+        let flashes = flashes.as_ref().map_or(&self.no_flashes, |h| &h.buffer);
         let (airs_transmittance, airs_multi_scattering) = &(
             ctx.view(self.io.airs_transmittance),
             ctx.view(self.io.airs_multi_scattering),
@@ -1636,6 +1677,10 @@ impl RenderPass for AtmosphereCompositePass {
                         binding: 15,
                         resource: airs.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 16,
+                        resource: flashes.as_entire_binding(),
+                    },
                 ],
             },
         );
@@ -1678,6 +1723,13 @@ impl RenderPass for AtmosphereCompositePass {
                 pass.set_pipeline(pipeline);
                 pass.draw(0..4, air..air + 1);
             }
+        }
+        // Lightning: a row without light draws nothing.
+        let each = std::mem::size_of::<crate::flashes::FlashRow>() as u64;
+        let rows = (flashes.size() / each).min(MOST_FLASH_ROWS) as u32;
+        for (pipeline, corners) in self.flashes.iter().zip([3, BOLT_CORNERS]) {
+            pass.set_pipeline(pipeline);
+            pass.draw(0..corners, 0..rows);
         }
         Ok(())
     }

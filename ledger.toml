@@ -18,6 +18,17 @@ target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
 test = "plugins/vendor/sky/tests/scene_rows.rs (atmospheres_follow_their_owner_and_their_enabled_state)"
 status = "verified"
 
+[[class]]
+name = "ClimateComponent"
+category = "Rendering"
+world_registered = true
+own_gpu_columns = false
+owner = "sky_component::climate"
+disposition = "keep: what the weather of the sky beside it begins from; the simulation reads it on the CPU, and it has no row of its own"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/sky/component/src/weather.rs (the_climate_beside_the_sky_makes_its_weather)"
+status = "verified"
+
 # ── GPU-bearing schemas ─────────────────────────────────────────
 
 [[schema]]
@@ -60,6 +71,34 @@ owner = "sky_component"
 disposition = "keep: the environment join's sky_clouds input"
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
 test = "plugins/vendor/sky/tests/scene_rows.rs (what_the_game_says_of_its_clouds_reaches_the_sky)"
+status = "verified"
+
+[[schema]]
+type = "FlashSource"
+path = "sky_component::rows::FlashSource"
+buffers = ["sky_flash_sources"]
+clears_on_remove = true
+releases_var_len = false
+registered = true
+writer = "the lightning in play (sky_component::lightning::step), on its sky's component instance: each frame in which a flash's light changes; removed when the play ends"
+owner = "sky_component"
+disposition = "keep: the environment join's sky_flashes input"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/sky/tests/scene_rows.rs (lightning_reaches_the_sky)"
+status = "verified"
+
+[[schema]]
+type = "WeatherMapSource"
+path = "sky_component::rows::WeatherMapSource"
+buffers = ["sky_weather_cells"]
+clears_on_remove = false
+releases_var_len = true
+registered = true
+writer = "the simulated weather (sky_component::weather), on its sky's component instance: a new map every step of the weather, one upload each; removed when the weather ends"
+owner = "sky_component"
+disposition = "keep: the clouds' passes read a sky's map through its handle"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/sky/tests/scene_rows.rs (a_skys_simulated_weather_reaches_it)"
 status = "verified"
 
 [[schema]]
@@ -118,12 +157,52 @@ target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
 test = "plugins/vendor/sky/tests/scene_rows.rs (what_the_game_says_of_its_clouds_reaches_the_sky)"
 status = "verified"
 
+[[buffer]]
+key = "sky_flash_sources"
+producers = ["FlashSource"]
+consumers = ["sky_component"]
+owner = "sky_component"
+disposition = "keep: the flashes of a sky's storms that light most of what is seen, 8 an instance; the sky plugin's row join packs those that shine into sky_flashes"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/sky/tests/scene_rows.rs (lightning_reaches_the_sky)"
+status = "verified"
+
+[[buffer]]
+key = "sky_flashes"
+producers = []
+consumers = ["helio-pass-sky"]
+owner = "the sky plugin's row join (helio_pass_sky::scene_rows; execution output, a row for each flash that shines)"
+disposition = "keep: the join packs the lightning of each sky; the sky's composite pass lights the clouds round each flash and draws its bolt"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/sky/tests/scene_rows.rs (lightning_reaches_the_sky)"
+status = "verified"
+
+[[buffer]]
+key = "sky_weather_cells"
+producers = ["WeatherMapSource"]
+consumers = ["helio-pass-sky"]
+owner = "sky_component"
+disposition = "keep: the regions of each simulated weather, which the clouds' passes look up"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/sky/tests/scene_rows.rs (a_skys_simulated_weather_reaches_it)"
+status = "verified"
+
+[[buffer]]
+key = "sky_weather_cells::handles"
+producers = []
+consumers = ["helio-pass-sky"]
+owner = "SceneDB (the handles of WeatherMapSource's maps)"
+disposition = "keep: where each sky's map begins in sky_weather_cells"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/sky/tests/scene_rows.rs (a_skys_simulated_weather_reaches_it)"
+status = "verified"
+
 # ── Render pass crates ──────────────────────────────────────────
 
 [[pass]]
 crate = "helio-pass-sky"
 in_default_graph = false
-reads = ["atmospheres", "directional_lights", "sky_clouds", "sky_weather_cells", "sky_weather_cells::handles"]
+reads = ["atmospheres", "directional_lights", "sky_clouds", "sky_flashes", "sky_weather_cells", "sky_weather_cells::handles"]
 owner = "helio-presets (mapping); helio-pass-sky (algorithm)"
 disposition = "runs in the editor graph. The sky is the level's one AtmosphereComponent (#1057), read through the environment join (atmospheres), with the sun from the scene join's lights; without one the sky is the graph's black background. The procedural SkyPass and its sky_components rows are retired"
 target_contract = "Phase 6; 03-gpu-reflection-and-rendering.md"

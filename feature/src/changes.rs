@@ -29,7 +29,10 @@ pub struct CloudStateRow {
     /// The word: which one it is, never 0. A new one puts the clouds there; in
     /// between, the frame's clock carries them on. A change: 0.
     pub epoch: u32,
-    pub pad: u32,
+    /// A change: a tower of cloud, which fills so much of the clear sky in its
+    /// middle and all heights of the layer. What the game took is taken from it
+    /// too.
+    pub tall: f32,
 }
 
 // SAFETY: a `#[repr(C)]` bytemuck `Pod` row: no padding bytes, any bit
@@ -58,6 +61,16 @@ pub fn changed(cover: f32, changes: impl Iterator<Item = (f32, f32)>) -> f32 {
         clear *= 1.0 - amount.max(0.0);
     }
     1.0 - (1.0 - cover * left) * clear
+}
+
+/// How much of the sky towers fill at a place (0 to 1), and how near to the tallest
+/// the clouds are there. Each is how far the place is from its middle, as a share of
+/// its radius, and its amount.
+pub fn raised(towers: impl Iterator<Item = (f32, f32)>) -> f32 {
+    1.0 - towers.fold(1.0, |clear, (away, amount)| {
+        let inside = (1.0 - away * away).max(0.0);
+        clear * (1.0 - amount * inside * inside)
+    })
 }
 
 #[cfg(test)]

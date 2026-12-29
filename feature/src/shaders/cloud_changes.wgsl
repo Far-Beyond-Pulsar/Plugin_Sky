@@ -21,7 +21,8 @@ struct CloudStateRow {
     sky: u32,
     // The word: when it was said, never 0. A change: 0.
     epoch: u32,
-    pad: u32,
+    // A change: how much of a tower it is (`CloudChange`).
+    tall: f32,
 }
 
 @group(0) @binding(0) var<storage, read> rows: array<CloudStateRow>;
@@ -75,7 +76,8 @@ fn cloud_changes_resolve() {
         if row.sky != plan.row || row.epoch != 0u || row.radius <= 0.0 { continue; }
         // The wind blows straight on and the layer is round.
         let at = normalize(row.at + layers.cloud_since.xyz) * shell;
-        cloud_changes.list[found] = CloudChange(at, 1.0 / (row.radius * row.radius), clamp(row.amount, -1.0, 1.0));
+        cloud_changes.list[found] = CloudChange(at, 1.0 / (row.radius * row.radius),
+            clamp(row.amount, -1.0, 1.0), clamp(row.tall, 0.0, 1.0));
         low = min(low, at - row.radius);
         high = max(high, at + row.radius);
         found++;

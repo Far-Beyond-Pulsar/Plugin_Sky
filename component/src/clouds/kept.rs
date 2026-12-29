@@ -101,12 +101,6 @@ pub(super) fn begun(sky: &AtmosphereComponent) -> CloudsInPlay {
     })
 }
 
-/// What `sky` is told under: the same on every machine.
-fn key(world: &World, sky: Entity) -> Option<u64> {
-    let id = attachments::meta(world, sky)?.id.0;
-    Some((id >> 64) as u64 ^ id as u64)
-}
-
 /// The server's clouds, for its players.
 pub fn news(world: &World, anew: bool, say: &mut dyn FnMut(u64, Vec<u8>)) {
     for (sky, clouds) in world.query::<&CloudsInPlay>() {
@@ -114,7 +108,7 @@ pub fn news(world: &World, anew: bool, say: &mut dyn FnMut(u64, Vec<u8>)) {
         if !anew && told == clouds.version {
             continue;
         }
-        if let Some(key) = key(world, sky) {
+        if let Some(key) = attachments::shared_key(world, sky) {
             let numbers = clouds.to_numbers();
             say(key, numbers.iter().flat_map(|n| n.to_le_bytes()).collect());
         }
@@ -133,7 +127,7 @@ pub fn hear(world: &mut World, told: u64, piece: &[u8]) -> Result<bool, String> 
     let sky = world
         .query::<&CloudsInPlay>()
         .map(|(sky, _)| sky)
-        .find(|sky| key(world, *sky) == Some(told));
+        .find(|sky| attachments::shared_key(world, *sky) == Some(told));
     let Some(mut ours) = sky.and_then(|sky| world.get_mut::<CloudsInPlay>(sky)) else {
         return Ok(false);
     };
@@ -192,7 +186,7 @@ mod tests {
         ours.follow(clouds());
         assert_eq!(ours.carried, clouds().carried);
         assert_eq!(ours.changes, clouds().changes);
-        let word = ours.picture(1, false, 0.0).unwrap().0[0];
+        let word = ours.picture(1, false, 0.0, |_| Vec::new()).unwrap().0[0];
         assert_eq!((word.epoch, word.at[0]), (2, 12.5), "it says so at once");
     }
 }

@@ -190,6 +190,10 @@ struct Near {
     wind: Vec3,
     /// kg/m² an hour that fall as rain or snow. Dust that settles is no rain.
     wet: f32,
+    /// How much of it storms bring, each a shower.
+    showers: f32,
+    /// Flashes of lightning an hour over each km².
+    flashes: f32,
     /// Under which warmth what falls is snow, K.
     freezes: f32,
     /// kg/m² of dust in the air, what of the light it takes, how far up it
@@ -212,15 +216,17 @@ impl Near {
             each_degree: sky.each_degree as f32,
             mists: sky.mists as f32,
             swings: DVec2::from_array(sky.swings).as_vec2(),
+            flashes: sky.flashes as f32,
             wind: DVec3::from_array(sky.wind[0]).as_vec3(),
             warmth: (sky.warmth + weather.planet.lapse() * weather.ground(cell).height.max(0.0))
                 as f32,
             ..Self::default()
         };
-        let (mut wet, mut freezes) = (0.0, 0.0);
+        let (mut wet, mut showers, mut freezes) = (0.0, 0.0, 0.0);
         for (substance, deck) in weather.climate.substances.iter().zip(&sky.decks) {
             if let Source::Rises(_) = substance.source {
                 wet += deck.falls;
+                showers += deck.falls * deck.showers;
                 freezes += deck.falls * substance.freezes;
             } else {
                 let dims = (deck.amount / substance.hides) as f32;
@@ -236,7 +242,7 @@ impl Near {
         near.land = ground.land as f32;
         (near.soaked, near.lies) = (ground.wet as f32, ground.snow as f32);
         near.freezes = (freezes / wet.max(1.0e-12)) as f32;
-        near.wet = wet as f32;
+        (near.wet, near.showers) = (wet as f32, showers as f32);
         near
     }
 
@@ -250,6 +256,8 @@ impl Near {
             swings: self.swings * part,
             wind: self.wind * part,
             wet: self.wet * part,
+            showers: self.showers * part,
+            flashes: self.flashes * part,
             // What rains more has more to say on it.
             freezes: self.freezes * self.wet * part,
             dust: self.dust * part,
@@ -276,6 +284,8 @@ impl Near {
             all.swings += near.swings;
             all.wind += near.wind;
             all.wet += near.wet;
+            all.showers += near.showers;
+            all.flashes += near.flashes;
             all.freezes += near.freezes;
             all.dust += near.dust;
             all.dims += near.dims;
@@ -412,9 +422,44 @@ pub struct Seen {
     later: f32,
     day: Option<Day>,
     runs: f32,
+    seed: u64,
+    /// Seconds of the game since it began, in one that is played.
+    clock: Option<f64>,
 }
 
 impl Seen {
+    /// What everything random in it follows from.
+    pub(crate) fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    /// Seconds of the game since the weather began, the same for all players. None
+    /// where no game is played.
+    pub(crate) fn clock(&self) -> Option<f64> {
+        self.clock
+    }
+
+    /// Flashes of lightning an hour over each km² of the country towards `up` from
+    /// the planet's centre.
+    pub(crate) fn flashes(&self, up: DVec3) -> f64 {
+        self.country(up, |near| near.flashes)
+    }
+
+    /// mm an hour that storms bring to the country towards `up`, as its mean.
+    pub(crate) fn showers(&self, up: DVec3) -> f64 {
+        self.country(up, |near| near.showers)
+    }
+
+    fn country(&self, up: DVec3, what: impl Fn(&Near) -> f32) -> f64 {
+        let at = |of: &Moment, cell: usize| f64::from(what(&of.near[cell]));
+        let later = f64::from(self.later);
+        let (from, to) = (&self.span.from, &self.span.to);
+        around(SIDE, up.to_array())
+            .into_iter()
+            .map(|(cell, part)| part * (at(from, cell) * (1.0 - later) + at(to, cell) * later))
+            .sum()
+    }
+
     /// What the clouds are made from ([`helio_pass_sky::weather::over`]).
     pub fn regions(&self) -> (&WeatherMap, f32) {
         (&self.span.map, self.later)
@@ -422,12 +467,14 @@ impl Seen {
 
     /// The weather `height` metres over the planet's ground towards `up` from its
     /// centre, where the clouds hide `cover` of the sky, and `mean` of it in the
-    /// mean of the country round it.
+    /// mean of the country round it. `storms` is what rains there from storms (mm an
+    /// hour): without them all of the rain is the clouds'.
     pub fn near(
         &self,
         up: DVec3,
         height: f64,
         (cover, mean): (f64, f32),
+        storms: Option<f64>,
     ) -> pulsar_air::weather::Weather {
         let (from, to) = (&self.span.from.near, &self.span.to.near);
         let near = Near::mean(
@@ -456,7 +503,11 @@ impl Seen {
         // the sky that they hide: over the country it is what the weather has.
         let clouded = cover as f32 / mean.max(0.05);
         // kg/m² of water are mm, and those of all else are taken as water.
-        let falls = near.wet * clouded * 0.001 / 3600.0;
+        let wet = match storms {
+            Some(storms) => (near.wet - near.showers).max(0.0) * clouded + storms as f32,
+            None => near.wet * clouded,
+        };
+        let falls = wet * 0.001 / 3600.0;
         pulsar_air::weather::Weather {
             warmth: warmth.max(0.0),
             day_warmth: day_warmth.max(0.0),
@@ -583,9 +634,12 @@ fn run(shared: &Shared, ctx: &TaskContext) {
                 let weather = Weather::read(bytes, planet, climate, ground);
                 weather.filter(|weather| weather.grid.side() == SIDE)
             });
-            let Some(weather) = begins.or_else(|| asked.settled(&land, &stop)) else {
+            let Some(mut weather) = begins.or_else(|| asked.settled(&land, &stop)) else {
                 continue;
             };
+            // It rains from the first moment on.
+            weather.day = day;
+            weather.foresee();
             let last = Arc::new(Moment::of(&weather, asked.room, asked.decks));
             going.insert(
                 sky,
@@ -689,6 +743,10 @@ pub struct WeatherInPlay {
     asked: Asked,
     /// Where the sun is. None without one, or where it makes no days.
     day: Option<Day>,
+    /// How many seconds of it one of the game is meant to be, in one that is
+    /// played.
+    speed: f64,
+    plays: bool,
     /// Seconds of its own since it began, and where it should be: later while
     /// a player's machine catches up with the server.
     now: f64,
@@ -698,6 +756,8 @@ pub struct WeatherInPlay {
     runs: f32,
     /// None until the first of it is ready.
     shown: Option<Arc<Span>>,
+    /// The first of its own is not ready yet.
+    is_new: bool,
     /// It began again, and `shown` is of before that.
     waits: bool,
     online: online::Online,
@@ -713,6 +773,8 @@ impl WeatherInPlay {
             later,
             day: self.day,
             runs: self.runs,
+            seed: self.asked.seed,
+            clock: self.plays.then_some(self.now / self.speed),
         })
     }
 
@@ -775,10 +837,9 @@ impl WeatherInPlay {
         // The first one stays until there is another to go on with.
         while let Some(first) = inbox.ready.front() {
             let shown = self.shown.as_ref();
-            let is_new = shown.is_none_or(|shown| !Arc::ptr_eq(shown, first));
-            if is_new {
+            if shown.is_none_or(|shown| !Arc::ptr_eq(shown, first)) {
                 self.shown = Some(first.clone());
-                (self.waits, other) = (false, true);
+                (self.is_new, self.waits, other) = (false, false, true);
             }
             if self.wanted < first.to.at || inbox.ready.len() < READY {
                 break;
@@ -795,6 +856,12 @@ impl WeatherInPlay {
         }
         other
     }
+}
+
+/// Whether a sky's weather is not ready yet.
+pub fn is_coming(world: &World) -> bool {
+    let mut skies = world.query::<&WeatherInPlay>();
+    skies.any(|(_, weather)| weather.waits)
 }
 
 /// One frame of the weather of every sky that has one, on the game thread.
@@ -825,11 +892,7 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
     let shared = shared.clone();
     planets.look(world);
     for sky in had {
-        let stays = asked.iter().any(|(of, _)| *of == sky);
-        let ours = world
-            .get::<WeatherInPlay>(sky)
-            .is_some_and(|weather| Arc::ptr_eq(&weather.shared, &shared));
-        if !stays || !ours {
+        if !asked.iter().any(|(of, _)| *of == sky) {
             forget(world, sky);
         }
     }
@@ -859,7 +922,13 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
         if let Below::Planet(under) = below {
             asked.under = Some(under);
         }
-        if world.get::<WeatherInPlay>(sky).is_none() {
+        let before = world.get::<WeatherInPlay>(sky);
+        let is_ours = |weather: &&WeatherInPlay| Arc::ptr_eq(&weather.shared, &shared);
+        let Some(ours) = before.filter(is_ours) else {
+            // Until its first is ready there is what the editor showed.
+            let shown = before
+                .filter(|weather| weather.asked.goes_on(&asked))
+                .and_then(|weather| weather.shown.clone());
             let kept = world
                 .get::<AtmosphereComponent>(sky)
                 .filter(|_| plays)
@@ -869,10 +938,13 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
                 key: sky.bits(),
                 asked: asked.clone(),
                 day: asked.day(sun),
+                speed,
+                plays,
                 now: 0.0,
                 wanted: kept.as_ref().map_or(0.0, |kept| kept.now),
                 runs: 0.0,
-                shown: None,
+                shown,
+                is_new: true,
                 waits: true,
                 online: online::Online::default(),
             };
@@ -880,27 +952,27 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
             weather.wait(comes);
             world.insert(sky, weather);
             continue;
+        };
+        let day = asked.day(sun);
+        if comes {
+            // What was there goes on until it is.
+            asked.under = ours.asked.under.clone();
         }
         let Some(mut weather) = world.get_mut::<WeatherInPlay>(sky) else {
             continue;
         };
-        let day = asked.day(sun);
         weather.day = match (day, &weather.day) {
             // In the editor it is set, and does not go.
             (Some(day), Some(was)) if plays => Some(day.after(was)),
             (day, _) => day,
         };
-        if comes {
-            // What was there goes on until it is.
-            asked.under = weather.asked.under.clone();
-        }
-        weather.wait(comes && weather.shown.is_none());
+        weather.wait(comes && weather.is_new);
         if weather.asked != asked {
             let same_planet = match (&weather.asked.under, &asked.under) {
                 (Some(was), Some(is)) => is.is_ground_of(was),
                 (was, is) => was.is_none() && is.is_none(),
             };
-            if weather.shown.is_none() && !same_planet && weather.asked.goes_on(&asked) {
+            if weather.is_new && !same_planet && weather.asked.goes_on(&asked) {
                 weather.begin_over(asked);
             } else if plays && weather.asked.goes_on(&asked) {
                 if let Some(inbox) = shared.skies.lock().get_mut(&sky.bits()) {
@@ -915,6 +987,7 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
         if follows {
             weather.follow();
         }
+        (weather.speed, weather.plays) = (speed, plays);
         weather.online.age += seconds;
         let was = weather.now;
         let other = weather.go_on(seconds * speed, follows);
@@ -1004,6 +1077,215 @@ mod tests {
         world
             .get::<WeatherInPlay>(sky)
             .is_some_and(|weather| !weather.waits)
+    }
+
+    /// Where the weather has showers they are at few places and heavy, out of thick
+    /// clouds, and one ends when the game takes its cloud.
+    #[test]
+    fn a_shower_falls_from_its_own_cloud() {
+        let (mut world, sky) = level();
+        let mut scope = scope(SessionKind::Standalone);
+        until(&mut world, &mut scope, 0.02, |world| is_there(world, sky));
+        let radius = f64::from(AtmosphereComponent::default().planet_radius_km) * 1000.0;
+        let showers = |world: &World, place: &DVec3| {
+            let weather = world
+                .get::<WeatherInPlay>(sky)
+                .and_then(WeatherInPlay::seen);
+            weather.map_or(0.0, |weather| {
+                weather.showers((*place + DVec3::Y * radius).normalize())
+            })
+        };
+        let most = places()
+            .into_iter()
+            .max_by(|a, b| showers(&world, a).total_cmp(&showers(&world, b)))
+            .unwrap();
+        assert!(showers(&world, &most) > 0.1);
+        let up = (most + DVec3::Y * radius).normalize();
+        let (right, front) = up.any_orthonormal_pair();
+        let country: Vec<DVec3> = (0..1600)
+            .map(|i| [i % 40, i / 40].map(|i| (f64::from(i) - 19.5) * 6_000.0))
+            .map(|[x, y]| {
+                let at = up * radius + right * x + front * y;
+                at.normalize() * (radius + 2.0) - DVec3::Y * radius
+            })
+            .collect();
+        let mut all = Vec::new();
+        clouds::weather_at(&world, &country, &mut all);
+        let rain = |of: &pulsar_air::weather::Weather| f64::from(of.rain + of.snow) * 3.6e6;
+        let all: Vec<_> = all.into_iter().flatten().collect();
+        let heavy: Vec<_> = all.iter().filter(|here| rain(here) > 10.0).collect();
+        let share = heavy.len() as f64 / all.len() as f64;
+        println!("{share} of the country has heavy rain");
+        assert!(share > 0.005 && share < 0.3, "{share}");
+        let thick = heavy.iter().filter(|here| here.cover > 0.7).count();
+        assert!(
+            thick as f64 > 0.9 * heavy.len() as f64,
+            "{thick} of {}",
+            heavy.len()
+        );
+
+        let heaviest = (0..all.len())
+            .max_by(|a, b| rain(&all[*a]).total_cmp(&rain(&all[*b])))
+            .map(|i| country[i])
+            .unwrap();
+        let before = clouds::rain(&world, heaviest);
+        assert!(clouds::change(&mut world, heaviest, 20_000.0, -1.0e15) < 0.0);
+        let after = clouds::rain(&world, heaviest);
+        assert!(after < 0.2 * before, "{before}, then {after}");
+    }
+
+    /// Where the weather has the most lightning there are flashes, as many as it
+    /// says and the same for whoever asks, and none while it stands still.
+    #[test]
+    fn a_storm_of_the_weather_has_lightning() {
+        use pulsar_air::lightning::Flash;
+        let (mut world, sky) = level();
+        let mut scope = scope(SessionKind::Standalone);
+        until(&mut world, &mut scope, 0.02, |world| is_there(world, sky));
+        // Slow enough that it is the same weather all the time.
+        if let Some(mut of) = world.get_mut::<AtmosphereComponent>(sky) {
+            of.weather_speed = 1.0;
+        }
+        let radius = f64::from(AtmosphereComponent::default().planet_radius_km) * 1000.0;
+        let up = |place: &DVec3| (*place + DVec3::Y * radius).normalize();
+        let often = |world: &World, place: &DVec3| {
+            let weather = world
+                .get::<WeatherInPlay>(sky)
+                .and_then(WeatherInPlay::seen);
+            weather.map_or(0.0, |weather| weather.flashes(up(place)))
+        };
+        let mut stormy = places();
+        stormy.sort_by(|a, b| often(&world, b).total_cmp(&often(&world, a)));
+        stormy.truncate(10);
+        let (reach, seconds) = (300_000.0, 60.0);
+        let seen = |world: &World, from: DVec3| {
+            let mut flashes: Vec<Flash> = Vec::new();
+            crate::lightning::around(world, from, reach, 0.0..seconds as f32, &mut flashes);
+            flashes
+        };
+        let (mut new, mut meant) = (0, 0.0);
+        for _ in 0..8 {
+            // The next hour of it may not be there yet.
+            let was = now(&world, sky);
+            until(&mut world, &mut scope, seconds, |world| {
+                now(world, sky) > was
+            });
+            for place in &stormy {
+                new += seen(&world, *place).len();
+                let km2 = std::f64::consts::PI * (reach * 0.001).powi(2);
+                meant += often(&world, place) * km2 * seconds / 3600.0;
+            }
+        }
+        // Some 50 storms, and the weather is not the same all over such a country.
+        println!("{new} flashes of {meant}");
+        let share = f64::from(new as u32) / meant;
+        assert!((0.4..2.5).contains(&share), "{new} of {meant}");
+        let place = stormy[0];
+        let beside = place + DVec3::X * 1000.0;
+        let (ours, theirs) = (seen(&world, place), seen(&world, beside));
+        let far = |flash: &&Flash| flash.at.distance(place) < reach - 1000.0;
+        assert!(ours.iter().filter(far).all(|flash| theirs.contains(flash)));
+        let mut editor = SessionScope::new(SessionKind::Editor);
+        go_on(&mut world, &mut editor, seconds);
+        assert!(seen(&world, place).is_empty(), "nobody plays");
+    }
+
+    /// A flash that meets the ground is told of once, where it does so, and lights
+    /// the ground there until it is over.
+    #[test]
+    fn a_strike_is_told_of_and_lights_the_ground() {
+        use crate::lightning;
+        use pulsar_air::lightning::Flash;
+        use pulsar_events::gamma::DynValue;
+        let (mut world, sky) = level();
+        let mut scope = scope(SessionKind::Standalone);
+        until(&mut world, &mut scope, 0.02, |world| is_there(world, sky));
+        if let Some(mut of) = world.get_mut::<AtmosphereComponent>(sky) {
+            of.weather_speed = 1.0;
+        }
+        let radius = f64::from(AtmosphereComponent::default().planet_radius_km) * 1000.0;
+        let often = |place: &DVec3| {
+            let weather = world
+                .get::<WeatherInPlay>(sky)
+                .and_then(WeatherInPlay::seen);
+            weather.map_or(0.0, |weather| {
+                weather.flashes((*place + DVec3::Y * radius).normalize())
+            })
+        };
+        let stormy = places()
+            .into_iter()
+            .max_by(|a, b| often(a).total_cmp(&often(b)))
+            .expect("places");
+        const FRAME: f64 = 0.05;
+        let new = |world: &World, from: DVec3, reach: f64| {
+            let mut flashes: Vec<Flash> = Vec::new();
+            lightning::around(world, from, reach, 0.0..FRAME as f32, &mut flashes);
+            flashes.into_iter().find(|flash| flash.ground.is_some())
+        };
+        let mut strike = None;
+        for _ in 0..20_000 {
+            lightning::tell(&mut world, &mut scope);
+            go_on(&mut world, &mut scope, FRAME);
+            strike = new(&world, stormy, 300_000.0);
+            if strike.is_some() {
+                break;
+            }
+        }
+        let strike = strike.expect("a strike in a quarter of an hour of storms");
+        let ground = strike.ground.expect("one that meets the ground");
+        let told = |world: &World| {
+            let outbox = world.get::<pulsar_world_registry::ComponentEventOutbox>(sky);
+            outbox.map_or(Vec::new(), |outbox| outbox.events.clone())
+        };
+        let before = told(&world).len();
+        // Somebody plays where it strikes.
+        world.set_asset_focus(ground.to_array());
+        for _ in 0..3 {
+            lightning::tell(&mut world, &mut scope);
+        }
+        let events = told(&world);
+        assert_eq!(events.len(), before + 1, "{:?}", events.len());
+        let event = &events[before];
+        assert_eq!(event.name, lightning::STRUCK);
+        let says = [ground.x, ground.y, ground.z, f64::from(strike.strength)];
+        assert_eq!(event.fields, says.map(DynValue::F64));
+
+        #[cfg(feature = "gpu")]
+        {
+            scope.insert_resource(pulsar_world_registry::ViewPose {
+                position: ground.to_array(),
+                forward: [0.0, 0.0, -1.0],
+                up: [0.0, 1.0, 0.0],
+            });
+            let lamps = |world: &World| -> Vec<(DVec3, f32)> {
+                let lamps = world.query::<&helio_light_api::LiveLight>();
+                let lit = lamps.filter(|(_, live)| live.intensity[2] > 0.0);
+                lit.filter_map(|(lamp, live)| {
+                    let at = DVec3::from_array(
+                        world
+                            .get::<pulsar_scene_model::Transform>(lamp)?
+                            .load()
+                            .position,
+                    );
+                    Some((at, live.intensity[2]))
+                })
+                .collect()
+            };
+            lightning::draw(&mut world, &mut scope);
+            let near = |(at, light): &(DVec3, f32)| {
+                *light > 1.0e4 && at.distance(ground) < strike.at.distance(ground)
+            };
+            assert!(lamps(&world).iter().any(near), "{:?}", lamps(&world));
+            assert!(world.get::<crate::FlashSource>(sky).is_some());
+            // It is over, and no other comes near in the next frames.
+            for _ in 0..25 {
+                go_on(&mut world, &mut scope, FRAME);
+                lightning::draw(&mut world, &mut scope);
+            }
+            assert!(!lamps(&world).iter().any(near), "{:?}", lamps(&world));
+            lightning::put_out(&mut world);
+            assert_eq!(world.query::<&helio_light_api::LiveLight>().count(), 0);
+        }
     }
 
     /// Places all over the ground of a planet that touches the world's origin.
@@ -1119,6 +1401,26 @@ mod tests {
         let mut near = Vec::new();
         clouds::weather_at(world, &[place], &mut near);
         near[0].expect("weather").runs
+    }
+
+    /// A game starts under the clouds that the editor showed, and has them until its
+    /// own weather is ready. Somebody waits for it only that long.
+    #[test]
+    fn a_game_starts_under_the_clouds_of_the_editor() {
+        let ((mut world, sky), mut editor) = (level(), scope(SessionKind::Editor));
+        go_on(&mut world, &mut editor, 0.0);
+        assert!(is_coming(&world));
+        until(&mut world, &mut editor, 0.0, |world| is_there(world, sky));
+        let edited = covers(&world);
+        assert!(!is_coming(&world));
+
+        let mut game = scope(SessionKind::PlayInEditor);
+        go_on(&mut world, &mut game, 0.01);
+        assert!(!is_there(&world, sky));
+        // But for the towers of its storms, which are there while time goes by.
+        assert!(off(&edited, &covers(&world)) < 0.001);
+        until(&mut world, &mut game, 0.0, |world| is_there(world, sky));
+        assert!(off(&edited, &covers(&world)) < 0.01);
     }
 
     /// A dust storm has an edge where its cloud has one, and over the planet there
@@ -1266,14 +1568,18 @@ mod tests {
 
     #[test]
     fn a_player_has_the_servers_weather() {
+        // The level's file has the object's id, and none for its component.
         let id = |world: &mut World, sky| {
             let meta = attachments::ComponentMeta {
-                id: attachments::ComponentInstanceId(77),
+                id: attachments::ComponentInstanceId::new(),
                 class_name: crate::ATMOSPHERE_CLASS.into(),
                 parent: None,
                 class_slot: None,
             };
             world.insert(sky, meta);
+            let owner = attachments::owner_of(world, sky).unwrap();
+            world.insert(owner, attachments::ComponentAttachments(vec![sky]));
+            world.insert(owner, pulsar_scene_model::StableId("Sky".into()));
         };
         let ((mut server, sky), mut session) = (level(), scope(SessionKind::Headless));
         id(&mut server, sky);
@@ -1293,6 +1599,9 @@ mod tests {
         assert!(off(&covers(&player), &covers(&server)) > 0.05);
         let mut told = Vec::new();
         news(&server, true, &mut |key, piece| told.push((key, piece)));
+        clouds::news(&server, true, &mut |key, piece| {
+            assert_eq!(clouds::hear(&mut player, key, &piece), Ok(true));
+        });
         assert!(
             told.iter()
                 .all(|(_, piece)| piece.len() <= pulsar_class::replication::MAX_PIECE)

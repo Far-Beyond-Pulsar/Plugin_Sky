@@ -126,6 +126,33 @@ impl CloudStateSource {
     }
 }
 
+/// Where the lightning that the eye sees lives.
+pub const FLASH_SOURCES_BUFFER: &str = "sky_flash_sources";
+
+/// Lightning of the sky over the eye ([`helio_pass_sky::flashes::Flashes`], bit
+/// for bit), on that sky's component's instance ([`crate::lightning`]). Never
+/// saved.
+#[derive(SceneStore, bytemuck::Pod, bytemuck::Zeroable, Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+#[gpu(layout = packed, buffer = "sky_flash_sources")]
+pub struct FlashSource {
+    /// Two flashes each. Their seeds are `u32`s, kept as bits.
+    #[gpu]
+    pub first: [f32; 16],
+    #[gpu]
+    pub second: [f32; 16],
+    #[gpu]
+    pub third: [f32; 16],
+    #[gpu]
+    pub fourth: [f32; 16],
+}
+
+impl FlashSource {
+    pub fn of(flashes: &helio_pass_sky::flashes::Flashes) -> Self {
+        bytemuck::cast(*flashes)
+    }
+}
+
 /// Which weather map a sky has: no two are the same.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct WeatherMapKey(pub u128);
@@ -164,6 +191,7 @@ impl WeatherMapSource {
 pub fn register_columns(store: &mut SceneGpuStore, device: &std::sync::Arc<wgpu::Device>) {
     AtmosphereSourceRow::register_gpu_columns_growable(store, 4, device);
     CloudStateSource::register_gpu_columns_growable(store, 1, device);
+    FlashSource::register_gpu_columns_growable(store, 1, device);
     WeatherMapSource::register_gpu_columns_growable(store, 1, device);
 }
 
@@ -179,6 +207,7 @@ pub fn derivation(
         keys,
         helio_scene_join::BufferKey::of(ATMOSPHERE_SOURCES_BUFFER),
         helio_scene_join::BufferKey::of(CLOUD_STATE_SOURCES_BUFFER),
+        helio_scene_join::BufferKey::of(FLASH_SOURCES_BUFFER),
     ))
 }
 

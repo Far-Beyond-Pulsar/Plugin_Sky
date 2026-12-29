@@ -378,27 +378,33 @@ fn cloud_weather_at(c: CloudLayerParams, anchor: vec3<f32>, footprint: f32) -> v
     let kind = clamp(c.kind + (stands.r - 0.5) * CLOUD_REGIME_SPAN + (groups.r - f.x) * 0.6, 0.0, 1.0);
     // The other decks' bases are where their rows have them.
     let lift = select(0.0, stands.b, c.deck == 0u);
-    return vec4<f32>(cloud_changed(anchor, cover), kind, 1.0 - CLOUD_EDGE * sigma / s, lift);
+    let told = cloud_changed(anchor, cover);
+    return vec4<f32>(told.x, max(kind, told.y), 1.0 - CLOUD_EDGE * sigma / s, lift);
 }
 
-// The weather's `cover` over `anchor`, less what the game took from it and
-// with what it added. In any order: each leaves a share of the clouds and of
-// the clear sky. `clouds::changed` is its CPU twin.
-fn cloud_changed(anchor: vec3<f32>, cover: f32) -> f32 {
+// x: the weather's `cover` over `anchor` with the towers of storms, less what the
+// game took from it and with what it added. In any order: each leaves a share of
+// the clouds and of the clear sky. y: how much of it is towers. `changes::raised`
+// and `changes::changed` are its CPU twins.
+fn cloud_changed(anchor: vec3<f32>, cover: f32) -> vec2<f32> {
     let count = cloud_changes.count;
-    if count == 0u { return cover; }
+    if count == 0u { return vec2<f32>(cover, 0.0); }
     let away = anchor - cloud_changes.around.xyz;
-    if dot(away, away) >= cloud_changes.around.w { return cover; }
+    if dot(away, away) >= cloud_changes.around.w { return vec2<f32>(cover, 0.0); }
     var left = 1.0;
+    var low = 1.0;
     var clear = 1.0;
     for (var i = 0u; i < count; i++) {
         let off = anchor - cloud_changes.list[i].at;
         let inside = max(1.0 - dot(off, off) * cloud_changes.list[i].inverse_square, 0.0);
-        let amount = cloud_changes.list[i].amount * inside * inside;
+        let within = inside * inside;
+        let amount = cloud_changes.list[i].amount * within;
+        low *= 1.0 - cloud_changes.list[i].tall * within;
         left *= 1.0 + min(amount, 0.0);
         clear *= 1.0 - max(amount, 0.0);
     }
-    return 1.0 - (1.0 - cover * left) * clear;
+    let there = 1.0 - (1.0 - cover) * low;
+    return vec2<f32>(1.0 - (1.0 - there * left) * clear, 1.0 - low);
 }
 
 // E[max(Y, 0)] for Y about `mean` with standard deviation `sigma` (a

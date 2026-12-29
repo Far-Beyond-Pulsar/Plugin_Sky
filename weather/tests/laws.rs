@@ -3,8 +3,8 @@
 use std::f64::consts::{PI, TAU};
 
 use weather_sim::{
-    Air, Climate, Day, Dice, Ground, Planet, SUBSTANCES, Source, Stream, Substance, Sun, Weather,
-    World, at_hour,
+    Air, Climate, Day, Dice, Ground, Planet, SUBSTANCES, Sky, Source, Stream, Substance, Sun,
+    Weather, World, at_hour,
 };
 
 fn whole(weather: &Weather, of: impl Fn(usize) -> f64) -> f64 {
@@ -243,6 +243,22 @@ fn weather_goes_on_from_its_bytes() {
     let (was, is) = (soils(&weather), soils(&again));
     assert!(was.iter().sum::<f64>() > 0.0);
     assert!(was.iter().zip(&is).all(|(a, b)| (a - b).abs() < 0.01));
+    // It rains there at once, on the same places.
+    let of_all = |w: &Weather, of: &dyn Fn(&Sky) -> f64| -> Vec<f64> {
+        (0..w.grid.cells()).map(|cell| of(&w.sky(cell))).collect()
+    };
+    let rain = |sky: &Sky| sky.decks[0].falls;
+    let flashes = |sky: &Sky| sky.flashes;
+    assert!(of_all(&again, &rain).iter().all(|falls| *falls == 0.0));
+    again.foresee();
+    assert_eq!(again.seconds, weather.seconds);
+    for of in [&rain as &dyn Fn(&Sky) -> f64, &flashes] {
+        let (was, is) = (of_all(&weather, of), of_all(&again, of));
+        let all: f64 = was.iter().sum();
+        let off: f64 = was.iter().zip(&is).map(|(a, b)| (a - b).abs()).sum();
+        println!("{} of {all}, {off} off", is.iter().sum::<f64>());
+        assert!(all > 0.0 && off < 0.2 * all, "{off} of {all}");
+    }
     for _ in 0..100 {
         weather.step(seconds);
         again.step(seconds);
@@ -854,4 +870,75 @@ fn storms_over_land_come_in_the_afternoon() {
         (of.iter().fold(0.0f64, |a, b| a.max(*b)) - of.iter().fold(9.0f64, |a, b| a.min(*b))) / mean
     };
     assert!(range(land) > 0.3 && range(sea) < 0.2, "{all}");
+}
+
+/// Satellites see 46 flashes a second on Earth, ten times as many over land as
+/// over the sea (Christian and others 2003), and over land most of them in the
+/// afternoon.
+#[test]
+fn lightning_strikes_as_often_as_on_earth() {
+    let mut weather = Weather::new(16, Planet::earth(), Climate::default(), 2, a_continent);
+    let seconds = weather.longest_step();
+    let (mut flashes, mut area) = ([[0.0; 8]; 2], [0.0; 2]);
+    while weather.seconds < 20.0 * 86_400.0 {
+        weather.day = Some(at_noon_turned(&weather));
+        weather.step(seconds);
+        if weather.seconds < 10.0 * 86_400.0 {
+            continue;
+        }
+        for cell in 0..weather.grid.cells() {
+            let up = weather.grid.up(cell);
+            let turned = Planet::earth().turning * weather.seconds;
+            let hour = (0.5 + (up[0].atan2(up[2]) + turned) / TAU).rem_euclid(1.0);
+            let of = usize::from(weather.ground(cell) != &Ground::SEA);
+            let km2 = weather.grid.area(cell);
+            flashes[of][((hour * 8.0) as usize).min(7)] += weather.sky(cell).flashes * km2;
+            area[of] += km2;
+        }
+    }
+    let [sea, land] = [0, 1].map(|of| flashes[of].iter().sum::<f64>() / area[of]);
+    // Earth has 149 million km² of land and 361 of sea.
+    let a_second = (land * 149.0e6 + sea * 361.0e6) / 3600.0;
+    let all = format!("{a_second:.1} a second, {land:.2e} a km² on land, {sea:.2e} at sea");
+    assert!((46.0 / 2.0..46.0 * 2.0).contains(&a_second), "{all}");
+    assert!((3.0..30.0).contains(&(land / sea)), "{all}");
+    let most = (0..8).max_by(|a, b| flashes[1][*a].total_cmp(&flashes[1][*b]));
+    assert!(
+        matches!(most, Some(4 | 5)),
+        "{:?} over land by the hour",
+        flashes[1]
+    );
+}
+
+/// Radar in orbit sees 60 % of the rain in the tropics fall from towers, and the
+/// rest from the sheets round them (Schumacher and Houze 2003). Fronts far from the
+/// equator have fewer.
+#[test]
+fn showers_bring_most_of_the_rain_of_the_tropics() {
+    let mut weather = Weather::new(16, Planet::earth(), Climate::default(), 2, a_continent);
+    let seconds = weather.longest_step();
+    let (mut all, mut showers) = ([0.0; 2], [0.0; 2]);
+    while weather.seconds < 20.0 * 86_400.0 {
+        weather.step(seconds);
+        if weather.seconds < 10.0 * 86_400.0 {
+            continue;
+        }
+        for cell in 0..weather.grid.cells() {
+            let latitude = weather.grid.up(cell)[1].asin().to_degrees().abs();
+            let of = match latitude {
+                0.0..20.0 => 0,
+                50.0..70.0 => 1,
+                _ => continue,
+            };
+            let deck = weather.sky(cell).decks[0];
+            let falls = deck.falls * weather.grid.area(cell);
+            all[of] += falls;
+            showers[of] += falls * deck.showers;
+        }
+    }
+    let [tropics, far] = [0, 1].map(|of| showers[of] / all[of]);
+    let said = format!("{tropics:.2} in the tropics, {far:.2} far from them");
+    println!("{said}");
+    assert!((0.5..0.7).contains(&tropics), "{said}");
+    assert!(far < 0.8 * tropics, "{said}");
 }

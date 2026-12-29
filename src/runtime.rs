@@ -6,18 +6,34 @@ use engine_backend::scene::game_hooks::BeforeSaveRegistration;
 use engine_backend::scene::level_rules::LevelSingletonRegistration;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use pulsar_class::replication::ReplicatedStateRegistration;
-use pulsar_world_registry::{System, systems::COMPONENTS};
+use pulsar_world_registry::{ComponentEventRegistration, System, systems::COMPONENTS};
 use sky_component::{
-    ATMOSPHERE_CLASS, AtmosphereComponent, ClimateComponent, ONE_GROUND_SKY, clouds,
+    ATMOSPHERE_CLASS, AtmosphereComponent, ClimateComponent, ONE_GROUND_SKY, clouds, lightning,
     over_the_ground, weather,
 };
 
 /// Moves the simulated weather on, in the editor too: there it is as a game
 /// begins.
-const WEATHER: System = System::new("pulsar.sky.weather", weather::step).after(&[COMPONENTS]);
+const WEATHER: System = System::new("pulsar.sky.weather", weather::step)
+    .after(&[COMPONENTS])
+    .while_editing(weather::is_coming);
 /// Carries the clouds on, after the scripts changed them.
 const CLOUDS: System =
     System::new("pulsar.sky.clouds", clouds::step).after(&[COMPONENTS, "pulsar.sky.weather"]);
+
+/// Shows the lightning of the weather and tells of it, in the clouds as they are
+/// now.
+const LIGHTNING: System =
+    System::new("pulsar.sky.lightning", lightning::step).after(&["pulsar.sky.clouds"]);
+
+// What the sky tells scripts. Class-scoped, so it is a link-time registration.
+inventory::submit! {
+    ComponentEventRegistration {
+        class_name: ATMOSPHERE_CLASS,
+        descriptor: lightning::struck_descriptor,
+        declaration: lightning::struck_declaration,
+    }
+}
 
 /// Everything the sky plugin registers for a game.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
@@ -26,7 +42,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // In play its clouds are the game's too: they are where it says, and it can
     // take from them.
     p.components().class::<AtmosphereComponent>(ClassSpec {
-        systems: &[WEATHER, CLOUDS],
+        systems: &[WEATHER, CLOUDS, LIGHTNING],
         actor: Some(ActorTable::of_world::<AtmosphereComponent>()),
         ..ClassSpec::default()
     });
@@ -43,6 +59,11 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "sky.weather",
         at: clouds::weather_at,
+    });
+    p.add(pulsar_air::lightning::LightningRegistration {
+        origin: p.origin(),
+        name: "sky.lightning",
+        around: lightning::around,
     });
     p.add(BeforeSaveRegistration {
         origin: p.origin(),
