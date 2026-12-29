@@ -145,7 +145,10 @@ fn drawn_as(
         graph.add_pass(Box::new(CloudTracePass::drawing(device, drawing)));
         graph.add_pass(Box::new(copy));
     });
-    drawn.until(|| frames.load(Ordering::Acquire) >= settled);
+    drawn.until(|| frames.load(Ordering::Acquire) > 0);
+    while frames.load(Ordering::Acquire) < settled {
+        drawn.frame(|_| ());
+    }
     let pixels = read(gpu, &copied);
     pixels.chunks(2).map(|p| [p[0], p[1]]).collect()
 }
