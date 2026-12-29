@@ -128,7 +128,7 @@ fn fit_the_networks() {
     // Only scored on: the clouds of the test above, and every fifth other.
     let held_out = |sky: u32| sky < SHOWN || sky % 5 == 1;
     let schedule = Schedule {
-        epochs: 60,
+        epochs: 200,
         batch: 1024,
         ..Default::default()
     };

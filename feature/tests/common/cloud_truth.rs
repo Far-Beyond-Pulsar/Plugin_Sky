@@ -13,7 +13,7 @@ use super::{gpu, read, sun, Frames, Gpu};
 pub const ALBEDOS: usize = 4;
 const ROWS: usize = 11;
 /// What the networks are asked: `cloud_sun_inputs` and `cloud_sky_inputs`.
-pub const SUN_INPUTS: usize = 15;
+pub const SUN_INPUTS: usize = 16;
 pub const SKY_INPUTS: usize = 10;
 /// The first skies: the default clouds under a high, a middle and a low sun.
 pub const SHOWN: u32 = 3;

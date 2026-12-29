@@ -48,8 +48,9 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
     let sine = dot(up, toward_sun);
     let od = cloud_sun_depth(clouds, p, at, footprint, toward_sun, 0u, sine);
     let cos_theta = dot(view, toward_sun);
-    let sun = cloud_sun_inputs(clouds, at, od, 0u, cos_theta, sine);
-    let sky = cloud_sky_inputs(clouds, at, dot(up, view));
+    let view_height = dot(up, view);
+    let sun = cloud_sun_inputs(clouds, at, od, 0u, cos_theta, sine, view_height);
+    let sky = cloud_sky_inputs(clouds, at, view_height);
     for (var k = 0u; k < 4u; k++) { depth[row + k] = sun[k]; }
     for (var k = 0u; k < 3u; k++) { depth[row + 4u + k] = sky[k]; }
 

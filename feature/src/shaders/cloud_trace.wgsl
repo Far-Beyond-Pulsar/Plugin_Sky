@@ -183,7 +183,7 @@ fn cloud_directional_radiance(
         if CLOUD_FITTED_LIGHT {
             let sine = dot(x / r, toward_light);
             let od = cloud_sun_depth(c, x, at, footprint, toward_light, i, sine);
-            scattered = cloud_sun_scattering_fitted(c, at, od, i, cos_theta, sine);
+            scattered = cloud_sun_scattering_fitted(c, at, od, i, cos_theta, sine, dot(x / r, view_ray));
         } else {
             scattered = vec3<f32>(cloud_sun_scattering(cos_theta, light_optical_depth(c, x, at.weather, footprint, toward_light)));
         }

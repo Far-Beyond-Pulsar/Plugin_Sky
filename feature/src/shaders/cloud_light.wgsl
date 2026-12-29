@@ -159,7 +159,7 @@ fn cloud_ahead_depth(c: CloudLayerParams, p: CloudLightPoint) -> vec3<f32> {
 }
 
 fn cloud_sun_inputs(
-    c: CloudLayerParams, p: CloudLightPoint, od: f32, light: u32, cos_theta: f32, sine: f32,
+    c: CloudLayerParams, p: CloudLightPoint, od: f32, light: u32, cos_theta: f32, sine: f32, view_height: f32,
 ) -> array<vec4<f32>, 4> {
     let whole = cloud_layer_depth(c);
     let open = vec3<f32>(
@@ -171,7 +171,7 @@ fn cloud_sun_inputs(
         vec4<f32>(exp(-od), exp(-0.3 * od), cloud_open(od), log(max(whole, 1e-3) * 0.02)),
         vec4<f32>(open, p.ahead[1].w),
         vec4<f32>(cloud_ahead_depth(c, p), log(1.0 + p.density * whole * 0.04)),
-        vec4<f32>(sqrt(max(0.5 - 0.5 * cos_theta, 0.0)), sine, p.h, 0.0),
+        vec4<f32>(sqrt(max(0.5 - 0.5 * cos_theta, 0.0)), sine, p.h, view_height),
     );
 }
 
@@ -187,17 +187,17 @@ fn cloud_sky_inputs(c: CloudLayerParams, p: CloudLightPoint, view_height: f32) -
 // Light scattered towards the eye at `p`, per unit of scattering and of packed
 // light `light`'s irradiance: once on its way (by `od`, `cloud_sun_depth`), and
 // more than once (`cloud_sun_network`). `cos_theta`: between the way to the
-// light and the view ray; `sine`: the light's over the horizon there.
+// light and the view ray; `sine` and `view_height`: the light's and the view
+// ray's sines over the horizon there.
 fn cloud_sun_scattering_fitted(
-    c: CloudLayerParams, p: CloudLightPoint, od: f32, light: u32, cos_theta: f32, sine: f32,
+    c: CloudLayerParams, p: CloudLightPoint, od: f32, light: u32, cos_theta: f32, sine: f32, view_height: f32,
 ) -> vec3<f32> {
     return cloud_phase(cos_theta, 1.0) * exp(-od)
-        + cloud_by_albedo(c, cloud_sun_network(cloud_sun_inputs(c, p, od, light, cos_theta, sine)));
+        + cloud_by_albedo(c, cloud_sun_network(cloud_sun_inputs(c, p, od, light, cos_theta, sine, view_height)));
 }
 
 // The same of light that is even over the sky above, and over the ground below:
-// how much of each reaches the eye from `p`. `view_height`: the view ray's sine
-// over the horizon.
+// how much of each reaches the eye from `p`.
 struct CloudSkyLight {
     above: vec3<f32>,
     below: vec3<f32>,
