@@ -339,9 +339,9 @@ pub fn rain(world: &World, place: DVec3) -> f64 {
         // Over the clouds it does not rain.
         return 0.0;
     }
-    let Some(clouds) = world.get::<CloudsInPlay>(sky.instance) else {
-        return 0.0;
-    };
+    // Before a game is played nothing carried the clouds or changed them.
+    let none = CloudsInPlay::default();
+    let clouds = world.get::<CloudsInPlay>(sky.instance).unwrap_or(&none);
     let point = sky.point(place);
     let (cover, whole) = sky.at(&clouds.carried, clouds.changes.iter(), point);
     if let Some(weather) = &sky.weather {
