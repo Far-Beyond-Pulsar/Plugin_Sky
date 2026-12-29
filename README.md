@@ -70,27 +70,47 @@ that light:
 
 - **Approximate** (`octaves`, the default) adds a few scaled copies of the light scattered once. It is the usual
   method, and it leaves thick clouds too dark, above all under a low sun.
-- **Path Traced Fit** (`network`) asks two small networks, one for the sun and one for the light of the sky and the
-  ground. They were fitted to clouds that were path traced through the plugin's own cloud density.
+- **Path Traced Fit** (`network`) asks three small networks: one for the sun, one for the light of the sky and one for
+  the light of the ground. They were fitted to clouds that were path traced through the plugin's own cloud density.
 
 The table gives how far a picture of the clouds is from the path traced one, as a share of its light. The clouds are
-seen from the ground and lit by the sun alone, in a sky that the networks never saw. The path traced picture has about
+seen from the ground and lit by the sun alone, in skies that the networks never saw. The path traced picture has about
 4% of noise of its own.
 
-| Sun above the horizon | Approximate | Path Traced Fit |
-|---|---|---|
-| 55 degrees | 65% | 18% |
-| 25 degrees | 82% | 19% |
-| 9 degrees | 94% | 23% |
+| Sun above the horizon | Droplets keep | Approximate | Path Traced Fit |
+|---|---|---|---|
+| 55 degrees | 0.9999 (water) | 61% | 14% |
+| 25 degrees | 0.9999 (water) | 79% | 14% |
+| 9 degrees | 0.9999 (water) | 86% | 19% |
+| 25 degrees | 0.96 (brown) | 72% | 14% |
 
-Most of what the networks add to the cost of a frame is the weather, which has to be looked up at each step on the way
-to the sun. The march holds it for a stretch of the view ray (`CLOUD_SUN_HOLD` in `cloud_trace.wgsl`).
+Each row of water is the mean of six skies, from a tenth to nine tenths of the view covered, and the brown row is one
+sky. The furthest from the path tracer is a nearly clear sky under a sun 9 degrees up, where the networks are 32% off and
+the approximation 62%.
+
+A network can only answer from what it is told about the cloud. That comes from the **light grid**
+(`cloud_grid.wgsl`): four squares of cells about the camera, each wider than the one before, from the clouds overhead
+out to the horizon. A cell holds how dense its clouds are, how open the way is from them to each of the two brightest
+lights, and how open the sky is above them. Its coarser copies hold the same for a wider piece of the cloud. The squares
+lie on the planet's sphere, so they work on a small planet and from orbit too. `cloud_grid_build.wgsl` makes a sixteenth
+of the grid each frame, more while the camera or a light moves fast, and all of it when the clouds change. Its cost does
+not depend on how many clouds the view shows. `feature/tests/cloud_grid_gpu.rs` holds it to the density, from the ground,
+from orbit and on a planet a hundred times smaller than Earth.
+
+The march itself follows the light only through the billow around a point, in two steps, and reads the rest of the way
+from the grid. The networks are told of three pieces of the cloud ahead along the view ray (`CLOUD_AHEAD`), because
+droplets turn light only a little: most of what reaches the eye from a point comes from further along the ray.
+
+Each network answers at once for four kinds of droplet, from soot, which keeps half of the light at each turn, to
+water, which keeps 0.9999 of it (`CLOUD_ALBEDOS`). The colour of a cloud layer (`albedo`) is read between those for red,
+green and blue. A cloud of any colour therefore costs the same as a white one.
 
 `feature/src/shaders/cloud_light.wgsl` holds what the networks are asked, for the march and for their training alike.
-The networks are the generated files `cloud_sun_network.wgsl` (185 numbers) and `cloud_sky_network.wgsl` (82 numbers)
-beside it. Helio's `helio-network-fit` trains and writes them ("A small network in a shader" in Helio's
-`docs/custom-render-pass.md`). A change to the clouds' density, to their phase function or to `cloud_light.wgsl` makes
-the networks wrong, so fit them again after one. On a computer without a graphics card this takes about 25 minutes:
+The networks are the generated files `cloud_sun_network.wgsl` (244 numbers), `cloud_sky_network.wgsl` and
+`cloud_ground_network.wgsl` (124 numbers each) beside it. Helio's `helio-network-fit` trains and writes them ("A small
+network in a shader" in Helio's `docs/custom-render-pass.md`). A change to the clouds' density, to their phase function,
+to the grid or to `cloud_light.wgsl` makes the networks wrong, so fit them again after one. On a computer without a
+graphics card this takes about 25 minutes:
 
 ```bash
 just test-crate helio-pass-sky --test cloud_light_gpu -- --ignored
@@ -99,9 +119,8 @@ just test-crate helio-pass-sky --test cloud_light_gpu -- --ignored
 `feature/tests/cloud_light_gpu.rs` holds the networks to the path traced light at points of the clouds, and
 `feature/tests/cloud_trace_gpu.rs` holds the whole picture to it.
 
-The networks were fitted to one layer of clouds at the droplets' own colour, from 0.95 to 0.9999 of the light kept at
-each turn. The default clouds keep 0.99, which is darker than real droplets (about 0.9999). A cloud layer's `albedo`
-changes that.
+The networks were fitted to one layer of clouds whose droplets turn light as water's do. The grid follows the two
+brightest lights. For any other light, the share that reaches a cloud is estimated from how open the sky is above it.
 
 ## Rays that cross the clouds
 
