@@ -479,9 +479,10 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
 
 const SKY_CAPTURE_DIRECTIONS: u32 = 256u;
 const SKY_CAPTURE_A_FRAME: u32 = 32u;
-// Radians a capture ray stands for, for the noise's mips: about the clouds'
-// own scale seen overhead, well under the directions' spacing.
-const SKY_CAPTURE_ANGLE: f32 = 0.03;
+// Radians a capture ray stands for, for the noise's mips and the steps: half
+// the directions' spacing. The frame waits for the longest of these marches,
+// a low one, and finer steps would only make that longer.
+const SKY_CAPTURE_ANGLE: f32 = 0.08;
 // How much of a direction's new march it takes.
 const SKY_CAPTURE_BLEND: f32 = 0.25;
 

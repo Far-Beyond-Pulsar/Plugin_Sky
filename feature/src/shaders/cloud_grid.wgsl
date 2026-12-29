@@ -41,7 +41,7 @@ struct CloudLightGrid {
     // Towards each light; w: its place in `SkyFrame.directional_lights`, below
     // zero for none.
     lights: array<vec4<f32>, CLOUD_GRID_LIGHTS>,
-    // This frame's work: the first of its blocks (eight levels of a square) and
+    // This frame's work: the first of its blocks (half of eight levels of a square) and
     // how many, then the block the next frame goes on from.
     blocks: vec4<u32>,
 }
