@@ -151,8 +151,9 @@ pub fn deck_over(
     let mean = meso_share * meso_field(noise_mean, cells_mean) + groups_share * noise_mean;
     let spread = meso_share.powi(2) * 0.52 * whole + (groups_share * noise_spread).powi(2);
     let sigma = spread.max(1e-8).sqrt();
-    let share = (logit(coverage) + CLOUD_WEATHER_CONTRAST * planet.anomalies[deck.min(2)])
-        .clamp(-CLOUD_SHARE_LIMIT, CLOUD_SHARE_LIMIT);
+    let own = logit(coverage);
+    let limit = CLOUD_SHARE_LIMIT.max(own.abs());
+    let share = (own + CLOUD_WEATHER_CONTRAST * planet.anomalies[deck.min(2)]).clamp(-limit, limit);
     let s = CLOUD_EDGE * spread.sqrt();
     let x = 1.6 * (q - mean) / s + (sigma / s) * share;
     // The mean of `cover` over all that the field is, which is spread like a bell.
@@ -544,6 +545,31 @@ mod tests {
         assert!((was.cover - is.cover).abs() < 0.02, "{was:?} {is:?}");
         let far = over(&sky, &still, None, there);
         assert!((far.cover - was.cover).abs() > 1e-4, "{far:?}");
+    }
+
+    /// The weather leaves gaps in the clouds that it gathers, not in a sky that is
+    /// closed by itself, and a sky with next to no clouds stays that clear.
+    #[test]
+    fn a_closed_sky_has_no_gaps() {
+        let cover = |sky: AtmosphereRow| {
+            let ups = (0..1000).map(|i| {
+                let (z, a) = ((f64::from(i) + 0.5) / 500.0 - 1.0, f64::from(i) * 2.399_963);
+                let s = (1.0 - z * z).sqrt();
+                DVec3::new(s * a.cos(), z, s * a.sin())
+            });
+            ups.map(|up| over(&sky, &Carried::default(), None, up).cover)
+                .collect::<Vec<_>>()
+        };
+        let closed = cover(AtmosphereRow::venus());
+        let least = closed.iter().copied().fold(1.0, f32::min);
+        assert!(least > 0.8, "{least}");
+
+        let mut layer = crate::CloudLayer::cumulus();
+        layer.weather = crate::PlanetWeather::calm();
+        layer.coverage = 0.01;
+        let clear = cover(AtmosphereRow::earth().with_clouds(layer));
+        let mean = clear.iter().sum::<f32>() / clear.len() as f32;
+        assert!(mean < 0.03, "{mean}");
     }
 
     #[test]

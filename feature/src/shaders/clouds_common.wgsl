@@ -38,8 +38,9 @@ const CLOUD_DETAIL_TEXELS: f32 = 32.0;
 // How far the planet's weather moves the cover: logits per unit of its
 // anomaly.
 const CLOUD_WEATHER_CONTRAST: f32 = 2.0;
-// The regional share's logit stays within this: even the thickest deck
-// keeps lanes between its cells, the clearest high a few clouds.
+// The weather moves the regional share's logit no further than this: even its
+// thickest deck keeps lanes between its cells, its clearest high a few clouds.
+// Only a sky whose own cover is beyond it is closed, or as good as clear.
 const CLOUD_SHARE_LIMIT: f32 = 2.6;
 // How far the weather's regimes move the form away from the layer's.
 const CLOUD_REGIME_SPAN: f32 = 0.9;
@@ -383,7 +384,8 @@ fn cloud_weather_at(c: CloudLayerParams, anchor: vec3<f32>, footprint: f32) -> v
     // The share of sky the weather covers here, and the chance the local
     // field (its mean under the footprint, give or take what the footprint
     // hides) exceeds that share's quantile: the cover's logit.
-    let share = clamp(c.coverage_logit + CLOUD_WEATHER_CONTRAST * anomaly, -CLOUD_SHARE_LIMIT, CLOUD_SHARE_LIMIT);
+    let limit = max(CLOUD_SHARE_LIMIT, abs(c.coverage_logit));
+    let share = clamp(c.coverage_logit + CLOUD_WEATHER_CONTRAST * anomaly, -limit, limit);
     let s = sqrt(lost + CLOUD_EDGE * CLOUD_EDGE * spread);
     let cover = cloud_logistic(1.6 * (q - mean) / s + (sigma / s) * share);
     let kind = clamp(c.kind + (stands.r - 0.5) * CLOUD_REGIME_SPAN + (groups.r - f.x) * 0.6, 0.0, 1.0);
