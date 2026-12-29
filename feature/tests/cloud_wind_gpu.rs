@@ -4,17 +4,24 @@
 
 use helio_core::graph::ports::{Buffer, Io, Port, PortDecl};
 use helio_core::{PassContext, PortReads, RenderPass, Result as HelioResult};
-use helio_pass_sky::atmosphere::{SKY_LAYERS, SKY_LAYERS_PARAMS_BYTES};
+use helio_pass_sky::atmosphere::{SKY_LAYERS, SKY_LAYERS_SNIPPET, SKY_SNIPPET};
 use helio_pass_sky::AtmosphereRow;
 
 mod common;
 use common::{gpu, read, storage, sun, Frames};
 
+/// The groups' volume is turned from the clouds: turned back, their way is the
+/// wind's. It wraps at 1, and is far shorter.
 const KEEP: &str = "
-@group(0) @binding(0) var<storage, read> layers: array<vec4<f32>>;
+//!use frame_sky
+//!use sky_layers
+@group(0) @binding(0) var<storage, read> layers: SkyLayersFrame;
 @group(0) @binding(1) var<storage, read_write> kept: vec4<f32>;
 @compute @workgroup_size(1)
-fn keep() { kept = layers[AT]; }
+fn keep() {
+    let way = layers.cloud_groups_offset.xyz;
+    kept = vec4<f32>(transpose(CLOUD_TURN) * (way - round(way)), 0.0);
+}
 ";
 
 /// Keeps how far the clouds' groups have drifted, as the atmosphere's pass
@@ -69,8 +76,8 @@ fn drift(keeps_its_own: bool, wind: Option<f32>) -> Option<[f32; 2]> {
     row.cloud_wind = [0.0, 0.0, 10.0];
     row.cloud_own_wind = u32::from(keeps_its_own);
     let kept = storage(gpu, "kept", &[0; 16]);
-    let source = KEEP.replace("AT", &format!("{}u", SKY_LAYERS_PARAMS_BYTES / 16));
-    let module = helio_core::shader::module_with(&gpu.device, "Keep", &source, &[]);
+    let snippets = [SKY_SNIPPET, SKY_LAYERS_SNIPPET];
+    let module = helio_core::shader::module_with(&gpu.device, "Keep", KEEP, &snippets);
     let pipeline = wgpu::ComputePipelineDescriptor {
         label: Some("Keep"),
         layout: None,
@@ -99,8 +106,7 @@ fn drift(keeps_its_own: bool, wind: Option<f32>) -> Option<[f32; 2]> {
         frames.frame(|_| ());
     }
     let offset = read(gpu, &kept)[0];
-    // It wraps at 1; their way is far shorter.
-    Some([offset[0], offset[2]].map(|v| v - v.round()))
+    Some([offset[0], offset[2]].map(|v| if v.abs() < 1e-6 { 0.0 } else { v }))
 }
 
 #[test]
