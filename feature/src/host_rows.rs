@@ -59,6 +59,13 @@ pub struct AtmosphereComponent {
     /// Non-zero to use this atmosphere.
     #[gpu]
     pub enabled: u32,
+    /// The row's `cloud_decks` ([`crate::CloudDeck`]), one each.
+    #[gpu]
+    pub cloud_deck_1: [[f32; 4]; 3],
+    #[gpu]
+    pub cloud_deck_2: [[f32; 4]; 3],
+    #[gpu]
+    pub cloud_deck_3: [[f32; 4]; 3],
     /// Bottom of the cloud layer above the surface (km).
     #[gpu]
     pub cloud_bottom: f32,
@@ -101,7 +108,8 @@ pub struct AtmosphereComponent {
     /// are measured from.
     #[gpu]
     pub cloud_pole: [f32; 3],
-    /// How strongly the circulation bands the cover by latitude (0..1).
+    /// How strongly the circulation bands the cover by latitude: 1 as Earth does,
+    /// a gas giant 3 and more.
     #[gpu]
     pub cloud_circulation: f32,
     /// Circulation cells from the equator to each pole (Earth's three:

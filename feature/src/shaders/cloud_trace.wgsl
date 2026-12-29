@@ -89,7 +89,11 @@ struct TraceParams {
 @group(0) @binding(29) var frame_sampling_vec2: texture_2d_array<u32>;
 
 // Stored as the limit of a footprint that reaches the sky (km).
-const CLOUD_UNLIMITED: f32 = 60000.0;
+const CLOUD_UNLIMITED: f32 = 1e8;
+// How much of the sun's light a deck of thick white clouds gives back upwards.
+const CLOUD_DECK_GIVES: f32 = 0.7;
+// Farther than anything a ray reaches (km).
+const CLOUD_NOWHERE: f32 = 1e9;
 // Primary steps: at least, at most, and per layer thickness.
 override CLOUD_MIN_STEPS: f32 = 24.0;
 override CLOUD_MAX_STEPS: f32 = 96.0;
@@ -168,7 +172,7 @@ fn geometry_limit(depth: f32, ray_len: f32) -> f32 {
 // or additional sun illuminates the cloud volume with its own direction and
 // color/intensity.
 fn cloud_directional_radiance(
-    c: CloudLayerParams, x: vec3<f32>, at: CloudLightPoint, footprint: f32, view_ray: vec3<f32>,
+    c: CloudLayerParams, x: vec3<f32>, at: CloudLightPoint, footprint: f32, view_ray: vec3<f32>, fitted: bool,
 ) -> vec3<f32> {
     var direct = vec3<f32>(0.0);
     let r = length(x);
@@ -180,7 +184,7 @@ fn cloud_directional_radiance(
             sky_frame.params, transmittance_lut, lut_sampler, r, dot(x / r, toward_light));
         let cos_theta = dot(view_ray, toward_light);
         var scattered: vec3<f32>;
-        if CLOUD_FITTED_LIGHT {
+        if fitted {
             let sine = dot(x / r, toward_light);
             let od = cloud_sun_depth(c, x, at, footprint, toward_light, i, sine);
             scattered = cloud_sun_scattering_fitted(c, at, od, i, cos_theta, sine, dot(x / r, view_ray));
@@ -200,7 +204,7 @@ struct CloudTrace {
 
 // Irradiance / pi the planet's sunlit ground gives a surface facing down at
 // radius `r` under local up `up`: a flat Lambertian ground lit by each sun.
-fn cloud_ground_light(r: f32, up: vec3<f32>) -> vec3<f32> {
+fn cloud_ground_light(r: f32, up: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
     let p = sky_frame.params;
     var light = vec3<f32>(0.0);
     for (var i = 0u; i < sky_frame.directional_light_count.x; i++) {
@@ -210,7 +214,33 @@ fn cloud_ground_light(r: f32, up: vec3<f32>) -> vec3<f32> {
             * max(mu_s, 0.0) * sky_frame.directional_lights[base + 1u].rgb;
     }
     let above = max(r / p.bottom_radius, 1.0);
-    return light * p.ground_albedo / (SKY_PI * above * above);
+    return light * albedo / (SKY_PI * above * above);
+}
+
+// How much more light the decks under deck `c` give back than the ground they
+// hide: by how much of it each covers, the highest last.
+fn cloud_decks_under(c: CloudLayerParams) -> vec3<f32> {
+    let ground = sky_frame.params.ground_albedo;
+    var gives = ground;
+    var over = 0.0;
+    for (var n = 0u; n < CLOUD_MORE_DECKS; n++) {
+        // The next one up.
+        var next = c.inner;
+        var share = 0.0;
+        var albedo = vec3<f32>(0.0);
+        for (var k = 0u; k <= CLOUD_MORE_DECKS; k++) {
+            if k == c.deck || !cloud_deck_on(layers, k) { continue; }
+            let deck = cloud_deck_params(sky_frame.params, layers, k);
+            if deck.inner <= over || deck.inner >= next { continue; }
+            next = deck.inner;
+            share = cloud_logistic(deck.coverage_logit);
+            albedo = deck.albedo;
+        }
+        if share <= 0.0 { break; }
+        over = next;
+        gives = mix(gives, albedo * CLOUD_DECK_GIVES, share);
+    }
+    return gives - ground;
 }
 
 // The cirrus sheet seen along `d` (unit) from the eye, crossed `t` km away
@@ -240,28 +270,38 @@ fn trace_cirrus(c: CloudLayerParams, d: vec3<f32>, t: f32, footprint: f32) -> ve
     return vec4<f32>(source * opacity, 1.0 - opacity);
 }
 
-// The clouds along `d` as far as `limit`. `pixel_angle`: radians between
-// neighbouring rays, for the noise's mips. `on_screen`: `uv` is where the ray
-// crosses the view, and the air in front is the aerial volume's; else it is
-// integrated along the ray.
-fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angle: f32, on_screen: bool) -> CloudTrace {
-    var out: CloudTrace;
-    out.color = vec4<f32>(0.0);
-    out.front = limit;
-    let c = cloud_layer_params(sky_frame.params, layers);
+// What a ray has seen so far: the light, how much still gets through, and the
+// weights of how far the clouds are.
+struct CloudSeen {
+    radiance: vec3<f32>,
+    transmittance: f32,
+    depth_sum: f32,
+    weight_sum: f32,
+}
+
+// Something `t` km away before what is still to be seen: its light and what it
+// lets through.
+fn see_sheet(seen: ptr<function, CloudSeen>, sheet: vec4<f32>, t: f32) {
+    let weight = (*seen).transmittance * (1.0 - sheet.w);
+    (*seen).radiance += (*seen).transmittance * sheet.rgb;
+    (*seen).depth_sum += t * weight;
+    (*seen).weight_sum += weight;
+    (*seen).transmittance *= sheet.w;
+}
+
+// Deck `c` along `d` over `segment` (km), as far as `limit`, after what is
+// `seen`. A sky with more than one deck is lit by the networks, whose grid has
+// the light through all of them.
+fn march_deck(
+    seen: ptr<function, CloudSeen>, c: CloudLayerParams, segment: vec2<f32>, d: vec3<f32>, limit: f32, jitter: f32,
+    pixel_angle: f32,
+) {
+    let fitted = CLOUD_FITTED_LIGHT || c.among;
     let eye = sky_frame.eye.xyz;
-    let cirrus_t = cirrus_crossing(c, eye, d);
-    var cirrus = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    if c.cirrus > 0.0 && cirrus_t > 0.0 && cirrus_t < limit {
-        cirrus = trace_cirrus(c, d, cirrus_t, cirrus_t * pixel_angle);
-    }
-    let segment = cloud_layer_segment(c, eye, d);
     let thickness = 1.0 / c.inv_thickness;
     let t0 = segment.x;
-    let t1 = min(min(segment.y, limit), t0 + CLOUD_MAX_SPAN_THICKNESSES * thickness);
-    let marched = c.covered && t1 > t0;
-    if !marched && cirrus.w >= 1.0 { return out; }
-    let span = max(t1 - t0, 0.0);
+    let span = min(min(segment.y, limit), t0 + CLOUD_MAX_SPAN_THICKNESSES * thickness) - t0;
+    if span <= 0.0 { return; }
     // Voxel cells near enough to see take a step each at most.
     let per_cell = select(0.0, span / max(c.voxel, 1e-6), c.voxel > 0.0 && t0 * pixel_angle < c.voxel);
     // No finer than half the footprint of a pixel where the layer begins:
@@ -269,9 +309,9 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
     let resolved = ceil(span / max(0.5 * t0 * pixel_angle, 1e-4));
     let wanted = max(min(ceil(span * c.inv_thickness * CLOUD_STEPS_PER_THICKNESS), resolved), per_cell);
     let fewest = clamp(resolved, CLOUD_FEWEST_STEPS, CLOUD_MIN_STEPS);
-    let steps = select(0.0, clamp(wanted, fewest, CLOUD_MAX_STEPS), marched);
-    let dt = span / max(steps, 1.0);
-    // The sky's light on the layer, from its middle along the ray: above
+    let steps = clamp(wanted, fewest, CLOUD_MAX_STEPS);
+    let dt = span / steps;
+    // The sky's light on the deck, from its middle along the ray: above
     // (dimmed towards the base, under the cloud) and below (the ground's).
     let mid = d * (t0 + 0.5 * span);
     let up = normalize(eye + mid);
@@ -280,12 +320,9 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
     // below the horizon is black for surfaces (the table then holds none).
     var sky_below = sky_table_eval_clear(mid, -up);
     if sky_frame.directional_light_count.z != 0u {
-        sky_below += cloud_ground_light(length(eye + mid), up);
+        sky_below += cloud_ground_light(length(eye + mid), up, sky_frame.params.ground_albedo);
     }
-    var radiance = vec3<f32>(0.0);
-    var transmittance = 1.0;
-    var depth_sum = 0.0;
-    var weight_sum = 0.0;
+    if c.among { sky_below += cloud_ground_light(length(eye + mid), up, cloud_decks_under(c)); }
     // The weather, looked up every CLOUD_WEATHER_REUSE steps while those
     // steps lie within a texel of its finest noise (it changes over
     // kilometres, short steps over tens of metres), and in a line between two
@@ -331,15 +368,15 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
         let sigma = density * c.extinction;
         let h = h_x;
         var at: CloudLightPoint;
-        if CLOUD_FITTED_LIGHT {
+        if fitted {
             at = cloud_light_point(c, x, d, density, h, weather);
         } else {
             at.weather = weather;
         }
-        let direct = cloud_directional_radiance(c, x, at, footprint, d);
+        let direct = cloud_directional_radiance(c, x, at, footprint, d, fitted);
         // The sky's light above and the ground's below, as evenly spread.
         var sky: CloudSkyLight;
-        if CLOUD_FITTED_LIGHT {
+        if fitted {
             sky = cloud_sky_scattering_fitted(c, at, dot(x / r_x, d));
         } else {
             // In-scattering alike to all sides: half of each hemisphere's
@@ -349,29 +386,59 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
         let ambient = sky_above * sky.above + sky_below * sky.below + c.night_fill * mix(0.35, 1.0, h);
         let source = c.albedo * (direct + ambient) * sigma;
         let step_t = exp(-sigma * dt);
-        radiance += transmittance * source * (1.0 - step_t) / sigma;
-        let weight = transmittance * (1.0 - step_t);
-        depth_sum += t * weight;
-        weight_sum += weight;
-        transmittance *= step_t;
-        if transmittance < 0.01 { break; }
+        (*seen).radiance += (*seen).transmittance * source * (1.0 - step_t) / sigma;
+        let weight = (*seen).transmittance * (1.0 - step_t);
+        (*seen).depth_sum += t * weight;
+        (*seen).weight_sum += weight;
+        (*seen).transmittance *= step_t;
+        if (*seen).transmittance < 0.01 { break; }
     }
-    // The cirrus, in front of the layer or behind it.
-    if cirrus.w < 1.0 {
-        let weight = 1.0 - cirrus.w;
-        if cirrus_t < t0 || !marched {
-            radiance = cirrus.rgb + cirrus.w * radiance;
-            depth_sum = depth_sum * cirrus.w + cirrus_t * weight;
-            weight_sum = weight_sum * cirrus.w + weight;
-        } else {
-            radiance += transmittance * cirrus.rgb;
-            depth_sum += transmittance * weight * cirrus_t;
-            weight_sum += transmittance * weight;
+}
+
+// The clouds along `d` as far as `limit`. `pixel_angle`: radians between
+// neighbouring rays, for the noise's mips. `on_screen`: `uv` is where the ray
+// crosses the view, and the air in front is the aerial volume's; else it is
+// integrated along the ray.
+//
+// The decks one after the other, the nearest first. Where two overlap, what
+// gets through both is exact, and the nearer one's light is taken whole before
+// the other's.
+fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angle: f32, on_screen: bool) -> CloudTrace {
+    var out: CloudTrace;
+    out.color = vec4<f32>(0.0);
+    out.front = limit;
+    let eye = sky_frame.eye.xyz;
+    let layer = cloud_layer_params(sky_frame.params, layers);
+    var seen = CloudSeen(vec3<f32>(0.0), 1.0, 0.0, 0.0);
+    let cirrus_t = cirrus_crossing(layer, eye, d);
+    var cirrus = layer.cirrus > 0.0 && cirrus_t > 0.0 && cirrus_t < limit;
+    // Where each deck begins along the ray: past the limit, none.
+    var begins = array<f32, 4>(CLOUD_NOWHERE, CLOUD_NOWHERE, CLOUD_NOWHERE, CLOUD_NOWHERE);
+    for (var k = 0u; k <= CLOUD_MORE_DECKS; k++) {
+        if !cloud_deck_on(layers, k) { continue; }
+        let segment = cloud_layer_segment(cloud_deck_params(sky_frame.params, layers, k), eye, d);
+        if min(segment.y, limit) > segment.x { begins[k] = segment.x; }
+    }
+    for (var n = 0u; n <= CLOUD_MORE_DECKS; n++) {
+        var k = 0u;
+        for (var other = 1u; other <= CLOUD_MORE_DECKS; other++) {
+            if begins[other] < begins[k] { k = other; }
         }
-        transmittance *= cirrus.w;
+        if begins[k] >= CLOUD_NOWHERE { break; }
+        if cirrus && cirrus_t < begins[k] {
+            see_sheet(&seen, trace_cirrus(layer, d, cirrus_t, cirrus_t * pixel_angle), cirrus_t);
+            cirrus = false;
+        }
+        begins[k] = CLOUD_NOWHERE;
+        let c = cloud_deck_params(sky_frame.params, layers, k);
+        march_deck(&seen, c, cloud_layer_segment(c, eye, d), d, limit, jitter, pixel_angle);
+        if seen.transmittance < 0.01 { break; }
     }
-    if weight_sum <= 0.0 { return out; }
-    out.front = depth_sum / weight_sum;
+    if cirrus {
+        see_sheet(&seen, trace_cirrus(layer, d, cirrus_t, cirrus_t * pixel_angle), cirrus_t);
+    }
+    if seen.weight_sum <= 0.0 { return out; }
+    out.front = seen.depth_sum / seen.weight_sum;
     // The air between the eye and the clouds' front.
     var air_radiance: vec3<f32>;
     var air_transmittance: f32;
@@ -395,7 +462,7 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
         air_radiance = aerial.rgb;
         air_transmittance = aerial.a;
     }
-    out.color = vec4<f32>(radiance * air_transmittance + air_radiance * (1.0 - transmittance), 1.0 - transmittance);
+    out.color = vec4<f32>(seen.radiance * air_transmittance + air_radiance * (1.0 - seen.transmittance), 1.0 - seen.transmittance);
     return out;
 }
 
@@ -464,11 +531,10 @@ fn sky_capture_trace(@builtin(local_invocation_index) lane: u32) {
     // next one's side of the sky far from it.
     let first = lane * turns;
     let i = first + (turn + 3u * lane) % turns;
-    let c = cloud_layer_params(sky_frame.params, layers);
-    // Above the layer the clouds lie under the eye: nothing to add to the
+    // Above the clouds they lie under the eye: nothing to add to the
     // sky over it.
     if sky_has_clouds(sky_frame.planet, layers)
-        && length(sky_frame.eye.xyz) < c.inner + 1.0 / c.inv_thickness {
+        && length(sky_frame.eye.xyz) < cloud_decks_span(sky_frame.params, layers).y {
         if sky_capture[i].w == 0.0 {
             for (var k = first; k < first + turns; k++) { sky_capture_march(k); }
         } else {

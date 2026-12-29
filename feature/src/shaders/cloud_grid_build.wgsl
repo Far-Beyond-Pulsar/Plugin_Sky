@@ -53,6 +53,10 @@ const CLOUD_GRID_TURN: f32 = 5e-4;
 const CLOUD_GRID_LIGHT_STEPS: u32 = 12u;
 const CLOUD_GRID_SKY_STEPS: u32 = 5u;
 const CLOUD_GRID_SLANT: f32 = 0.15;
+// Steps through each other deck on the way.
+const CLOUD_GRID_DECK_STEPS: u32 = 4u;
+// Whether the clouds of a sky with one deck are lit by the grid too.
+override CLOUD_FITTED_LIGHT: bool = false;
 
 fn packed(d: vec2<f32>) -> vec4<f32> {
     let whole = clamp(d, vec2<f32>(0.0), vec2<f32>(1.0)) * 255.0;
@@ -72,17 +76,19 @@ fn ring_cell(wanted: f32, has: f32) -> f32 {
 fn cloud_grid_resolve() {
     args = vec4<u32>(0u);
     let c = cloud_layer_params(frame.params, layers);
-    if !sky_has_clouds(frame.planet, layers) || !c.covered {
+    let decks = select(0u, sky_decks(layers), sky_has_clouds(frame.planet, layers));
+    if decks == 0u || (decks == 1u && !CLOUD_FITTED_LIGHT) {
         cloud_light_grid.up.w = 0.0;
         return;
     }
     let eye = frame.eye.xyz;
     let r = length(eye);
     let u = eye / r;
-    var all = plan.rebuilt != 0u || cloud_light_grid.up.w != c.inner;
+    let top = cloud_decks_span(frame.params, layers).y;
+    var all = plan.rebuilt != 0u || cloud_light_grid.up.w != c.map_radius;
     if all || dot(u, cloud_light_grid.up.xyz) < CLOUD_GRID_ROAM {
         let east = normalize(cross(u, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(u.z) > 0.9)));
-        cloud_light_grid.up = vec4<f32>(u, c.inner);
+        cloud_light_grid.up = vec4<f32>(u, c.map_radius);
         cloud_light_grid.east = vec4<f32>(east, 0.0);
         cloud_light_grid.north = vec4<f32>(cross(u, east), 0.0);
         all = true;
@@ -92,10 +98,10 @@ fn cloud_grid_resolve() {
     // looks down on, the last out to the horizon of the layer's top.
     let place = cloud_grid_place(c, eye).xy;
     let half = 0.5 * CLOUD_GRID_SIDE;
-    let near = max(CLOUD_GRID_NEAR / c.inv_thickness, r - c.outer) / half;
+    let near = max(CLOUD_GRID_NEAR / c.inv_thickness, r - top) / half;
     let horizon = sqrt(max(r * r - c.planet_radius * c.planet_radius, 0.0))
-        + sqrt(max(c.outer * c.outer - c.planet_radius * c.planet_radius, 0.0));
-    let far = max(min(horizon / CLOUD_GRID_FADE.y, 2.0 * c.inner) / half, near);
+        + sqrt(max(top * top - c.planet_radius * c.planet_radius, 0.0));
+    let far = max(min(horizon / CLOUD_GRID_FADE.y, 2.0 * c.map_radius) / half, near);
     var first = CLOUD_GRID_BLOCKS;
     var end = 0u;
     var moved = 0.0;
@@ -180,11 +186,27 @@ fn cell_place(ring: u32, at: vec2<u32>) -> vec2<f32> {
     return (cell + 0.5) * r.z;
 }
 
+// The deck that has level `level` of the grid.
+fn level_deck(level: u32) -> CloudLayerParams {
+    let at = f32(level % u32(CLOUD_GRID_LEVELS));
+    for (var k = 0u; k < CLOUD_MORE_DECKS; k++) {
+        if !cloud_deck_on(layers, k) { continue; }
+        let c = cloud_deck_params(frame.params, layers, k);
+        if at < c.grid_first + c.grid_levels { return c; }
+    }
+    return cloud_deck_params(frame.params, layers, CLOUD_MORE_DECKS);
+}
+
+// The height of level `level` in deck `c`.
+fn level_height(c: CloudLayerParams, level: u32) -> f32 {
+    return (f32(level % u32(CLOUD_GRID_LEVELS)) + 0.5 - c.grid_first) / c.grid_levels;
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn cloud_grid_columns(@builtin(global_invocation_id) id: vec3<u32>) {
-    let c = cloud_layer_params(frame.params, layers);
+    let c = level_deck(block_level(id.z));
     let ring = block_level(id.z) / u32(CLOUD_GRID_LEVELS);
-    textureStore(weather_out, id.xy, ring, vec4<f32>(column_weather(c, ring, id.xy), 0.0));
+    textureStore(weather_out, id.xy, cloud_grid_square(ring, c.deck), vec4<f32>(column_weather(c, ring, id.xy), 0.0));
 }
 
 // The weather over column `at` of square `ring`.
@@ -199,15 +221,15 @@ fn cloud_grid_density(
     @builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>,
     @builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) group: vec3<u32>,
 ) {
-    let c = cloud_layer_params(frame.params, layers);
     let from_level = block_level(id.z);
+    let c = level_deck(from_level);
     let ring = from_level / u32(CLOUD_GRID_LEVELS);
     let up = cloud_grid_up(c, cell_place(ring, id.xy)).xyz;
     let weather = column_weather(c, ring, id.xy);
     let footprint = cloud_light_grid.rings[ring].z;
     for (var k = 0u; k < CLOUD_GRID_BLOCK; k++) {
         let level = from_level + k;
-        let h = (f32(level % u32(CLOUD_GRID_LEVELS)) + 0.5) / CLOUD_GRID_LEVELS;
+        let h = level_height(c, level);
         let x = up * (c.inner + h / c.inv_thickness);
         let d = cloud_densities_under(c, x, h, weather, footprint, true);
         cells[cell_index(0u, vec3<u32>(local.xy, k))] = vec4<f32>(d, 0.0, 0.0);
@@ -248,11 +270,33 @@ fn depth_along(c: CloudLayerParams, x: vec3<f32>, toward: vec3<f32>, way: f32, c
         let to = way * part * part;
         let step = to - travelled;
         let place = cloud_grid_place(c, x + toward * (travelled + 0.5 * step));
-        let d = unpacked(cloud_grid_at(density, place, 0.3 * step));
+        let d = unpacked(cloud_grid_at(density, c, place, 0.3 * step));
         sum += mix(d.x, d.y, clamp((own - travelled) / step, 0.0, 1.0)) * step;
         travelled = to;
     }
     return sum * c.extinction;
+}
+
+// The optical depth from `x` along `toward` through the sky's other decks than `c`:
+// how much of the way is in each (as far as CLOUD_GRID_SLANT), by their cells' mean.
+fn depth_of_others(c: CloudLayerParams, x: vec3<f32>, toward: vec3<f32>) -> f32 {
+    var depth = 0.0;
+    if !c.among { return depth; }
+    for (var k = 0u; k <= CLOUD_MORE_DECKS; k++) {
+        if k == c.deck || !cloud_deck_on(layers, k) { continue; }
+        let other = cloud_deck_params(frame.params, layers, k);
+        let way = cloud_layer_segment(other, x, toward);
+        let long = min(way.y - way.x, 1.0 / (other.inv_thickness * CLOUD_GRID_SLANT));
+        if long <= 0.0 { continue; }
+        let step = long / f32(CLOUD_GRID_DECK_STEPS);
+        var sum = 0.0;
+        for (var j = 0u; j < CLOUD_GRID_DECK_STEPS; j++) {
+            let place = cloud_grid_place(other, x + toward * (way.x + (f32(j) + 0.5) * step));
+            sum += unpacked(cloud_grid_at(density, other, place, step)).x;
+        }
+        depth += sum * step * other.extinction;
+    }
+    return depth;
 }
 
 // The light of the cell at height `h` of a column that stands along `up`, whose
@@ -265,9 +309,9 @@ fn cell_light(c: CloudLayerParams, up: vec3<f32>, h: f32, own: f32) -> vec4<f32>
         if light.w < 0.0 { continue; }
         let sine = dot(up, light.xyz);
         let way = select(h, 1.0 - h, sine > 0.0) / (c.inv_thickness * max(abs(sine), CLOUD_GRID_SLANT));
-        out[1u + i] = cloud_open(depth_along(c, x, light.xyz, way, CLOUD_GRID_LIGHT_STEPS));
+        out[1u + i] = cloud_open(depth_along(c, x, light.xyz, way, CLOUD_GRID_LIGHT_STEPS) + depth_of_others(c, x, light.xyz));
     }
-    out.w = cloud_open(depth_along(c, x, up, (1.0 - h) / c.inv_thickness, CLOUD_GRID_SKY_STEPS));
+    out.w = cloud_open(depth_along(c, x, up, (1.0 - h) / c.inv_thickness, CLOUD_GRID_SKY_STEPS) + depth_of_others(c, x, up));
     return out;
 }
 
@@ -276,12 +320,12 @@ fn cloud_grid_light(
     @builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>,
     @builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) group: vec3<u32>,
 ) {
-    let c = cloud_layer_params(frame.params, layers);
     let from_level = block_level(id.z);
+    let c = level_deck(from_level);
     let up = cloud_grid_up(c, cell_place(from_level / u32(CLOUD_GRID_LEVELS), id.xy));
     for (var k = 0u; k < CLOUD_GRID_BLOCK; k++) {
         let at = vec3<u32>(id.xy, from_level + k);
-        let h = (f32(at.z % u32(CLOUD_GRID_LEVELS)) + 0.5) / CLOUD_GRID_LEVELS;
+        let h = level_height(c, at.z);
         var light = vec4<f32>(0.0, 1.0, 1.0, 1.0);
         if up.w > 0.0 { light = cell_light(c, up.xyz, h, unpacked(textureLoad(density, at, 0)).y); }
         cells[cell_index(0u, vec3<u32>(local.xy, k))] = light;

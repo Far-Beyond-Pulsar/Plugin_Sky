@@ -6,7 +6,29 @@
 // these); only the sky's passes read them (`helio_pass_sky::SKY_LAYERS`,
 // `//!use sky_layers`).
 
+// One more deck of clouds (`helio_pass_sky::CloudDeck`), over or under the cloud
+// layer: another substance that condenses at another height. Its weather and
+// the sizes of its cells and groups are the layer's. None where `top` is not
+// over `bottom`.
+struct CloudDeck {
+    // Above the surface (km).
+    bottom: f32,
+    top: f32,
+    coverage: f32,
+    kind: f32,
+    albedo: vec3<f32>,
+    extinction: f32,
+    shape_scale: f32,
+    erosion: f32,
+    pad0: f32,
+    pad1: f32,
+}
+
+// The most decks beside the layer.
+const CLOUD_MORE_DECKS: u32 = 3u;
+
 struct SkyLayers {
+    cloud_decks: array<CloudDeck, CLOUD_MORE_DECKS>,
     // The cloud layer (`CloudLayer`): band above the surface (km), mean
     // coverage and form, extinction (per km), cumulus group / billow /
     // wisp sizes (km), wind (world m/s), albedo, erosion; then the planet's
@@ -132,6 +154,9 @@ struct SkyLayersFrame {
     cloud_meso_fine_offset: vec4<f32>,
     cloud_shape_offset: vec4<f32>,
     cloud_detail_offset: vec4<f32>,
+    // The same of each deck's billows and wisps.
+    cloud_deck_shape_offsets: array<vec4<f32>, CLOUD_MORE_DECKS>,
+    cloud_deck_detail_offsets: array<vec4<f32>, CLOUD_MORE_DECKS>,
     // x: how dark the lights leave the sky, 0 in daylight to 1 in the dark
     // (`resolve` folds every directional light into it, once a frame): the
     // stars, the panorama and the clouds' night light fade by it. y: how much
@@ -299,8 +324,22 @@ struct CloudChanges {
 // taking the whole frame by value fails to link on Adreno drivers).
 fn sky_has_clouds(planet: vec4<f32>, layers: SkyLayersFrame) -> bool {
     return planet.w > 0.5 && layers.params.clouds_enabled != 0u
-        && (layers.params.cloud_coverage > 0.0 || layers.params.cloud_cirrus > 0.0)
-        && layers.params.cloud_extinction > 0.0 && layers.params.cloud_top > layers.params.cloud_bottom;
+        && (layers.params.cloud_cirrus > 0.0 || sky_decks(layers) > 0u);
+}
+
+// Whether the sky has deck `deck`: 0 the cloud layer, then `SkyLayers.cloud_decks`.
+fn cloud_deck_on(layers: SkyLayersFrame, deck: u32) -> bool {
+    let own = layers.params;
+    if deck == 0u { return own.cloud_coverage > 0.0 && own.cloud_extinction > 0.0 && own.cloud_top > own.cloud_bottom; }
+    let more = own.cloud_decks[deck - 1u];
+    return more.coverage > 0.0 && more.extinction > 0.0 && more.top > more.bottom;
+}
+
+// How many decks of clouds the sky has.
+fn sky_decks(layers: SkyLayersFrame) -> u32 {
+    var count = 0u;
+    for (var k = 0u; k <= CLOUD_MORE_DECKS; k++) { count += u32(cloud_deck_on(layers, k)); }
+    return count;
 }
 
 // The period the planet's weather evolves over (s): its systems' lives and
@@ -315,6 +354,11 @@ const CLOUD_MESO_RATIO: f32 = 1.618034;
 // The wisps' volume spans this many detail scales, so its repeat holds
 // 8^3 of the widest wisps.
 const CLOUD_DETAIL_TILE: f32 = 4.0;
+// The size of a deck's wisps (km): to its billows as the layer's are to its own.
+fn cloud_deck_wisps(own: SkyLayers, deck: CloudDeck) -> f32 {
+    return own.cloud_detail_scale * deck.shape_scale / max(own.cloud_shape_scale, 1e-3);
+}
+
 // How the groups', the billows' and the wisps' volumes are turned from the
 // layer: seen from above, a volume lying along it shows as rows of the same
 // clouds, and one of few cells as a weave over their tops.

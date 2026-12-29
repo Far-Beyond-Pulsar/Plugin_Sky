@@ -15,7 +15,8 @@ pub const ATMOSPHERE_SOURCES_BUFFER: &str = "atmosphere_sources";
 /// owner), Rayleigh and Mie scattering, Mie and ozone absorption (`media`),
 /// ground albedo and ozone width (`ground`), and planet and atmosphere
 /// radii, sun size and enabled flag (`shell`; `enabled` 0 when the authored
-/// component is disabled), the cloud layer (`clouds`) and its weather
+/// component is disabled), the other decks of clouds (`deck_1` to `deck_3`), the cloud
+/// layer (`clouds`) and its weather
 /// (`weather`), followed by the night-sky controls (`night`), the aerial
 /// density (`air`), the sun and the sky's turn (`sun_and_turn`), and the
 /// shooting stars' style and the constellation lines (`meteors_and_lines`).
@@ -33,6 +34,12 @@ pub struct AtmosphereSourceRow {
     pub ground: [f32; 4],
     #[gpu]
     pub shell: [f32; 4],
+    #[gpu]
+    pub deck_1: [[f32; 4]; 3],
+    #[gpu]
+    pub deck_2: [[f32; 4]; 3],
+    #[gpu]
+    pub deck_3: [[f32; 4]; 3],
     #[gpu]
     pub clouds: [f32; 16],
     #[gpu]
@@ -265,8 +272,8 @@ mod tests {
 
     #[test]
     fn rows_have_the_documented_word_counts() {
-        assert_eq!(std::mem::size_of::<AtmosphereSourceRow>(), 96 * 4);
-        assert_eq!(std::mem::size_of::<helio_pass_sky::AtmosphereRow>(), 96 * 4);
+        assert_eq!(std::mem::size_of::<AtmosphereSourceRow>(), 132 * 4);
+        assert_eq!(std::mem::size_of::<helio_pass_sky::AtmosphereRow>(), 132 * 4);
         assert_eq!(
             std::mem::size_of::<AtmosphereSourceRow>() as u64,
             helio_pass_sky::scene_rows::ATMOSPHERE_SOURCE_ROW_BYTES

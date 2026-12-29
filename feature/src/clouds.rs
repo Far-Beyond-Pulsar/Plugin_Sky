@@ -379,7 +379,7 @@ pub(crate) fn compute_pipeline(
 }
 
 /// [`compute_pipeline`] with the module's overrides set to `constants`.
-fn compute_pipeline_with(
+pub(crate) fn compute_pipeline_with(
     device: &wgpu::Device,
     module: &wgpu::ShaderModule,
     layout: &wgpu::BindGroupLayout,
@@ -516,7 +516,7 @@ pub(crate) struct CloudVolumes {
     changes: Changes,
     shadow: [Dispatch; 2],
     /// The grid, made where networks light the clouds.
-    light_grid: (bool, LightGrid),
+    light_grid: LightGrid,
     sky_light: SkyLight,
 }
 
@@ -953,6 +953,7 @@ impl CloudVolumes {
                 shape: &shape,
                 detail: &detail,
             },
+            drawing.lighting == CloudLighting::Network,
         );
         let read_only = wgpu::BufferBindingType::Storage { read_only: true };
         let light_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1040,7 +1041,7 @@ impl CloudVolumes {
             frames: 0,
             changes,
             shadow,
-            light_grid: (drawing.lighting == CloudLighting::Network, light_grid),
+            light_grid,
             sky_light,
         }
     }
@@ -1137,9 +1138,7 @@ impl CloudVolumes {
         for dispatch in &self.shadow {
             run(steps, dispatch);
         }
-        if let (true, grid) = &self.light_grid {
-            grid.record(steps);
-        }
+        self.light_grid.record(steps);
         if self.sky_light.on {
             run(steps, &self.sky_light.trace);
         }
@@ -1169,9 +1168,9 @@ impl CloudVolumes {
         ports.publish_view(io.shape, &self.shape);
         ports.publish_view(io.detail, &self.detail);
         ports.publish_buffer(io.changes, &self.changes.list);
-        ports.publish_view(io.light, &self.light_grid.1.light);
-        ports.publish_buffer(io.light_grid, &self.light_grid.1.grid);
-        ports.publish_view(io.light_weather, &self.light_grid.1.weather);
+        ports.publish_view(io.light, &self.light_grid.light);
+        ports.publish_buffer(io.light_grid, &self.light_grid.grid);
+        ports.publish_view(io.light_weather, &self.light_grid.weather);
     }
 }
 

@@ -334,6 +334,14 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     layers.cloud_shape_offset = vec4<f32>(fract(layers.cloud_shape_offset.xyz - CLOUD_TURN * (drift / max(own.cloud_shape_scale, 1e-3))), 0.0);
     layers.cloud_detail_offset = vec4<f32>(fract(layers.cloud_detail_offset.xyz
         - CLOUD_TURN * (drift / (CLOUD_DETAIL_TILE * max(own.cloud_detail_scale, 1e-3)))), 0.0);
+    for (var i = 0u; i < CLOUD_MORE_DECKS; i++) {
+        let deck = own.cloud_decks[i];
+        let blown = CLOUD_TURN * drift;
+        layers.cloud_deck_shape_offsets[i] = vec4<f32>(
+            fract(layers.cloud_deck_shape_offsets[i].xyz - blown / max(deck.shape_scale, 1e-3)), 0.0);
+        layers.cloud_deck_detail_offsets[i] = vec4<f32>(fract(layers.cloud_deck_detail_offsets[i].xyz
+            - blown / (CLOUD_DETAIL_TILE * max(cloud_deck_wisps(own, deck), 1e-3))), 0.0);
+    }
 }
 
 // The ground slows the wind near it. Where clouds are it blows several times

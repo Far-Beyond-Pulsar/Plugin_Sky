@@ -11,13 +11,32 @@ const TRUTH_BOUNCES: u32 = 4096u;
 const TRUTH_SURE: u32 = 4u;
 
 var<private> draws: u32;
+// The decks of clouds light walks through, how many they are, the radii they lie
+// between (km), and how much light the droplets of each keep.
+var<private> truth_decks: array<CloudLayerParams, 4>;
+var<private> truth_count: u32;
+var<private> truth_span: vec2<f32>;
+var<private> truth_keeps: array<vec4<f32>, 4>;
+// The deck of the droplet a walk met last.
+var<private> truth_met: u32;
+
+// Light walks through every deck of the sky.
+fn truth_sky() {
+    truth_count = 0u;
+    for (var k = 0u; k <= CLOUD_MORE_DECKS; k++) {
+        if !cloud_deck_on(layers, k) { continue; }
+        let deck = cloud_deck_params(sky_frame.params, layers, k);
+        truth_decks[truth_count] = deck;
+        truth_keeps[truth_count] = deck.albedo.xyzz;
+        truth_count++;
+    }
+    truth_span = cloud_decks_span(sky_frame.params, layers);
+}
 
 fn draw() -> f32 {
     draws = frame_hash(draws);
     return frame_unit(frame_hash(draws ^ 0x5bd1e995u));
 }
-
-fn truth_height(p: vec3<f32>) -> f32 { return (length(p) - clouds.inner) * clouds.inv_thickness; }
 
 fn truth_turned(dir: vec3<f32>, cosine: f32) -> vec3<f32> {
     let side = normalize(cross(dir, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(dir.y) > 0.9)));
@@ -36,20 +55,29 @@ fn truth_scattered(dir: vec3<f32>) -> vec3<f32> {
 // xyz, and w 0; or how it leaves, w 1 to the sky, 2 to the ground.
 fn truth_walk(from_p: vec3<f32>, dir: vec3<f32>, far: f32) -> vec4<f32> {
     var p = from_p;
+    var most = 0.0;
+    for (var k = 0u; k < truth_count; k++) { most += truth_decks[k].extinction; }
     for (var i = 0u; i < 65536u; i++) {
-        let h = truth_height(p);
+        let r = length(p);
         let rises = dot(p, dir) > 0.0;
-        if h >= 1.0 && rises { return vec4<f32>(p, 1.0); }
-        if h <= 0.0 && !rises { return vec4<f32>(p, 2.0); }
+        if r >= truth_span.y && rises { return vec4<f32>(p, 1.0); }
+        if r <= truth_span.x && !rises { return vec4<f32>(p, 2.0); }
         if max(abs(p.x), abs(p.z)) > far { return vec4<f32>(p, select(2.0, 1.0, rises)); }
-        p -= dir * (log(1.0 - draw()) / clouds.extinction);
-        if draw() < cloud_density(clouds, p, 0.0, true).density { return vec4<f32>(p, 0.0); }
+        p -= dir * (log(1.0 - draw()) / most);
+        var left = draw() * most;
+        for (var k = 0u; k < truth_count; k++) {
+            left -= truth_decks[k].extinction * cloud_density(truth_decks[k], p, 0.0, true).density;
+            if left < 0.0 {
+                truth_met = k;
+                return vec4<f32>(p, 0.0);
+            }
+        }
     }
     return vec4<f32>(p, 1.0);
 }
 
 // What reaches the eye along `view` from the droplets at `p`, per unit of the
-// light each gets, by TRUTH_PATHS paths and four `albedos`.
+// light each gets, by `paths` paths, for four albedos (`truth_keeps`).
 struct TruthLight {
     // Of the sun's irradiance: how much of the paths' starts it reaches, and
     // what is scattered more than once.
@@ -60,7 +88,7 @@ struct TruthLight {
     ground: vec4<f32>,
 }
 
-fn truth_light(p: vec3<f32>, view: vec3<f32>, toward_sun: vec3<f32>, albedos: vec4<f32>, paths: u32) -> TruthLight {
+fn truth_light(p: vec3<f32>, view: vec3<f32>, toward_sun: vec3<f32>, paths: u32) -> TruthLight {
     var got = TruthLight(0.0, vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
     for (var path = 0u; path < paths; path++) {
         got.lit += f32(truth_walk(p, toward_sun, TRUTH_FAR).w == 1.0);
@@ -73,7 +101,7 @@ fn truth_light(p: vec3<f32>, view: vec3<f32>, toward_sun: vec3<f32>, albedos: ve
             if walked.w == 1.0 { got.sky += kept; break; }
             if walked.w == 2.0 { got.ground += kept; break; }
             q = walked.xyz;
-            kept *= albedos;
+            kept *= truth_keeps[truth_met];
             let sure = bounce < TRUTH_SURE;
             if sure || draw() < 0.25 {
                 if truth_walk(q, toward_sun, TRUTH_FAR).w == 1.0 {

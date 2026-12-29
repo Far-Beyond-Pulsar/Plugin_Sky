@@ -69,12 +69,15 @@ struct CloudLightPoint {
     ahead: array<vec4<f32>, 3>,
 }
 
-// The grid `ahead` km from `x` along `view`, over `width` km: over the layer
+// The grid `ahead` km from `x` along `view`, over `width` km: over the deck
 // open to all light, and under it to none.
 fn cloud_grid_ahead(c: CloudLayerParams, x: vec3<f32>, view: vec3<f32>, ahead: f32, width: f32) -> vec4<f32> {
     let place = cloud_grid_place(c, x + view * ahead);
-    let within = cloud_grid_at(cloud_light, place, width);
-    return select(within, vec4<f32>(0.0, vec3<f32>(step(1.0, place.z))), place.z >= 1.0 || place.z <= 0.0);
+    let within = cloud_grid_at(cloud_light, c, place, width);
+    if place.z > 0.0 && place.z < 1.0 { return within; }
+    // Under other decks, as open as the deck's top is.
+    let over = select(vec3<f32>(1.0), within.yzw, c.among);
+    return vec4<f32>(0.0, select(vec3<f32>(0.0), over, place.z >= 1.0));
 }
 
 // The point at `x`, seen along `view`.
@@ -111,7 +114,7 @@ fn cloud_sun_depth(
     // all the way none would ever end.
     let end = x + toward_light * way;
     let beyond = cloud_grid_place(c, end);
-    let ahead = cloud_grid_weather(cloud_light_weather, beyond);
+    let ahead = cloud_grid_weather(cloud_light_weather, c, beyond);
     var travelled = 0.0;
     var near = 0.0;
     for (var j = 1u; j <= count; j++) {
@@ -125,8 +128,8 @@ fn cloud_sun_depth(
         travelled = to;
     }
     near *= c.extinction;
-    if beyond.z >= 1.0 || beyond.z <= 0.0 { return near; }
-    return near + cloud_open_depth(cloud_grid_open(cloud_grid_at(cloud_light, beyond, 0.0), light, sine));
+    if (beyond.z >= 1.0 && !c.among) || beyond.z <= 0.0 { return near; }
+    return near + cloud_open_depth(cloud_grid_open(cloud_grid_at(cloud_light, c, beyond, 0.0), light, sine));
 }
 
 // The layer's optical depth from its bottom to its top at full density.

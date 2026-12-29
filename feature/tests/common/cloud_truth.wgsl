@@ -14,6 +14,8 @@ const TRUTH_NEAR: f32 = 6.0;
 @compute @workgroup_size(64)
 fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
     clouds = cloud_layer_params(sky_frame.params, layers);
+    truth_sky();
+    truth_keeps[0] = CLOUD_ALBEDOS;
     let point = id.y * 64u + id.x;
     let row = point * TRUTH_ROWS;
     for (var k = 0u; k < TRUTH_ROWS; k++) { depth[row + k] = vec4<f32>(0.0); }
@@ -55,8 +57,8 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var k = 0u; k < 3u; k++) { depth[row + 4u + k] = sky[k]; }
 
     // By halves, whose difference is the paths' noise.
-    var light = truth_light(p, view, toward_sun, CLOUD_ALBEDOS, TRUTH_PATHS / 2u);
-    let other = truth_light(p, view, toward_sun, CLOUD_ALBEDOS, TRUTH_PATHS / 2u);
+    var light = truth_light(p, view, toward_sun, TRUTH_PATHS / 2u);
+    let other = truth_light(p, view, toward_sun, TRUTH_PATHS / 2u);
     let noise = 0.5 * abs(light.sun.w - other.sun.w);
     light.lit = 0.5 * (light.lit + other.lit);
     light.sun = 0.5 * (light.sun + other.sun);

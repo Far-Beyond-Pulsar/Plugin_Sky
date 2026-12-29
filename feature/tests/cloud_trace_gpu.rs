@@ -10,7 +10,8 @@ use helio_frame_api::rays::stream::SceneRay;
 use helio_light_api::DirectionalLight;
 use helio_pass_sky::clouds::{ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH};
 use helio_pass_sky::{
-    AtmosphereRow, CloudDrawing, CloudLayer, CloudLighting, CloudTracePass, PlanetWeather,
+    AtmosphereRow, CloudDeck, CloudDrawing, CloudLayer, CloudLighting, CloudTracePass,
+    PlanetWeather,
 };
 
 mod common;
@@ -324,6 +325,77 @@ fn the_side_of_a_cloud_shows_no_steps() {
     }
 }
 
+/// How far the clouds of `row` lit by `sun` alone are from the same path traced, as a share of
+/// their light, for each of `drawings`; then the noise of the paths, `paths` from each pixel.
+fn off_the_paths<const N: usize>(
+    gpu: &'static Gpu,
+    row: AtmosphereRow,
+    eye: f32,
+    view: View,
+    sun: DirectionalLight,
+    drawings: [CloudDrawing; N],
+    paths: u32,
+) -> ([f32; N], f32) {
+    let side = view.side / 2;
+    let suns = [sun];
+    let traced = view_truth(gpu, &ways(gpu, view, eye, 1e6), side * side / 64, 16);
+    let (light, ran) = (traced.depth.clone(), traced.ran.clone());
+    let mut frames = Frames::seeing(gpu, row, eye, view, &suns, |graph| {
+        graph.add_pass(Box::new(traced));
+    });
+    frames.until(|| ran.load(Ordering::Acquire) > 0);
+    for _ in 1..paths / 16 {
+        frames.frame(|_| ());
+    }
+    let traced = read(gpu, &light);
+    // Over blocks of pixels, for the paths' noise.
+    const BLOCK: u32 = 4;
+    let blocks = |of: &dyn Fn(usize) -> f32| -> Vec<f32> {
+        let blocks = side / BLOCK;
+        (0..blocks * blocks)
+            .map(|b| {
+                let corner = (b / blocks * side + b % blocks) * BLOCK;
+                let pixels = (0..BLOCK * BLOCK).map(|k| corner + k / BLOCK * side + k % BLOCK);
+                pixels.map(|i| of(i as usize)).sum::<f32>()
+            })
+            .collect()
+    };
+    let truth = blocks(&|i| 0.5 * (traced[i][0] + traced[i][1]));
+    let off = |of: &dyn Fn(usize) -> f32| {
+        let apart: f32 = blocks(of)
+            .iter()
+            .zip(&truth)
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+        apart / truth.iter().sum::<f32>()
+    };
+    let noise = 0.5 * off(&|i| traced[i][0]) + 0.5 * off(&|i| traced[i][1]);
+    let drawn = drawings.map(|drawing| {
+        let drawn = drawn_as(drawing, SETTLED, row, eye, view, &suns, white);
+        let sum = |of: &dyn Fn(usize) -> f32| (0..drawn.len()).map(of).sum::<f32>();
+        println!(
+            "  light {:.3} of the paths', cover {:.3} of theirs",
+            sum(&|i| drawn[i][0][0]) / truth.iter().sum::<f32>(),
+            sum(&|i| drawn[i][0][3]) / sum(&|i| traced[i][2]),
+        );
+        off(&|i| drawn[i][0][0])
+    });
+    (drawn, noise)
+}
+
+/// Clouds alone: no air in front of them, no sky or ground to light them.
+fn no_air() -> AtmosphereRow {
+    let none = [0.0; 3];
+    AtmosphereRow {
+        rayleigh_scattering: none,
+        mie_scattering: none,
+        mie_absorption: none,
+        ozone_absorption: none,
+        ground_albedo: none,
+        ..AtmosphereRow::earth()
+    }
+}
+
 /// Under a high, a middle and a low sun, white clouds and brown ones, the clouds a view shows are
 /// within a quarter of the light path traced through them where the networks light them, and nearer
 /// to it than by octaves.
@@ -338,22 +410,11 @@ fn the_networks_draw_the_clouds_as_path_traced() {
         fov_y: 0.8,
         pitch: 0.75,
     };
-    // Clouds alone: no air in front of them, no sky or ground to light them.
-    let none = [0.0; 3];
-    let air = AtmosphereRow {
-        rayleigh_scattering: none,
-        mie_scattering: none,
-        mie_absorption: none,
-        ozone_absorption: none,
-        ground_albedo: none,
-        ..AtmosphereRow::earth()
-    };
     let clouds = CloudLayer {
         coverage: 0.6,
         weather: PlanetWeather::calm(),
         ..CloudLayer::cumulus()
     };
-    let side = view.side / 2;
     // The sun's height, how much light the droplets keep, and a field of clouds.
     for (elevation, albedo, shape_km) in [
         (55.0, 0.9999, 6.0),
@@ -361,52 +422,17 @@ fn the_networks_draw_the_clouds_as_path_traced() {
         (9.0, 0.9999, 6.0),
         (25.0, 0.96, 6.05),
     ] {
-        let row = air.with_clouds(CloudLayer {
+        let row = no_air().with_clouds(CloudLayer {
             albedo: [albedo; 3],
             shape_km,
             ..clouds
         });
-        let suns = [sun(elevation, 40.0, [10.0; 3])];
-        let traced = view_truth(gpu, &ways(gpu, view, EYE, 1e6), side * side / 64, 16);
-        let (light, ran) = (traced.depth.clone(), traced.ran.clone());
-        let mut frames = Frames::seeing(gpu, row, EYE, view, &suns, |graph| {
-            graph.add_pass(Box::new(traced));
+        let sun = sun(elevation, 40.0, [10.0; 3]);
+        let ways = [CloudLighting::Octaves, CloudLighting::Network].map(|lighting| CloudDrawing {
+            lighting,
+            ..Default::default()
         });
-        frames.until(|| ran.load(Ordering::Acquire) > 0);
-        for _ in 1..1024 / 16 {
-            frames.frame(|_| ());
-        }
-        let traced = read(gpu, &light);
-        let [octaves, network] = [CloudLighting::Octaves, CloudLighting::Network].map(|lighting| {
-            let drawing = CloudDrawing {
-                lighting,
-                ..Default::default()
-            };
-            drawn_as(drawing, SETTLED, row, EYE, view, &suns, white)
-        });
-        // Over blocks of pixels, for the paths' noise.
-        const BLOCK: u32 = 4;
-        let blocks = |of: &dyn Fn(usize) -> f32| -> Vec<f32> {
-            let blocks = side / BLOCK;
-            (0..blocks * blocks)
-                .map(|b| {
-                    let corner = (b / blocks * side + b % blocks) * BLOCK;
-                    let pixels = (0..BLOCK * BLOCK).map(|k| corner + k / BLOCK * side + k % BLOCK);
-                    pixels.map(|i| of(i as usize)).sum::<f32>()
-                })
-                .collect()
-        };
-        let truth = blocks(&|i| 0.5 * (traced[i][0] + traced[i][1]));
-        let off = |of: &dyn Fn(usize) -> f32| {
-            let apart: f32 = blocks(of)
-                .iter()
-                .zip(&truth)
-                .map(|(a, b)| (a - b).abs())
-                .sum();
-            apart / truth.iter().sum::<f32>()
-        };
-        let noise = 0.5 * off(&|i| traced[i][0]) + 0.5 * off(&|i| traced[i][1]);
-        let [octaves, network] = [octaves, network].map(|drawn| off(&|i| drawn[i][0][0]));
+        let ([octaves, network], noise) = off_the_paths(gpu, row, EYE, view, sun, ways, 1024);
         println!(
             "sun {elevation} degrees up, {albedo} kept: off by {network:.3} (octaves \
              {octaves:.3}), the paths by {noise:.3}"
@@ -415,6 +441,94 @@ fn the_networks_draw_the_clouds_as_path_traced() {
             network < 0.25 && network < 0.6 * octaves,
             "sun {elevation} degrees up, {albedo} kept: off by {network}, octaves by {octaves}"
         );
+    }
+}
+
+/// Decks of clouds over each other shade and light each other as they do path traced, from the
+/// ground and from over them, and where they overlap.
+#[test]
+fn decks_shade_each_other_as_path_traced() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let up = View {
+        side: 64,
+        fov_y: 0.8,
+        pitch: 0.75,
+    };
+    let down = View { pitch: -0.9, ..up };
+    let low = CloudLayer {
+        coverage: 0.5,
+        weather: PlanetWeather::calm(),
+        albedo: [0.9999; 3],
+        ..CloudLayer::cumulus()
+    };
+    let none = CloudLayer {
+        coverage: 0.0,
+        ..low
+    };
+    let deck = |bottom, top, coverage, extinction, albedo| CloudDeck {
+        bottom,
+        top,
+        coverage,
+        kind: 0.5,
+        albedo: [albedo; 3],
+        extinction,
+        shape_scale: 5.0,
+        erosion: 0.4,
+        pad: [0.0; 2],
+    };
+    let high = deck(5.5, 7.0, 0.5, 12.0, 0.9999);
+    for (name, layer, decks, eye, view, elevation) in [
+        ("one that is no layer", none, vec![high], EYE, up, 40.0),
+        ("two, from the ground", low, vec![high], EYE, up, 55.0),
+        (
+            "two, from the ground, a low sun",
+            low,
+            vec![high],
+            EYE,
+            up,
+            20.0,
+        ),
+        ("two, from over them", low, vec![high], 12_000.0, down, 40.0),
+        (
+            "two that overlap",
+            low,
+            vec![deck(2.5, 6.0, 0.5, 12.0, 0.9999)],
+            12_000.0,
+            down,
+            40.0,
+        ),
+        (
+            "three, of three colours, from over them",
+            CloudLayer {
+                albedo: [0.96; 3],
+                ..low
+            },
+            vec![
+                deck(5.0, 6.5, 0.6, 20.0, 0.99),
+                deck(8.0, 9.5, 0.4, 6.0, 0.9999),
+            ],
+            14_000.0,
+            down,
+            40.0,
+        ),
+    ] {
+        let row = no_air().with_clouds(layer).with_cloud_decks(&decks);
+        let drawing = CloudDrawing {
+            // Only a sky with one deck asks for it.
+            lighting: if layer.coverage > 0.0 {
+                CloudLighting::Octaves
+            } else {
+                CloudLighting::Network
+            },
+            ..Default::default()
+        };
+        let sun = sun(elevation, 40.0, [10.0; 3]);
+        let ([off], noise) = off_the_paths(gpu, row, eye, view, sun, [drawing], 512);
+        println!("{name}: off by {off:.3}, the paths by {noise:.3}");
+        assert!(off < 0.25, "{name}: off by {off}");
     }
 }
 

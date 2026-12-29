@@ -74,6 +74,24 @@ maps and the rays, from the ground to orbit:
   (`cloud_wave`). Read along the ground they would show the same clouds a few kilometres away, and rings from orbit.
   `feature/tests/cloud_copies_gpu.rs` holds both. `feature/src/weather.rs` is the CPU's twin of the cover.
 
+## Several decks of clouds
+
+A sky has its cloud layer and up to three more decks (`AtmosphereRow::cloud_decks`, **More Cloud Decks** in the
+inspector), each a substance that condenses at its own height: sheets over cumulus, or the ammonia, ammonium
+hydrosulphide and water of a gas giant.
+
+- **A deck is a layer to every reader.** `cloud_deck_params` gives one in the form the density reads, so the march, the
+  shadow maps, the light grid and the rays go through the decks one after the other. All follow the same weather map and
+  wind. Each has its own band, cover, form, billows, density and colour.
+- **They shade each other.** The light grid's 32 levels are shared among the decks, in blocks of eight, and what a cell
+  knows of a light goes through every deck on the way. With more than one deck the networks light the clouds whatever
+  **Cloud Lighting** says, because the approximation has no light from other decks. An upper deck is also lit from below
+  by the ones it hides the ground with (`cloud_decks_under`).
+- **Where two overlap**, what gets through both is exact, and the nearer one's light is taken whole before the other's.
+
+`decks_shade_each_other_as_path_traced` in `feature/tests/cloud_trace_gpu.rs` holds six skies to path traced ones: they
+are 10% to 22% off. Rain, what a game takes from the clouds and the weather it asks for are those of the layer alone.
+
 ## How the clouds are lit
 
 Light turns hundreds of times inside a thick cloud before it reaches the eye, and most of a cloud's brightness comes
