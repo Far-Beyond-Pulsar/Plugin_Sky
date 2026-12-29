@@ -756,6 +756,8 @@ pub struct WeatherInPlay {
     runs: f32,
     /// None until the first of it is ready.
     shown: Option<Arc<Span>>,
+    /// The first of its own is not ready yet.
+    is_new: bool,
     /// It began again, and `shown` is of before that.
     waits: bool,
     online: online::Online,
@@ -806,6 +808,11 @@ impl WeatherInPlay {
         self.begin(asked, begins);
     }
 
+    /// Whether a level that is edited shows it already, as it is `asked` for.
+    fn rests(&self, asked: &Asked, day: Option<Day>) -> bool {
+        !self.waits && self.asked == *asked && self.day == day
+    }
+
     /// Whether it is not to begin yet.
     fn wait(&self, waits: bool) {
         let mut skies = self.shared.skies.lock();
@@ -835,10 +842,9 @@ impl WeatherInPlay {
         // The first one stays until there is another to go on with.
         while let Some(first) = inbox.ready.front() {
             let shown = self.shown.as_ref();
-            let is_new = shown.is_none_or(|shown| !Arc::ptr_eq(shown, first));
-            if is_new {
+            if shown.is_none_or(|shown| !Arc::ptr_eq(shown, first)) {
                 self.shown = Some(first.clone());
-                (self.waits, other) = (false, true);
+                (self.is_new, self.waits, other) = (false, false, true);
             }
             if self.wanted < first.to.at || inbox.ready.len() < READY {
                 break;
@@ -855,6 +861,13 @@ impl WeatherInPlay {
         }
         other
     }
+}
+
+/// Whether a sky has weather, or had it.
+pub fn is_wanted(world: &World) -> bool {
+    let mut skies = world.query::<&AtmosphereComponent>();
+    skies.any(|(_, sky)| sky.weather_speed > 0.0)
+        || world.query::<&WeatherInPlay>().next().is_some()
 }
 
 /// One frame of the weather of every sky that has one, on the game thread.
@@ -885,11 +898,7 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
     let shared = shared.clone();
     planets.look(world);
     for sky in had {
-        let stays = asked.iter().any(|(of, _)| *of == sky);
-        let ours = world
-            .get::<WeatherInPlay>(sky)
-            .is_some_and(|weather| Arc::ptr_eq(&weather.shared, &shared));
-        if !stays || !ours {
+        if !asked.iter().any(|(of, _)| *of == sky) {
             forget(world, sky);
         }
     }
@@ -919,7 +928,13 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
         if let Below::Planet(under) = below {
             asked.under = Some(under);
         }
-        if world.get::<WeatherInPlay>(sky).is_none() {
+        let before = world.get::<WeatherInPlay>(sky);
+        let is_ours = |weather: &&WeatherInPlay| Arc::ptr_eq(&weather.shared, &shared);
+        let Some(ours) = before.filter(is_ours) else {
+            // Until its first is ready there is what the editor showed.
+            let shown = before
+                .filter(|weather| weather.asked.goes_on(&asked))
+                .and_then(|weather| weather.shown.clone());
             let kept = world
                 .get::<AtmosphereComponent>(sky)
                 .filter(|_| plays)
@@ -934,7 +949,8 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
                 now: 0.0,
                 wanted: kept.as_ref().map_or(0.0, |kept| kept.now),
                 runs: 0.0,
-                shown: None,
+                shown,
+                is_new: true,
                 waits: true,
                 online: online::Online::default(),
             };
@@ -942,27 +958,32 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
             weather.wait(comes);
             world.insert(sky, weather);
             continue;
+        };
+        let day = asked.day(sun);
+        // In the editor it is written only where it changes: each write there
+        // draws the level again.
+        if comes {
+            // What was there goes on until it is.
+            asked.under = ours.asked.under.clone();
+        }
+        if !plays && ours.rests(&asked, day) {
+            continue;
         }
         let Some(mut weather) = world.get_mut::<WeatherInPlay>(sky) else {
             continue;
         };
-        let day = asked.day(sun);
         weather.day = match (day, &weather.day) {
             // In the editor it is set, and does not go.
             (Some(day), Some(was)) if plays => Some(day.after(was)),
             (day, _) => day,
         };
-        if comes {
-            // What was there goes on until it is.
-            asked.under = weather.asked.under.clone();
-        }
-        weather.wait(comes && weather.shown.is_none());
+        weather.wait(comes && weather.is_new);
         if weather.asked != asked {
             let same_planet = match (&weather.asked.under, &asked.under) {
                 (Some(was), Some(is)) => is.is_ground_of(was),
                 (was, is) => was.is_none() && is.is_none(),
             };
-            if weather.shown.is_none() && !same_planet && weather.asked.goes_on(&asked) {
+            if weather.is_new && !same_planet && weather.asked.goes_on(&asked) {
                 weather.begin_over(asked);
             } else if plays && weather.asked.goes_on(&asked) {
                 if let Some(inbox) = shared.skies.lock().get_mut(&sky.bits()) {
@@ -1391,6 +1412,39 @@ mod tests {
         let mut near = Vec::new();
         clouds::weather_at(world, &[place], &mut near);
         near[0].expect("weather").runs
+    }
+
+    /// While a level is edited its weather is there and rests: nothing is written, so
+    /// that the viewport may rest too. A game starts under these clouds, and has them
+    /// until its own weather is ready.
+    #[test]
+    fn a_game_starts_under_the_clouds_of_the_editor() {
+        let ((mut world, sky), mut editor) = (level(), scope(SessionKind::Editor));
+        world.attach_change_tracker(pulsar_scenedb::SharedChangeTracker::new());
+        assert!(is_wanted(&world));
+        until(&mut world, &mut editor, 0.0, |world| is_there(world, sky));
+        let edited = covers(&world);
+        let revision = world.revision();
+        for _ in 0..3 {
+            go_on(&mut world, &mut editor, 0.0);
+        }
+        assert_eq!(world.revision(), revision);
+
+        let mut game = scope(SessionKind::PlayInEditor);
+        go_on(&mut world, &mut game, 0.01);
+        assert!(!is_there(&world, sky));
+        // But for the towers of its storms, which are there while time goes by.
+        assert!(off(&edited, &covers(&world)) < 0.001);
+        until(&mut world, &mut game, 0.0, |world| is_there(world, sky));
+        assert!(off(&edited, &covers(&world)) < 0.01);
+
+        // Off, it goes, and there is no more to do.
+        world
+            .get_mut::<AtmosphereComponent>(sky)
+            .unwrap()
+            .weather_speed = 0.0;
+        go_on(&mut world, &mut game, 0.0);
+        assert!(!is_wanted(&world));
     }
 
     /// A dust storm has an edge where its cloud has one, and over the planet there
