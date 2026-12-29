@@ -11,6 +11,10 @@ pub struct World {
     pub planet: Planet,
     pub climate: Climate,
     pub ground: Ground,
+    /// What rises comes from the seas and the soil of its level, where that has
+    /// any, and from `ground` where it does not say. Otherwise it is made in the
+    /// air or comes from the deep: from `ground` all over.
+    pub from_soil: bool,
 }
 
 /// Dry ground with `loose` dust on it.
@@ -34,6 +38,7 @@ impl World {
             planet: Planet::earth(),
             climate: Climate::default(),
             ground: Ground::SEA,
+            from_soil: true,
         }
     }
 
@@ -64,6 +69,7 @@ impl World {
                 ..Climate::default()
             },
             ground: dry(1.0),
+            from_soil: true,
         }
     }
 
@@ -115,6 +121,7 @@ impl World {
                 wet: 0.3,
                 ..Ground::SEA
             },
+            from_soil: true,
         }
     }
 
@@ -170,6 +177,7 @@ impl World {
                 ..Climate::default()
             },
             ground: Ground::SEA,
+            from_soil: false,
         }
     }
 
@@ -230,6 +238,7 @@ impl World {
                 ..Climate::default()
             },
             ground: Ground::SEA,
+            from_soil: false,
         }
     }
 

@@ -93,22 +93,27 @@ struct Sky {
     weather: Option<Seen>,
 }
 
+/// The middle of the planet of the sky `instance`, in the world.
+pub(crate) fn middle(world: &World, instance: Entity, row: &AtmosphereRow) -> Option<DVec3> {
+    match row.placement {
+        placement::GROUND_AT_ORIGIN => Some(DVec3::Y * (f64::from(row.bottom_radius) * -1000.0)),
+        placement::CENTER => {
+            let owner = attachments::owner_of(world, instance)?;
+            Some(DVec3::from_array(
+                world_transform_of(world, owner)?.position,
+            ))
+        }
+        _ => None,
+    }
+}
+
 impl Sky {
     fn of(world: &World, instance: Entity, sky: &AtmosphereComponent) -> Option<Self> {
         if !sky.enabled || !sky.clouds_enabled || !attachments::is_enabled(world, instance) {
             return None;
         }
         let row = sky.to_row();
-        let centre = match row.placement {
-            placement::GROUND_AT_ORIGIN => {
-                DVec3::new(0.0, f64::from(row.bottom_radius) * -1000.0, 0.0)
-            }
-            placement::CENTER => {
-                let owner = attachments::owner_of(world, instance)?;
-                DVec3::from_array(world_transform_of(world, owner)?.position)
-            }
-            _ => return None,
-        };
+        let centre = middle(world, instance, &row)?;
         Some(Self {
             instance,
             row,

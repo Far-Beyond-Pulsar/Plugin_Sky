@@ -9,7 +9,7 @@ const DAY: f64 = 86_400.0;
 /// Of the most that the air holds, what is no cloud any more.
 const LEAST_CLOUD: f64 = 2.0e-8;
 /// Of all the air, a layer that the wind mixes with the other.
-const THIN: f64 = 0.1;
+pub(crate) const THIN: f64 = 0.1;
 
 /// The most substances that the air carries.
 pub const SUBSTANCES: usize = 3;

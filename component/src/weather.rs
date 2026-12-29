@@ -8,8 +8,11 @@
 //!
 //! In the editor the time stands still, and the clouds are those that a game
 //! begins with. A server's weather is its players' ([`online`]).
+//!
+//! Over a planet of the level it knows the seas and the mountains ([`land`]).
 
 mod kept;
+mod land;
 mod online;
 pub use kept::before_save;
 pub use online::{hear, news};
@@ -27,9 +30,10 @@ use pulsar_component_lifecycle::SessionScope;
 use pulsar_scene_model::attachments;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::SystemContext;
-use weather_sim::{Ground, Pattern, Source, Weather, World as Planet, around};
+use weather_sim::{Ground, Land, Pattern, Source, Weather, World as Planet, around};
 
-use crate::{AtmosphereComponent, ClimateComponent, climate};
+use crate::{AtmosphereComponent, ClimateComponent, climate, clouds};
+use land::{Below, Planets, Tops, Under};
 
 /// Cells along a face: 209 km each on Earth.
 const SIDE: usize = 48;
@@ -53,7 +57,13 @@ struct Asked {
     seed: u64,
     /// How much of it shows: none on planets too small for a few storms.
     room: f64,
+    /// The planet of the level that it blows over, if there is one.
+    under: Option<Under>,
 }
+
+/// The ground of a planet in the cells of the weather. None: it is the same all
+/// over.
+type Lands = Option<Arc<Land>>;
 
 impl Asked {
     /// What `sky` asks for with the `climate` beside it, and how many seconds of
@@ -92,6 +102,7 @@ impl Asked {
             planet,
             seed: u64::from(sky.cloud_seed),
             room: room * room * (3.0 - 2.0 * room),
+            under: None,
         };
         Some((asked, speed * larger.min(FASTEST)))
     }
@@ -99,26 +110,39 @@ impl Asked {
     /// Whether weather of `other` can go on as this one's.
     fn goes_on(&self, other: &Self) -> bool {
         self.planet.planet == other.planet.planet
-            && self.planet.ground == other.planet.ground
             && self.planet.climate.substances.len() == other.planet.climate.substances.len()
             && self.seed == other.seed
     }
 
-    /// The same all over.
-    fn ground(&self) -> impl Fn([f64; 3]) -> Ground + use<> {
+    /// Whether the ground is the same.
+    fn has_ground_of(&self, other: &Self) -> bool {
+        let ground = |asked: &Self| (asked.planet.ground, asked.planet.from_soil);
+        self.under == other.under && ground(self) == ground(other)
+    }
+
+    /// The ground under it, with the `land` of its level.
+    fn ground(&self, land: Lands) -> impl Fn([f64; 3]) -> Ground + use<> {
         let ground = self.planet.ground;
-        move |_| ground
+        move |up| land.as_ref().map_or(ground, |land| land.at(up))
+    }
+
+    /// The land that `tops` has for it.
+    fn land(&self, tops: Option<&Tops>) -> Lands {
+        let (under, planet) = (self.under.as_ref()?, &self.planet);
+        let land = tops?.land(under, planet.ground, planet.from_soil)?;
+        Some(Arc::new(land))
     }
 
     /// Weather that has gone on for a while.
-    fn settled(&self, stop: &dyn Fn() -> bool) -> Option<Weather> {
-        let new = |side| {
+    fn settled(&self, land: &Lands, stop: &dyn Fn() -> bool) -> Option<Weather> {
+        let new = |side, land: Lands| {
             let Planet {
                 planet, climate, ..
             } = self.planet.clone();
-            Weather::new(side, planet, climate, self.seed, self.ground())
+            Weather::new(side, planet, climate, self.seed, self.ground(land))
         };
-        let mut rough = new(ROUGH_SIDE);
+        let wide = land.as_ref().and_then(|land| land.in_cells(ROUGH_SIDE));
+        let mut rough = new(ROUGH_SIDE, wide.map(Arc::new));
         let seconds = rough.longest_step();
         let settles = self.planet.settles_days() * DAY;
         while rough.seconds < settles {
@@ -127,7 +151,7 @@ impl Asked {
             }
             rough.step(seconds);
         }
-        let mut weather = new(SIDE);
+        let mut weather = new(SIDE, land.clone());
         weather.go_on_from(&rough);
         weather.seconds = 0.0;
         Some(weather)
@@ -335,6 +359,8 @@ struct Inbox {
     /// Another when it begins again: what was computed before is of no use.
     made: u32,
     ready: VecDeque<Arc<Span>>,
+    /// Its planet is still being made, so it does not begin yet.
+    waits: bool,
 }
 
 type Skies = BTreeMap<u64, Inbox>;
@@ -369,6 +395,9 @@ struct Going {
     made: u32,
     weather: Weather,
     last: Arc<Moment>,
+    /// What it asked for when the ground was laid under it, and whether that
+    /// was the land of its level.
+    over: (Asked, bool),
 }
 
 fn run(shared: &Shared, ctx: &TaskContext) {
@@ -376,6 +405,7 @@ fn run(shared: &Shared, ctx: &TaskContext) {
     ctx.set_phase("Simulating");
     let faces = Faces::new(SIDE);
     let mut going: BTreeMap<u64, Going> = BTreeMap::new();
+    let mut tops: BTreeMap<u64, Tops> = BTreeMap::new();
     loop {
         // The one with the least ready.
         let (sky, asked, begins, made) = {
@@ -384,9 +414,11 @@ fn run(shared: &Shared, ctx: &TaskContext) {
                 if shared.stopped() {
                     return;
                 }
-                let waits = skies.iter().filter(|(_, inbox)| inbox.ready.len() < READY);
-                if let Some((sky, inbox)) = waits.min_by_key(|(_, inbox)| inbox.ready.len()) {
+                let wants = |(_, inbox): &(&u64, &Inbox)| !inbox.waits && inbox.ready.len() < READY;
+                let least = skies.iter().filter(wants);
+                if let Some((sky, inbox)) = least.min_by_key(|(_, inbox)| inbox.ready.len()) {
                     going.retain(|sky, _| skies.contains_key(sky));
+                    tops.retain(|sky, _| skies.contains_key(sky));
                     break (*sky, inbox.asked.clone(), inbox.begins.clone(), inbox.made);
                 }
                 ctx.set_idle(true);
@@ -396,16 +428,32 @@ fn run(shared: &Shared, ctx: &TaskContext) {
         };
         let started = std::time::Instant::now();
         profiling::profile_scope!("Weather::Step");
+        // What asks this is at work.
+        let stop = || {
+            ctx.heartbeat();
+            !shared.wants(sky, made)
+        };
+        if let Some(under) = &asked.under
+            && !tops.get(&sky).is_some_and(|tops| tops.are_of(under))
+        {
+            tops.remove(&sky);
+            // One that can not tell has the ground of its climate.
+            tops.extend(Tops::read(under, &stop).map(|read| (sky, read)));
+            if stop() {
+                continue;
+            }
+        }
         if going.get(&sky).is_none_or(|going| going.made != made) {
+            let land = asked.land(tops.get(&sky));
             let begins = begins.as_deref().and_then(|bytes| {
                 let Planet {
                     planet, climate, ..
                 } = asked.planet.clone();
-                let weather = Weather::read(bytes, planet, climate, asked.ground());
+                let ground = asked.ground(land.clone());
+                let weather = Weather::read(bytes, planet, climate, ground);
                 weather.filter(|weather| weather.grid.side() == SIDE)
             });
-            let stop = || !shared.wants(sky, made);
-            let Some(weather) = begins.or_else(|| asked.settled(&stop)) else {
+            let Some(weather) = begins.or_else(|| asked.settled(&land, &stop)) else {
                 continue;
             };
             let last = Arc::new(Moment::of(&weather, asked.room));
@@ -415,12 +463,24 @@ fn run(shared: &Shared, ctx: &TaskContext) {
                     made,
                     weather,
                     last,
+                    over: (asked.clone(), tops.contains_key(&sky)),
                 },
             );
         }
-        let Some(Going { weather, last, .. }) = going.get_mut(&sky) else {
+        let Some(Going {
+            weather,
+            last,
+            over,
+            ..
+        }) = going.get_mut(&sky)
+        else {
             continue;
         };
+        let has_land = tops.contains_key(&sky);
+        if over.1 != has_land || !over.0.has_ground_of(&asked) {
+            weather.lay(asked.ground(asked.land(tops.get(&sky))));
+            *over = (asked.clone(), has_land);
+        }
         weather.climate = asked.planet.climate;
         weather.step(weather.longest_step());
         let from = std::mem::replace(last, Arc::new(Moment::of(weather, asked.room)));
@@ -450,6 +510,8 @@ fn run(shared: &Shared, ctx: &TaskContext) {
 struct Service {
     shared: Arc<Shared>,
     thread: Option<ServiceHandle<()>>,
+    /// What is under the skies.
+    planets: Planets,
 }
 
 impl Service {
@@ -468,7 +530,11 @@ impl Service {
         )
         .inspect_err(|error| tracing::error!("could not start the weather's thread: {error}"))
         .ok();
-        Self { shared, thread }
+        Self {
+            shared,
+            thread,
+            planets: Planets::default(),
+        }
     }
 }
 
@@ -518,6 +584,7 @@ impl WeatherInPlay {
             begins: None,
             made: 0,
             ready: VecDeque::new(),
+            waits: false,
         });
         inbox.asked = asked.clone();
         inbox.begins = state;
@@ -526,6 +593,30 @@ impl WeatherInPlay {
         self.waits = true;
         self.asked = asked;
         self.shared.wake.notify_all();
+    }
+
+    /// Before any of it is there: it is over another ground, and begins as it
+    /// would have.
+    fn begin_over(&mut self, asked: Asked) {
+        let shared = self.shared.clone();
+        let begins = |skies: &Skies| skies.get(&self.key)?.begins.clone();
+        let begins = begins(&shared.skies.lock());
+        self.begin(asked, begins);
+    }
+
+    /// Whether it is not to begin yet.
+    fn wait(&self, waits: bool) {
+        let mut skies = self.shared.skies.lock();
+        if let Some(inbox) = skies
+            .get_mut(&self.key)
+            .filter(|inbox| inbox.waits != waits)
+        {
+            inbox.waits = waits;
+            // What is under way is over no ground.
+            inbox.made = self.shared.made.fetch_add(1, Ordering::Relaxed) + 1;
+            inbox.ready.clear();
+            self.shared.wake.notify_all();
+        }
     }
 
     /// `seconds` of the weather later. What was too much for this machine is
@@ -585,7 +676,11 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
         return;
     }
     profiling::profile_scope!("Weather::Frame");
-    let shared = scope.get_or_insert_with(Service::start).shared.clone();
+    let Service {
+        shared, planets, ..
+    } = scope.get_or_insert_with(Service::start);
+    let shared = shared.clone();
+    planets.look(world);
     for sky in had {
         let stays = asked.iter().any(|(of, _)| *of == sky);
         let ours = world
@@ -608,7 +703,18 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
         return;
     }
     let follows = plays && !has_authority(world);
-    for (sky, (asked, speed)) in asked {
+    for (sky, (mut asked, speed)) in asked {
+        let below = world
+            .get::<AtmosphereComponent>(sky)
+            .map(|of| of.to_row())
+            .and_then(|row| Some((clouds::middle(world, sky, &row)?, row.bottom_radius)))
+            .map_or(Below::Nothing, |(middle, radius)| {
+                planets.under(middle, f64::from(radius) * 1000.0)
+            });
+        let comes = matches!(below, Below::Coming);
+        if let Below::Planet(under) = below {
+            asked.under = Some(under);
+        }
         if world.get::<WeatherInPlay>(sky).is_none() {
             let kept = world
                 .get::<AtmosphereComponent>(sky)
@@ -625,14 +731,26 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
                 online: online::Online::default(),
             };
             weather.begin(asked, kept.map(|kept| kept.state));
+            weather.wait(comes);
             world.insert(sky, weather);
             continue;
         }
         let Some(mut weather) = world.get_mut::<WeatherInPlay>(sky) else {
             continue;
         };
+        if comes {
+            // What was there goes on until it is.
+            asked.under = weather.asked.under.clone();
+        }
+        weather.wait(comes && weather.shown.is_none());
         if weather.asked != asked {
-            if plays && weather.asked.goes_on(&asked) {
+            let same_planet = match (&weather.asked.under, &asked.under) {
+                (Some(was), Some(is)) => is.is_ground_of(was),
+                (was, is) => was.is_none() && is.is_none(),
+            };
+            if weather.shown.is_none() && !same_planet && weather.asked.goes_on(&asked) {
+                weather.begin_over(asked);
+            } else if plays && weather.asked.goes_on(&asked) {
                 if let Some(inbox) = shared.skies.lock().get_mut(&sky.bits()) {
                     inbox.asked = asked.clone();
                 }

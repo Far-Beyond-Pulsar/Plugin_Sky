@@ -182,6 +182,11 @@ impl Weather {
         }
     }
 
+    /// The thinnest that a layer is on its own, m.
+    pub(crate) fn least_air(&self) -> f64 {
+        physics::THIN * self.planet.air
+    }
+
     /// m/s, of a wind that is strong for this planet.
     fn strong(&self) -> f64 {
         80.0 + self.climate.below.equator.abs() + self.climate.below.belts.abs()

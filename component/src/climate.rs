@@ -266,6 +266,7 @@ pub const CLIMATE_NUMBERS: &[&str] = &[
     "storm_size_km",
     "storm_m_s_per_day",
     "storm_days",
+    "ground_of_level",
     "wet_ground",
     "loose_ground",
     "substances",
@@ -367,6 +368,11 @@ pub struct ClimateComponent {
     pub storm_m_s_per_day: f32,
     #[property(min = 0.1, max = 1000.0, step = 0.5, category = "Storms")]
     pub storm_days: f32,
+    /// The seas, the soil and the sand of the level's planet say how wet and how
+    /// loose its ground is, and the numbers below only what they do not. Without
+    /// it those are the ground all over. Mountains are the level's in any case.
+    #[property(category = "Ground")]
+    pub ground_of_level: bool,
     /// How much of the ground gives what rises: 1 a sea all over, 0 dry rock.
     #[property(min = 0.0, max = 1.0, step = 0.05, category = "Ground")]
     pub wet_ground: f32,
@@ -428,6 +434,7 @@ impl ClimateComponent {
             storm_size_km: km(climate.storm_size),
             storm_m_s_per_day: (climate.storm_push * DAY) as f32,
             storm_days: climate.storm_days as f32,
+            ground_of_level: world.from_soil,
             wet_ground: world.ground.wet as f32,
             loose_ground: world.ground.loose as f32,
             substances: climate
@@ -503,6 +510,7 @@ impl ClimateComponent {
                 wet: self.wet_ground.into(),
                 loose: self.loose_ground.into(),
             },
+            from_soil: self.ground_of_level,
         }
         .sound()
     }
