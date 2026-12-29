@@ -276,7 +276,7 @@ impl Weather {
                 &self.planet,
                 &self.climate,
                 ground,
-                (up, self.tops[cell]),
+                (up, self.tops[cell], self.held.belt(cell)),
                 hours[cell],
                 (air, &mut self.soil[cell]),
                 seconds,
@@ -288,7 +288,7 @@ impl Weather {
                 self.fallen[cell][i] += moved.fallen[i];
             }
             self.now[cell] = Now {
-                rises: moved.risen.map(|v| v * an_hour),
+                rises: moved.risen.map(|v| v.max(0.0) * an_hour),
                 falls: moved.fallen.map(|v| v * an_hour),
                 grows: moved.condensed.map(|v| v * an_hour),
             };

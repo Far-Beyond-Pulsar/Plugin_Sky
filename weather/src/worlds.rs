@@ -110,6 +110,7 @@ impl World {
                     stays_below: 0.3,
                     freezes: 88.0,
                     hides: 0.2,
+                    in_belts: 0.0,
                     deck: Deck {
                         base: 8000.0,
                         dry: 6000.0,
@@ -172,6 +173,7 @@ impl World {
                     stays_below: 0.04,
                     freezes: 260.0,
                     hides: 0.01,
+                    in_belts: 0.0,
                     deck: Deck {
                         base: 48_000.0,
                         dry: 2000.0,
@@ -191,24 +193,28 @@ impl World {
 
     /// No surface: belts, zones and storms that last, as on Jupiter.
     pub fn gas_giant() -> Self {
-        let ice = |holds: f64, each_degree: f64, heat: f64, hides: f64, base: f64| Substance {
-            source: Source::Rises(6.0),
-            holds,
-            each_degree,
-            heat,
-            clouds_from: 0.6,
-            falling_hours: 20.0,
-            stays_below: hides,
-            freezes: 1000.0,
-            hides,
-            deck: Deck {
-                base,
-                dry: 5000.0,
-                sheet: 4000.0,
-                heap: 8000.0,
-                tower: 20_000.0,
-            },
-        };
+        let ice =
+            |holds: f64, each_degree: f64, heat: f64, hides: f64, in_belts: f64, base: f64| {
+                Substance {
+                    source: Source::Rises(6.0),
+                    holds,
+                    each_degree,
+                    heat,
+                    clouds_from: 0.6,
+                    falling_hours: 20.0,
+                    stays_below: hides,
+                    freezes: 1000.0,
+                    hides,
+                    in_belts,
+                    deck: Deck {
+                        base,
+                        dry: 5000.0,
+                        sheet: 4000.0,
+                        heap: 8000.0,
+                        tower: 20_000.0,
+                    },
+                }
+            };
         Self {
             planet: Planet {
                 radius: 7.149e7,
@@ -238,9 +244,9 @@ impl World {
                 colder: 0.001,
                 // Ammonia, ammonium hydrosulphide and water, from the top.
                 substances: vec![
-                    ice(4.0, 0.12, 1.4e6, 0.05, 45_000.0),
-                    ice(6.0, 0.08, 1.6e6, 0.1, 20_000.0),
-                    ice(60.0, 0.065, 2.5e6, 0.5, 0.0),
+                    ice(4.0, 0.12, 1.4e6, 0.05, -0.6, 45_000.0),
+                    ice(6.0, 0.08, 1.6e6, 0.1, 0.0, 20_000.0),
+                    ice(60.0, 0.065, 2.5e6, 0.5, 0.6, 0.0),
                 ],
                 storm_size: 1.4e7,
                 storm_push: 1.2e-4,

@@ -111,6 +111,10 @@ pub struct ClimateSubstance {
     /// Kg over a square metre that hide two thirds of the sky.
     #[property(min = 0.000001, max = 10000.0, step = 0.01)]
     pub hides_kg: f32,
+    /// On a planet whose deep gas streams in belts: 1 it rises in the belts and
+    /// sinks between them, -1 the other way round, 0 it rises everywhere.
+    #[property(min = -1.0, max = 1.0, step = 0.1)]
+    pub in_belts: f32,
     /// Under this it falls as snow.
     #[property(min = -273.0, max = 5000.0, step = 1.0)]
     pub freezes_c: f32,
@@ -156,6 +160,7 @@ impl ClimateSubstance {
             falls_in_hours: substance.falling_hours as f32,
             stays_kg: substance.stays_below as f32,
             hides_kg: substance.hides as f32,
+            in_belts: substance.in_belts as f32,
             freezes_c: (substance.freezes - FREEZING_K) as f32,
             base_km: km(deck.base),
             base_when_dry_km: km(deck.dry),
@@ -183,6 +188,7 @@ impl ClimateSubstance {
             stays_below: self.stays_kg.into(),
             freezes: kelvin(self.freezes_c),
             hides: self.hides_kg.into(),
+            in_belts: self.in_belts.into(),
             deck: Deck {
                 base: m(self.base_km),
                 dry: m(self.base_when_dry_km),

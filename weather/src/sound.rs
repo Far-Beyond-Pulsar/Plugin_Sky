@@ -115,6 +115,7 @@ impl World {
             within(&mut substance.stays_below, 0.0, 1.0e4);
             within(&mut substance.freezes, 0.0, 1.0e4);
             within(&mut substance.hides, 1.0e-6, 1.0e4);
+            within(&mut substance.in_belts, -1.0, 1.0);
             let deck = &mut substance.deck;
             for height in [
                 &mut deck.base,

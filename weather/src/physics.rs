@@ -90,6 +90,8 @@ pub(crate) struct Held {
     of: Stream,
     /// m. Empty where nothing streams.
     pub cells: Vec<f64>,
+    /// The most of them, up or down.
+    most: f64,
     /// Of the pressure that goes with it, how far apart its values are at each
     /// side when they come from the two cells.
     pub sides: Vec<f32>,
@@ -109,11 +111,18 @@ impl Held {
             held[first] + (held[first + 1] - held[first]) * (at - first as f64)
         };
         self.cells = grid.up.iter().map(height).collect();
+        self.most = held.iter().fold(0.0, |most, v| v.abs().max(most));
         self.sides = grid.apart(&self.cells, planet.gravity_between());
     }
 
     fn at(&self, cell: usize) -> f64 {
         self.cells.get(cell).copied().unwrap_or(0.0)
+    }
+
+    /// 1 in the middle of a belt, which turns as lows do and is warm, -1 in the
+    /// middle of a zone between two of them.
+    pub(crate) fn belt(&self, cell: usize) -> f64 {
+        -self.at(cell) / self.most.max(1.0)
     }
 }
 
@@ -149,6 +158,10 @@ pub struct Substance {
     pub freezes: f64,
     /// kg/m² of cloud that hide two thirds of the sky.
     pub hides: f64,
+    /// Over [belts](Climate::below), how much more of it the deep gas brings up
+    /// than between them: 1 it rises in belts and sinks between them, -1 the
+    /// other way round, 0 it rises everywhere.
+    pub in_belts: f64,
     pub deck: Deck,
 }
 
@@ -177,6 +190,7 @@ impl Substance {
             stays_below: 0.15,
             freezes: 273.0,
             hides: 0.1,
+            in_belts: 0.0,
             deck: Deck {
                 base: 300.0,
                 dry: 2500.0,
@@ -202,6 +216,7 @@ impl Substance {
             stays_below: 0.0,
             freezes: 0.0,
             hides: 4.0e-3,
+            in_belts: 0.0,
             deck: Deck {
                 base: 0.0,
                 dry: 0.0,
@@ -403,12 +418,12 @@ const GUSTS: f64 = 0.3;
 const RISES_PAST: f64 = 0.4;
 
 /// `seconds` of it in one cell, `up` from the planet's centre, where the lower
-/// air's top is pulled `towards` a height.
+/// air's top is pulled `towards` a height and `belt` is as [`Held::belt`] has it.
 pub(crate) fn step(
     planet: &Planet,
     climate: &Climate,
     ground: &Ground,
-    (up, towards): (V3, f64),
+    (up, towards, belt): (V3, f64, f64),
     hour: Hour,
     (air, soil): (&mut Air, &mut Soil),
     seconds: f64,
@@ -447,7 +462,10 @@ pub(crate) fn step(
                 // that is colder becomes cloud there.
                 let sea = substance.most(ground, climate.colder_at(towards));
                 let gives = (sea - air.vapour[i]).max(0.0) * fills;
-                moved.risen[i] = gives * ground.wet;
+                // Where the deep gas sinks it takes some down, and brings less.
+                let comes = 1.0 + substance.in_belts * belt;
+                let sinks = air.vapour[i] * fills * (1.0 - comes).max(0.0);
+                moved.risen[i] = (gives * comes - sinks) * ground.wet;
                 if land > 0.0 {
                     moved.risen[i] += land * soil.gives(i, ground, gives * hour.shines);
                 }
