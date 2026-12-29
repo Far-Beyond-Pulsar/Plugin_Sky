@@ -127,6 +127,11 @@ its pattern along to within a sixth of a cell after half a turn, over all edges 
 
 It takes about 3 ms a step with 48 cells a side, and 8 of the 24 bytes a cell that are saved (30 where the planet has soil).
 
+What is saved is the state: the air, the soil, the storms and the patterns. What falls and rises is found in a step, so it
+is not saved, and it does not go over to cells of another size. `Weather::foresee` works it out before the first step, so
+it rains and there is lightning from the first moment of a level or of a loaded game. Without it both began at zero and
+grew for the length of a step, some minutes. What it finds is within 6 % of what fell before the weather was saved.
+
 ## What comes of it
 
 40 days of an Earth with two continents, 48 cells a side, the last 12 days (`examples/climate.rs`):

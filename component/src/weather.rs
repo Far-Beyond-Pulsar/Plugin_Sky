@@ -634,9 +634,12 @@ fn run(shared: &Shared, ctx: &TaskContext) {
                 let weather = Weather::read(bytes, planet, climate, ground);
                 weather.filter(|weather| weather.grid.side() == SIDE)
             });
-            let Some(weather) = begins.or_else(|| asked.settled(&land, &stop)) else {
+            let Some(mut weather) = begins.or_else(|| asked.settled(&land, &stop)) else {
                 continue;
             };
+            // It rains from the first moment on.
+            weather.day = day;
+            weather.foresee();
             let last = Arc::new(Moment::of(&weather, asked.room, asked.decks));
             going.insert(
                 sky,

@@ -398,6 +398,18 @@ pub(crate) struct Now {
     pub grows: Amounts,
 }
 
+impl Now {
+    /// What `moved` in so many `seconds`.
+    pub fn of(moved: &Moved, seconds: f64) -> Self {
+        let an_hour = |amounts: Amounts| amounts.map(|v| v * 3600.0 / seconds);
+        Self {
+            rises: an_hour(moved.risen.map(|v| v.max(0.0))),
+            falls: an_hour(moved.fallen),
+            grows: an_hour(moved.condensed),
+        }
+    }
+}
+
 /// What one step moved in a cell.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Moved {

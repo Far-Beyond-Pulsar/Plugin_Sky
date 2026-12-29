@@ -3,8 +3,8 @@
 use std::f64::consts::{PI, TAU};
 
 use weather_sim::{
-    Air, Climate, Day, Dice, Ground, Planet, SUBSTANCES, Source, Stream, Substance, Sun, Weather,
-    World, at_hour,
+    Air, Climate, Day, Dice, Ground, Planet, SUBSTANCES, Sky, Source, Stream, Substance, Sun,
+    Weather, World, at_hour,
 };
 
 fn whole(weather: &Weather, of: impl Fn(usize) -> f64) -> f64 {
@@ -243,6 +243,22 @@ fn weather_goes_on_from_its_bytes() {
     let (was, is) = (soils(&weather), soils(&again));
     assert!(was.iter().sum::<f64>() > 0.0);
     assert!(was.iter().zip(&is).all(|(a, b)| (a - b).abs() < 0.01));
+    // It rains there at once, on the same places.
+    let of_all = |w: &Weather, of: &dyn Fn(&Sky) -> f64| -> Vec<f64> {
+        (0..w.grid.cells()).map(|cell| of(&w.sky(cell))).collect()
+    };
+    let rain = |sky: &Sky| sky.decks[0].falls;
+    let flashes = |sky: &Sky| sky.flashes;
+    assert!(of_all(&again, &rain).iter().all(|falls| *falls == 0.0));
+    again.foresee();
+    assert_eq!(again.seconds, weather.seconds);
+    for of in [&rain as &dyn Fn(&Sky) -> f64, &flashes] {
+        let (was, is) = (of_all(&weather, of), of_all(&again, of));
+        let all: f64 = was.iter().sum();
+        let off: f64 = was.iter().zip(&is).map(|(a, b)| (a - b).abs()).sum();
+        println!("{} of {all}, {off} off", is.iter().sum::<f64>());
+        assert!(all > 0.0 && off < 0.2 * all, "{off} of {all}");
+    }
     for _ in 0..100 {
         weather.step(seconds);
         again.step(seconds);
