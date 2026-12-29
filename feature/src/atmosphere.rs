@@ -499,22 +499,16 @@ pub struct AtmospherePass {
 
 impl AtmospherePass {
     pub fn new(device: &wgpu::Device) -> Self {
-        Self::with_cloud_quality(device, crate::CloudQuality::default())
-    }
-
-    /// The pass marching the clouds' shadow map as finely as `quality`, the
-    /// only writer of the frame's sun transmittance (its graph needs a
-    /// `sun_transmittance::MapsPass` for readers to take it).
-    pub fn with_cloud_quality(device: &wgpu::Device, quality: crate::CloudQuality) -> Self {
         let sun = sun_transmittance::Maps::new(device, Vec::new());
-        Self::shadowing(device, quality, sun)
+        Self::shadowing(device, Default::default(), sun)
     }
 
     /// The pass writing the clouds' shadow into the graph's sun transmittance
-    /// (`sun_transmittance::request`).
+    /// (`sun_transmittance::request`), their march and light as `clouds` says.
+    /// It is the only writer of the frame's sun transmittance.
     pub fn shadowing(
         device: &wgpu::Device,
-        quality: crate::CloudQuality,
+        clouds: crate::CloudDrawing,
         sun: sun_transmittance::Maps,
     ) -> Self {
         let module = helio_core::shader::module_with(
@@ -711,7 +705,7 @@ impl AtmospherePass {
             multi_scattering: &multi,
             aerial: &aerial,
         };
-        let clouds = CloudVolumes::new(device, &frame, &layers, &plan, &sun, tables, quality);
+        let clouds = CloudVolumes::new(device, &frame, &layers, &plan, &sun, tables, clouds);
         // An atmosphere's own tables: the frame's sky's, then the shells'.
         let mut kernels = Vec::new();
         let own: [_; AIRS as usize] = std::array::from_fn(|air| {

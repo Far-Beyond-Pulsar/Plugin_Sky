@@ -33,6 +33,8 @@ mod feature;
 #[cfg(feature = "host-rows")]
 pub mod host_rows;
 #[cfg(feature = "gpu")]
+pub mod light_grid;
+#[cfg(feature = "gpu")]
 pub mod rays;
 #[cfg(feature = "gpu")]
 pub mod scene_rows;
@@ -51,4 +53,4 @@ mod settings;
 #[cfg(feature = "gpu")]
 pub use feature::SkyFeature;
 #[cfg(feature = "gpu")]
-pub use settings::{CloudQuality, SkySettings, SKY};
+pub use settings::{CloudDrawing, CloudLighting, CloudQuality, SkySettings, SKY};

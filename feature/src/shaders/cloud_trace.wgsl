@@ -4,6 +4,11 @@
 //!use frame_sky
 //!use sky_layers
 //!use atmosphere_clouds
+//!use cloud_grid
+//!use cloud_light
+//!use cloud_sun_network
+//!use cloud_sky_network
+//!use cloud_ground_network
 //!use sky_table
 //!use sun_transmittance
 // The clouds seen from the camera (`clouds` module docs), at half the
@@ -72,6 +77,10 @@ struct TraceParams {
 // The sky's own layers (`helio_pass_sky::SKY_LAYERS`).
 @group(0) @binding(26) var<storage, read> layers: SkyLayersFrame;
 @group(0) @binding(31) var<storage, read> cloud_changes: CloudChanges;
+// The clouds' light grid (`cloud_grid.wgsl`).
+@group(0) @binding(32) var cloud_light: texture_3d<f32>;
+@group(0) @binding(33) var<storage, read> cloud_light_grid: CloudLightGrid;
+@group(0) @binding(34) var cloud_light_weather: texture_2d_array<f32>;
 // Active directional light IDs parallel to `directional_visibility` layers.
 @group(0) @binding(27) var<storage, read> directional_visibility_lights: array<u32>;
 // The frame's blue noise (`helio_frame_api::sampling`).
@@ -87,19 +96,9 @@ override CLOUD_MAX_STEPS: f32 = 96.0;
 override CLOUD_STEPS_PER_THICKNESS: f32 = 40.0;
 // The farthest span marched (km): grazing rays along the layer stop there.
 const CLOUD_MAX_SPAN_THICKNESSES: f32 = 40.0;
-// Steps towards the sun, the first (in layer thicknesses) and the growth of
-// their lengths; footprints wider than CLOUD_LIGHT_COARSE thicknesses take
-// the coarse set, as far through the layer in half the steps: a cloud is as
-// bright by either, or a line would cross it where they meet.
-const CLOUD_LIGHT_STEPS: u32 = 6u;
-const CLOUD_LIGHT_FIRST: f32 = 0.05;
-const CLOUD_LIGHT_GROWTH: f32 = 1.8;
-const CLOUD_LIGHT_COARSE: f32 = 0.06;
-const CLOUD_LIGHT_COARSE_STEPS: u32 = 3u;
-const CLOUD_LIGHT_COARSE_FIRST: f32 = 0.08;
-const CLOUD_LIGHT_COARSE_GROWTH: f32 = 4.4;
-// How far towards the sun the wisps count (layer thicknesses), for both sets.
-const CLOUD_LIGHT_WISPS: f32 = 0.15;
+// Light scattered more than once in the clouds by the networks fitted to it
+// (`cloud_light.wgsl`), not by octaves.
+override CLOUD_FITTED_LIGHT: bool = false;
 // Steps at least, where the noise under a pixel is resolved by fewer.
 const CLOUD_FEWEST_STEPS: f32 = 6.0;
 // Empty space: where the weather covers less than this share of the sky
@@ -165,34 +164,11 @@ fn geometry_limit(depth: f32, ray_len: f32) -> f32 {
     return min(ray_len * helio_view_depth(cameras[0].proj, depth) * 0.001, CLOUD_UNLIMITED);
 }
 
-// Optical depth towards the sun from `x` (a cloud sample under `weather`,
-// for a footprint of `footprint` km): steps growing away from it, the
-// wisps only on those near it.
-fn light_optical_depth(c: CloudLayerParams, x: vec3<f32>, weather: vec2<f32>, footprint: f32, toward_light: vec3<f32>) -> f32 {
-    let coarse = footprint * c.inv_thickness > CLOUD_LIGHT_COARSE;
-    let count = select(CLOUD_LIGHT_STEPS, CLOUD_LIGHT_COARSE_STEPS, coarse);
-    let growth = select(CLOUD_LIGHT_GROWTH, CLOUD_LIGHT_COARSE_GROWTH, coarse);
-    var step = select(CLOUD_LIGHT_FIRST, CLOUD_LIGHT_COARSE_FIRST, coarse) / c.inv_thickness;
-    var travelled = 0.0;
-    var od = 0.0;
-    for (var j = 0u; j < count; j++) {
-        let p = x + toward_light * (travelled + 0.5 * step);
-        let h = cloud_height(c, p);
-        if h >= 1.0 { break; }
-        // The weather is large: the sample's own holds along the short path.
-        travelled += step;
-        let wisps = travelled * c.inv_thickness < CLOUD_LIGHT_WISPS;
-        od += cloud_density_under(c, p, h, weather, footprint * exp2(f32(j) * 0.5), wisps) * step;
-        step *= growth;
-    }
-    return od * c.extinction;
-}
-
 // Direct illumination is summed for every packed directional light so a moon
 // or additional sun illuminates the cloud volume with its own direction and
 // color/intensity.
 fn cloud_directional_radiance(
-    c: CloudLayerParams, x: vec3<f32>, weather: vec2<f32>, footprint: f32, view_ray: vec3<f32>,
+    c: CloudLayerParams, x: vec3<f32>, at: CloudLightPoint, footprint: f32, view_ray: vec3<f32>,
 ) -> vec3<f32> {
     var direct = vec3<f32>(0.0);
     let r = length(x);
@@ -202,10 +178,17 @@ fn cloud_directional_radiance(
         let energy = sky_frame.directional_lights[base + 1u].rgb;
         let transmittance = sky_sun_transmittance_lut(
             sky_frame.params, transmittance_lut, lut_sampler, r, dot(x / r, toward_light));
-        let od = light_optical_depth(c, x, weather, footprint, toward_light);
+        let cos_theta = dot(view_ray, toward_light);
+        var scattered: vec3<f32>;
+        if CLOUD_FITTED_LIGHT {
+            let sine = dot(x / r, toward_light);
+            let od = cloud_sun_depth(c, x, at, footprint, toward_light, i, sine);
+            scattered = cloud_sun_scattering_fitted(c, at, od, i, cos_theta, sine, dot(x / r, view_ray));
+        } else {
+            scattered = vec3<f32>(cloud_sun_scattering(cos_theta, light_optical_depth(c, x, at.weather, footprint, toward_light)));
+        }
         let gain = select(1.0, c.moon_gain, sky_is_celestial(sky_frame.directional_lights[base + 2u]));
-        direct += gain * transmittance * energy
-            * cloud_sun_scattering(dot(view_ray, toward_light), od);
+        direct += gain * transmittance * energy * scattered;
     }
     return direct;
 }
@@ -346,12 +329,24 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
             continue;
         }
         let sigma = sample.x * c.extinction;
-        let direct = cloud_directional_radiance(c, x, sample.zw, footprint, d);
-        // Isotropic in-scattering of the sky: half of each hemisphere's
-        // irradiance / pi.
         let h = sample.y;
-        let ambient = 0.5 * (sky_above * mix(0.3, 1.0, h) + sky_below * mix(1.0, 0.5, h))
-            + c.night_fill * mix(0.35, 1.0, h);
+        var at: CloudLightPoint;
+        if CLOUD_FITTED_LIGHT {
+            at = cloud_light_point(c, x, d, sample.x, h, sample.zw);
+        } else {
+            at.weather = sample.zw;
+        }
+        let direct = cloud_directional_radiance(c, x, at, footprint, d);
+        // The sky's light above and the ground's below, as evenly spread.
+        var sky: CloudSkyLight;
+        if CLOUD_FITTED_LIGHT {
+            sky = cloud_sky_scattering_fitted(c, at, dot(x / r_x, d));
+        } else {
+            // In-scattering alike to all sides: half of each hemisphere's
+            // irradiance / pi.
+            sky = CloudSkyLight(vec3<f32>(0.5 * mix(0.3, 1.0, h)), vec3<f32>(0.5 * mix(1.0, 0.5, h)));
+        }
+        let ambient = sky_above * sky.above + sky_below * sky.below + c.night_fill * mix(0.35, 1.0, h);
         let source = c.albedo * (direct + ambient) * sigma;
         let step_t = exp(-sigma * dt);
         radiance += transmittance * source * (1.0 - step_t) / sigma;

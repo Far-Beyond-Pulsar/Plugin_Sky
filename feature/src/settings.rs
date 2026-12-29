@@ -10,6 +10,11 @@ const QUALITIES: &[Choice] = &[
     choice("ultra", "Ultra"),
 ];
 
+const LIGHTINGS: &[Choice] = &[
+    choice("octaves", "Approximate"),
+    choice("network", "Path Traced Fit"),
+];
+
 /// The sky's quality. A host lists it with its other settings groups.
 pub static SKY: Group = Group {
     key: "sky",
@@ -25,6 +30,17 @@ pub static SKY: Group = Group {
         "Steps along each view ray through the clouds and along the sun through their shadow \
          map: Low about half of High, Ultra about half again. More resolve thinner shapes and \
          cost more",
+        ),
+        pick(
+            "cloud_lighting",
+            "Cloud Lighting",
+            "Clouds",
+            LIGHTINGS,
+            "octaves",
+            "How light that bounces many times inside a cloud is worked out. Approximate: a few \
+             scaled copies of the first bounce, which leaves thick clouds too dark. Path Traced \
+             Fit: small networks trained on path traced clouds, brighter and closer to the \
+             truth, for a little more work at each step",
         ),
         toggle(
             "clouds_in_sky_light",
@@ -85,10 +101,37 @@ impl CloudQuality {
     }
 }
 
+/// How the light scattered more than once in the clouds is found
+/// (`shaders/cloud_light.wgsl`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CloudLighting {
+    /// Octaves of the light scattered once (Wrenninge).
+    #[default]
+    Octaves,
+    /// The networks fitted to path traced clouds.
+    Network,
+}
+
+/// How the clouds are marched and lit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CloudDrawing {
+    pub quality: CloudQuality,
+    pub lighting: CloudLighting,
+}
+
+impl CloudDrawing {
+    /// The overrides of `cloud_trace.wgsl`.
+    pub(crate) fn trace_constants(self) -> [(&'static str, f64); 4] {
+        let [least, most, per_thickness] = self.quality.trace_constants();
+        let fitted = f64::from(u8::from(self.lighting == CloudLighting::Network));
+        [least, most, per_thickness, ("CLOUD_FITTED_LIGHT", fitted)]
+    }
+}
+
 /// The sky's settings in a graph build ([`SKY`] describes them).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SkySettings {
-    pub cloud_quality: CloudQuality,
+    pub clouds: CloudDrawing,
     /// The air's transmittance per colour in the composite (two draws);
     /// off, one grey number (one draw).
     pub aerial_colour_transmittance: bool,
@@ -100,7 +143,7 @@ pub struct SkySettings {
 impl Default for SkySettings {
     fn default() -> Self {
         Self {
-            cloud_quality: CloudQuality::default(),
+            clouds: CloudDrawing::default(),
             aerial_colour_transmittance: true,
             clouds_in_sky_light: true,
         }
@@ -112,11 +155,17 @@ impl SkySettings {
     pub fn from_settings(settings: &Resolved) -> Self {
         debug_assert!(std::ptr::eq(settings.group(), &SKY));
         Self {
-            cloud_quality: match settings.text("cloud_quality") {
-                "low" => CloudQuality::Low,
-                "medium" => CloudQuality::Medium,
-                "ultra" => CloudQuality::Ultra,
-                _ => CloudQuality::High,
+            clouds: CloudDrawing {
+                quality: match settings.text("cloud_quality") {
+                    "low" => CloudQuality::Low,
+                    "medium" => CloudQuality::Medium,
+                    "ultra" => CloudQuality::Ultra,
+                    _ => CloudQuality::High,
+                },
+                lighting: match settings.text("cloud_lighting") {
+                    "network" => CloudLighting::Network,
+                    _ => CloudLighting::Octaves,
+                },
             },
             aerial_colour_transmittance: settings.bool("aerial_colour_transmittance"),
             clouds_in_sky_light: settings.bool("clouds_in_sky_light"),
@@ -145,7 +194,7 @@ mod tests {
                 let settings = SKY.resolve(|key| {
                     (key == "cloud_quality").then(|| Value::Text(option.value.into()))
                 });
-                SkySettings::from_settings(&settings).cloud_quality
+                SkySettings::from_settings(&settings).clouds.quality
             })
             .collect();
         assert_eq!(qualities, CloudQuality::ALL);
@@ -176,6 +225,33 @@ mod tests {
         assert!(SkySettings::default().clouds_in_sky_light);
         let off = SKY.resolve(|key| (key == "clouds_in_sky_light").then_some(Value::Bool(false)));
         assert!(!SkySettings::from_settings(&off).clouds_in_sky_light);
+    }
+
+    /// Every way to light the clouds reaches the settings, and the shader.
+    #[test]
+    fn every_choice_is_its_own_lighting() {
+        let lightings: Vec<CloudDrawing> = LIGHTINGS
+            .iter()
+            .map(|option| {
+                let settings = SKY.resolve(|key| {
+                    (key == "cloud_lighting").then(|| Value::Text(option.value.into()))
+                });
+                SkySettings::from_settings(&settings).clouds
+            })
+            .collect();
+        assert_eq!(
+            lightings.iter().map(|c| c.lighting).collect::<Vec<_>>(),
+            [CloudLighting::Octaves, CloudLighting::Network]
+        );
+        assert_eq!(
+            lightings
+                .iter()
+                .map(|c| c.trace_constants()[3])
+                .collect::<Vec<_>>(),
+            [("CLOUD_FITTED_LIGHT", 0.0), ("CLOUD_FITTED_LIGHT", 1.0)]
+        );
+        assert!(include_str!("shaders/cloud_trace.wgsl")
+            .contains("override CLOUD_FITTED_LIGHT: bool = false;"));
     }
 
     /// The default quality's steps are the shaders' own defaults.

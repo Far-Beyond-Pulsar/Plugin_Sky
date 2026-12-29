@@ -102,6 +102,13 @@ struct CloudLayerParams {
     moon_gain: f32,
 }
 
+// `x` rounded up in steps of a factor of two's square root: each step is a
+// lattice of its own, which what is laid round the camera stays on until the
+// next (a step itself stays one, however the logarithm rounds).
+fn cloud_step_up(x: f32) -> f32 {
+    return exp2(ceil(log2(x) * 2.0 - 0.01) * 0.5);
+}
+
 fn cloud_logit(p: f32) -> f32 {
     let q = clamp(p, 1e-3, 1.0 - 1e-3);
     return log(q / (1.0 - q));
@@ -276,14 +283,18 @@ fn cloud_unresolved(c: CloudLayerParams, footprint: f32) -> f32 {
     return smoothstep(0.5, 2.0, footprint * c.inv_shape * 4.0);
 }
 
-fn cloud_clumped(c: CloudLayerParams, d: f32, inside: f32, footprint: f32) -> f32 {
-    let clump = 0.25 / c.inv_shape;
+// y: the density within the billows alone.
+fn cloud_clumped(c: CloudLayerParams, d: f32, inside: f32, footprint: f32) -> vec2<f32> {
+    let clump = cloud_clump(c);
     let unresolved = cloud_unresolved(c, footprint);
-    if unresolved <= 0.0 || inside <= 1e-4 || c.extinction <= 0.0 { return d; }
-    let within = d / inside * c.extinction;
-    let effective = inside * (1.0 - exp(-within * clump)) / (clump * c.extinction);
-    return mix(d, effective, unresolved);
+    if unresolved <= 0.0 || inside <= 1e-4 || c.extinction <= 0.0 { return vec2<f32>(d); }
+    let within = min(d / inside, 1.0);
+    let effective = inside * (1.0 - exp(-within * c.extinction * clump)) / (clump * c.extinction);
+    return mix(vec2<f32>(d), vec2<f32>(effective, within), unresolved);
 }
+
+// How far through a billow light goes (km).
+fn cloud_clump(c: CloudLayerParams) -> f32 { return 0.25 / c.inv_shape; }
 
 // Cloud density (0..1, times `extinction` per km) at planet-relative point
 // `x`, at height `h` in the layer (0..1), under `weather`
@@ -301,6 +312,12 @@ fn cloud_point(c: CloudLayerParams, x: vec3<f32>) -> vec3<f32> {
 }
 
 fn cloud_density_under(c: CloudLayerParams, x: vec3<f32>, h: f32, weather: vec2<f32>, footprint: f32, detail: bool) -> f32 {
+    return cloud_densities_under(c, x, h, weather, footprint, detail).x;
+}
+
+// The same, and the density within the billows alone (y): more, where they are
+// smaller than the footprint and there is clear air between them.
+fn cloud_densities_under(c: CloudLayerParams, x: vec3<f32>, h: f32, weather: vec2<f32>, footprint: f32, detail: bool) -> vec2<f32> {
     if c.voxel <= 0.0 { return cloud_smooth_density(c, x, h, weather, footprint, detail); }
     // Voxels: the smooth density at the cell's centre, filled or empty
     // where the cells are large enough to see, blending into it where they
@@ -308,13 +325,13 @@ fn cloud_density_under(c: CloudLayerParams, x: vec3<f32>, h: f32, weather: vec2<
     let cell = cloud_cell(c, x);
     let d = cloud_smooth_density(c, cell, cloud_height(c, cell), weather, max(footprint, c.voxel), detail);
     let blocky = 1.0 - smoothstep(1.0, 4.0, footprint / c.voxel);
-    return mix(d, smoothstep(c.fill - 0.02, c.fill + 0.02, d), blocky);
+    return mix(d, smoothstep(vec2<f32>(c.fill - 0.02), vec2<f32>(c.fill + 0.02), d), blocky);
 }
 
-fn cloud_smooth_density(c: CloudLayerParams, x: vec3<f32>, h: f32, weather: vec2<f32>, footprint: f32, detail: bool) -> f32 {
-    if h <= 0.0 || h >= 1.0 || weather.x <= 1e-4 { return 0.0; }
+fn cloud_smooth_density(c: CloudLayerParams, x: vec3<f32>, h: f32, weather: vec2<f32>, footprint: f32, detail: bool) -> vec2<f32> {
+    if h <= 0.0 || h >= 1.0 || weather.x <= 1e-4 { return vec2<f32>(0.0); }
     let profile = cloud_height_profile(h, weather.y);
-    if profile <= 0.0 { return 0.0; }
+    if profile <= 0.0 { return vec2<f32>(0.0); }
     let lod = cloud_lod(footprint, c.shape_texels);
     let s = textureSampleLevel(cloud_shape, cloud_noise_sampler, x * c.inv_shape + c.shape_offset, lod);
     // Cover carves the billows (thin cover keeps only their cores) and
@@ -326,7 +343,7 @@ fn cloud_smooth_density(c: CloudLayerParams, x: vec3<f32>, h: f32, weather: vec2
     // between clouds (a dim shadow everywhere from a shadow map's texels).
     let sigma = s.g * profile * cloud_unresolved(c, footprint);
     let d = cloud_soft_positive(mean, sigma) - cloud_soft_positive(mean - weather.x, sigma);
-    if d <= 1e-4 { return 0.0; }
+    if d <= 1e-4 { return vec2<f32>(0.0); }
     // The share of the footprint inside a billow.
     let inside = cloud_logistic(mean / max(sigma * 0.5513, 1e-5));
     if !detail { return cloud_clumped(c, d, inside, footprint); }
@@ -436,14 +453,18 @@ const CLOUD_FORWARD: f32 = 0.8;
 const CLOUD_BACK: f32 = -0.3;
 const CLOUD_BACK_SHARE: f32 = 0.3;
 
+// The phase function, its lobes as narrow as `narrow` (1: the droplets' own).
+fn cloud_phase(cos_theta: f32, narrow: f32) -> f32 {
+    return mix(cloud_hg(cos_theta, CLOUD_FORWARD * narrow), cloud_hg(cos_theta, CLOUD_BACK * narrow), CLOUD_BACK_SHARE);
+}
+
 fn cloud_sun_scattering(cos_theta: f32, od: f32) -> f32 {
     var total = 0.0;
     var a = 1.0;
     var b = 1.0;
     var c = 1.0;
     for (var k = 0u; k < CLOUD_OCTAVES; k++) {
-        let phase = mix(cloud_hg(cos_theta, CLOUD_FORWARD * c), cloud_hg(cos_theta, CLOUD_BACK * c), CLOUD_BACK_SHARE);
-        total += a * phase * exp(-od * b);
+        total += a * cloud_phase(cos_theta, c) * exp(-od * b);
         a *= 0.6;
         b *= 0.3;
         c *= 0.5;
