@@ -76,6 +76,17 @@ impl Planet {
         0.66 * self.gravity / self.heat
     }
 
+    /// How near to full the air at the ground is of what is full of it `up`
+    /// metres higher, and holds less by the share `each_degree` with each degree
+    /// that it gets colder.
+    pub(crate) fn damp_under(&self, up: f64, each_degree: f64) -> f64 {
+        // Air that rises gets colder as dry air does, and thinner, so it can take
+        // a fifth more of that before it is full (Earth's dew point: 1.8 K of the
+        // 9.8 K in a km).
+        const THINNER: f64 = 0.82;
+        (-each_degree * THINNER * self.gravity / self.heat * up.max(0.0)).exp()
+    }
+
     /// K near `ground` under lower air that is `colder` than where it is warmest.
     pub(crate) fn warmth(&self, colder: f64, ground: &Ground) -> f64 {
         self.warmest - colder - self.lapse() * ground.height.max(0.0)
@@ -267,6 +278,7 @@ impl Weather {
                 self.fallen[cell][i] += moved.fallen[i];
             }
             self.now[cell] = Now {
+                rises: moved.risen.map(|v| v * an_hour),
                 falls: moved.fallen.map(|v| v * an_hour),
                 grows: moved.condensed.map(|v| v * an_hour),
             };

@@ -569,3 +569,38 @@ fn any_planet_an_author_writes_goes_on() {
         goes_on(world.sound(), 400);
     }
 }
+
+/// How near to dew the air at the ground is: over seas as on Earth (80 to 90%),
+/// half full on a moon with methane rain, and not at all without vapour or far
+/// under the clouds. Where a dust storm blows it lifts more than settles.
+#[test]
+fn air_at_the_ground_is_as_damp_as_its_clouds_are_low() {
+    let after = |world: World, days: f64| {
+        let World {
+            planet,
+            climate,
+            ground,
+            ..
+        } = world;
+        let mut weather = Weather::new(10, planet, climate, 3, |_| ground);
+        while weather.seconds < days * 86_400.0 {
+            weather.step(weather.longest_step());
+        }
+        weather
+    };
+    for (world, from, to) in [
+        (World::earth(), 0.6, 0.9),
+        (World::methane(), 0.2, 0.6),
+        (World::acid(), 0.0, 0.05),
+        (World::desert(), 0.0, 0.0),
+    ] {
+        let weather = after(world.clone(), 5.0);
+        let all = whole(&weather, |_| 1.0);
+        let damp = whole(&weather, |cell| weather.sky(cell).damp) / all;
+        assert!((from..=to).contains(&damp), "{damp} on {world:?}");
+    }
+    let weather = after(World::desert(), 10.0);
+    let decks = (0..weather.grid.cells()).map(|cell| weather.sky(cell).decks[0]);
+    let storm = decks.max_by(|a, b| a.rises.total_cmp(&b.rises)).unwrap();
+    assert!(storm.rises > storm.falls && storm.amount > 0.0, "{storm:?}");
+}

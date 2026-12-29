@@ -20,6 +20,9 @@ pub struct Sky {
     pub high: f64,
     /// K near the ground.
     pub warmth: f64,
+    /// How near the air at the ground is to dew, 0 to 1, of the substance that
+    /// is nearest to it. 0 where there is no vapour.
+    pub damp: f64,
     /// m/s, in the planet's axes: near the ground, and where high clouds are.
     pub wind: [V3; 2],
 }
@@ -34,6 +37,8 @@ pub struct Clouds {
     /// m over the sea.
     pub base: f64,
     pub top: f64,
+    /// kg/m² an hour that came from the ground into the air.
+    pub rises: f64,
     /// kg/m² an hour that fall (mm of rain), and the share of it that is snow.
     pub falls: f64,
     pub snow: f64,
@@ -98,6 +103,11 @@ impl Weather {
             };
             let deck = &substance.deck;
             let base = ground.height.max(0.0) + deck.base + deck.dry * (1.0 - full);
+            if holds > 0.0 {
+                let up = base - ground.height.max(0.0);
+                let damp = self.planet.damp_under(up, substance.each_degree);
+                sky.damp = sky.damp.max(damp);
+            }
             sky.decks[i] = Clouds {
                 cover,
                 amount: air.cloud[i],
@@ -106,6 +116,7 @@ impl Weather {
                     + deck.sheet
                     + deck.heap * form
                     + deck.tower * deep * warm.min(1.0).sqrt(),
+                rises: now.rises[i],
                 falls,
                 snow: substance.snows(warmth),
                 grows: (grows / (0.3 * scale)).clamp(-1.0, 1.0),

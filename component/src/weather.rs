@@ -163,6 +163,7 @@ impl Asked {
 struct Near {
     /// K.
     warmth: f32,
+    damp: f32,
     /// m/s, in the world's axes.
     wind: Vec3,
     /// kg/m² an hour that fall under each share of the sky that is hidden, as
@@ -170,8 +171,12 @@ struct Near {
     wet: f32,
     /// Under which warmth what falls is snow, K.
     freezes: f32,
-    /// kg/m² of dust in the air, and what settles of it an hour.
+    /// kg/m² of dust in the air, what of the light it takes, how far up it
+    /// reaches (m), and what an hour adds to it and what settles.
     dust: f32,
+    dims: f32,
+    reaches: f32,
+    lifts: f32,
     settles: f32,
     /// The share of the ground that is soil, and what the weather left there.
     land: f32,
@@ -182,6 +187,7 @@ struct Near {
 impl Near {
     fn of(weather: &Weather, cell: usize, sky: &weather_sim::Sky) -> Self {
         let mut near = Self {
+            damp: sky.damp as f32,
             wind: DVec3::from_array(sky.wind[0]).as_vec3(),
             warmth: (sky.warmth + weather.planet.lapse() * weather.ground(cell).height.max(0.0))
                 as f32,
@@ -193,10 +199,15 @@ impl Near {
                 wet += deck.falls;
                 freezes += deck.falls * substance.freezes;
             } else {
+                let dims = (deck.amount / substance.hides) as f32;
                 near.dust += deck.amount as f32;
+                near.dims += dims;
+                near.reaches += dims * (deck.top - deck.base) as f32;
+                near.lifts += deck.rises as f32;
                 near.settles += deck.falls as f32;
             }
         }
+        near.reaches /= near.dims.max(1.0e-12);
         let ground = weather.lies(cell);
         near.land = ground.land as f32;
         (near.soaked, near.lies) = (ground.wet as f32, ground.snow as f32);
@@ -209,11 +220,16 @@ impl Near {
     fn part(self, part: f32) -> Self {
         Self {
             warmth: self.warmth * part,
+            damp: self.damp * part,
             wind: self.wind * part,
             wet: self.wet * part,
             // What rains more has more to say on it.
             freezes: self.freezes * self.wet * part,
             dust: self.dust * part,
+            dims: self.dims * part,
+            // What there is more of has more to say on it.
+            reaches: self.reaches * self.dims * part,
+            lifts: self.lifts * part,
             settles: self.settles * part,
             land: self.land * part,
             // The sea beside it says nothing of a coast.
@@ -227,16 +243,21 @@ impl Near {
         for (near, part) in parts {
             let near = near.part(part);
             all.warmth += near.warmth;
+            all.damp += near.damp;
             all.wind += near.wind;
             all.wet += near.wet;
             all.freezes += near.freezes;
             all.dust += near.dust;
+            all.dims += near.dims;
+            all.reaches += near.reaches;
+            all.lifts += near.lifts;
             all.settles += near.settles;
             all.land += near.land;
             all.soaked += near.soaked;
             all.lies += near.lies;
         }
         all.freezes /= all.wet.max(1.0e-12);
+        all.reaches /= all.dims.max(1.0e-12);
         all.soaked /= all.land.max(1.0e-12);
         all.lies /= all.land.max(1.0e-12);
         all
@@ -357,10 +378,14 @@ impl Seen {
         let falls = near.wet * cover as f32 * 0.001 / 3600.0;
         pulsar_air::weather::Weather {
             warmth: warmth.max(0.0),
+            damp: near.damp,
             wind: near.wind,
             rain: falls * (1.0 - snows),
             snow: falls * snows,
             dust: near.dust,
+            dims: near.dims,
+            dust_reaches: near.reaches,
+            lifts: near.lifts / 3600.0,
             settles: near.settles / 3600.0,
             cover: cover as f32,
             soaked: near.soaked,
