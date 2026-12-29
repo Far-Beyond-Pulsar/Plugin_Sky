@@ -1192,7 +1192,7 @@ struct TraceParams {
     sub: [u32; 2],
     frame: u32,
     history: u32,
-    _pad: [u32; 2],
+    previous_jitter: [f32; 2],
 }
 
 /// The traced pixel of each 2x2 block, frame by frame.
@@ -1282,6 +1282,8 @@ pub struct CloudTracePass {
     history: bool,
     /// The camera-cut count of the last frame prepared.
     cut_count: u32,
+    /// The camera's jitter in the last frame drawn (NDC).
+    jitter: [f32; 2],
     xr_mode: bool,
     active: bool,
 }
@@ -1433,6 +1435,7 @@ impl CloudTracePass {
             frame: 0,
             history: false,
             cut_count: 0,
+            jitter: [0.0; 2],
             xr_mode: false,
             active: false,
         }
@@ -1539,6 +1542,7 @@ impl RenderPass for CloudTracePass {
         };
         self.frame += 1;
         let current = self.current();
+        let [x, y, ..] = ctx.camera_data.jitter_frame;
         let params = TraceParams {
             full: targets.full,
             half: targets.half,
@@ -1546,7 +1550,7 @@ impl RenderPass for CloudTracePass {
             sub: SUB_PIXELS[(self.frame % 4) as usize],
             frame: self.frame as u32,
             history: u32::from(self.history),
-            _pad: [0; 2],
+            previous_jitter: std::mem::replace(&mut self.jitter, [x, y]),
         };
         ctx.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
 

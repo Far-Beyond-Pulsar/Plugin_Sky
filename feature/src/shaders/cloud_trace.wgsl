@@ -45,7 +45,8 @@ struct TraceParams {
     frame: u32,
     // Non-zero when last frame's output is this frame's history.
     history: u32,
-    _pad: vec2<u32>,
+    // The camera's jitter last frame (NDC).
+    previous_jitter: vec2<f32>,
 }
 
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
@@ -152,12 +153,31 @@ fn footprint_depth(p: vec2<u32>) -> f32 {
 }
 
 // The view ray (unit, world) through the centre of half-resolution pixel
-// `p`, and its length per unit of view depth.
+// `p`, and its length per unit of view depth. The clouds' picture, like every
+// medium's, lies on the unjittered screen: a still view's pixel is one ray,
+// and what it holds is where that ray says.
 fn pixel_ray(p: vec2<u32>) -> vec4<f32> {
-    let uv = (vec2<f32>(p) + 0.5) / vec2<f32>(params.half);
-    let ray = sky_view_ray(cameras[0].view, cameras[0].proj, helio_uv_to_ndc(uv));
+    return ray_at(vec2<f32>(p) + 0.5);
+}
+
+// The same through the point `at` (pixels).
+fn ray_at(at: vec2<f32>) -> vec4<f32> {
+    let uv = at / vec2<f32>(params.half);
+    let ray = sky_view_ray(cameras[0].view, cameras[0].proj, helio_uv_to_ndc(uv) + cameras[0].jitter_frame.xy);
     let len = length(ray);
     return vec4<f32>(ray / len, len);
+}
+
+// How far (km) along `d` clouds are that are `front` along `other`, a way near
+// it: as high up. From space the ground falls away between two pixels by more
+// than clouds are high, and one's distance is over or under the other's clouds.
+fn front_along(d: vec3<f32>, other: vec3<f32>, front: f32) -> f32 {
+    let up = normalize(sky_frame.eye.xyz + other * front);
+    let sinks = dot(other, up);
+    let mine = dot(d, up);
+    // Along the clouds the height says nothing of how far they are.
+    if sinks * mine <= 0.0 || abs(mine) < 0.02 { return front; }
+    return front * clamp(sinks / mine, 0.5, 2.0);
 }
 
 // The distance (km) geometry under depth `depth` lies along a ray of
@@ -676,11 +696,17 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
     let fw = select(bil, cw, cw_sum > 1e-4) * vec4<f32>(c00.a, c10.a, c01.a, c11.a);
     let opacity_sum = fw.x + fw.y + fw.z + fw.w;
     var placed = opacity_sum > 1e-4;
-    let interp_front = select(
-        limit,
-        dot(fw, vec4<f32>(td00.x, td10.x, td01.x, td11.x)) / max(opacity_sum, 1e-6),
-        placed,
-    );
+    let fronts = vec4<f32>(td00.x, td10.x, td01.x, td11.x);
+    var interp_front = limit;
+    if placed {
+        interp_front = 0.0;
+        for (var k = 0; k < 4; k++) {
+            if fw[k] <= 0.0 { continue; }
+            let q = clamp(base + vec2<i32>(k & 1, k >> 1), vec2<i32>(0), vec2<i32>(params.quarter) - 1);
+            let there = ray_at(vec2<f32>(vec2<u32>(q) * 2u + params.sub) + 0.5);
+            interp_front += fw[k] / opacity_sum * front_along(ray.xyz, there.xyz, fronts[k]);
+        }
+    }
     let traced = all(p % 2u == params.sub);
     var current = interp_color;
     var front = interp_front;
@@ -746,7 +772,7 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
     let seen_at = min(select(nearest, front, placed), min(limit, 1.0e4));
     let world = camera.position_near.xyz + ray.xyz * (seen_at * 1000.0);
     let clip = camera.prev_view_proj * vec4<f32>(world, 1.0);
-    let prev_uv = helio_ndc_to_uv(clip.xy / clip.w);
+    let prev_uv = helio_ndc_to_uv(clip.xy / clip.w - params.previous_jitter);
     let valid = params.history != 0u && clip.w > 0.0 && all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv <= vec2<f32>(1.0));
     var color = current;
     var out_front = front;
@@ -774,21 +800,24 @@ fn reconstruct(@builtin(global_invocation_id) id: vec3<u32>) {
             let bw = select(1.0 - h_f.x, h_f.x, o.x == 1) * select(1.0 - h_f.y, h_f.y, o.y == 1);
             let compat = cloud_limit_match(limit, hd.y);
             compat_sum += bw * compat;
-            if compat > 0.0 && hd.x < CLOUD_UNLIMITED * 0.98 {
-                h_front_sum += bw * compat * hd.x;
-                h_front_w += bw * compat;
+            // What holds no clouds has no front.
+            let placed_w = bw * compat * textureLoad(history_color, hq, 0).a;
+            if placed_w > 1e-6 && hd.x < CLOUD_UNLIMITED * 0.98 {
+                let there = ray_at(vec2<f32>(p) + 0.5 + (vec2<f32>(hq) + 0.5 - prev_uv * vec2<f32>(history_size)));
+                h_front_sum += placed_w * front_along(ray.xyz, there.xyz, hd.x);
+                h_front_w += placed_w;
             }
         }
         if compat_sum >= 0.1 {
-            // A pixel that reprojects onto itself (give or take the camera's
-            // jitter, half a pixel here) sees what it saw: the box holds only
+            // A pixel that reprojects onto itself (give or take half a pixel)
+            // sees what it saw: the box holds only
             // this frame's rays round it, and clipping the average of many
             // frames to them makes a still sky flicker. The clip comes in as
             // the pixel moves, whole at one and a half pixels.
             let kept = textureSampleLevel(history_color, lut_sampler, prev_uv, 0.0);
             let motion = length(prev_uv * vec2<f32>(history_size) - (vec2<f32>(p) + 0.5));
             let history = mix(kept, clamp(kept, box_min, box_max), saturate(motion - 0.5));
-            let history_front = select(front, h_front_sum / max(h_front_w, 1e-6), h_front_w > 1e-4);
+            let history_front = select(front, h_front_sum / max(h_front_w, 1e-6), h_front_w > 1e-6);
             let keep = select(CLOUD_HISTORY_NONTRACED_WEIGHT, CLOUD_HISTORY_WEIGHT, traced) * compat_sum;
             color = mix(current, history, keep);
             // Fronts blend with the same temporal weights as colour. The limit

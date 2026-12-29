@@ -104,6 +104,30 @@ fn drawn_after(
     suns: &[DirectionalLight],
     noise: impl Fn(u32) -> u8,
 ) -> Vec<[[f32; 4]; 2]> {
+    drawn_with(
+        settled,
+        row,
+        eye,
+        view,
+        suns,
+        noise,
+        |frames| frames,
+        |_, _| (),
+    )
+}
+
+/// The same of frames made `ready`, `each` changed before it is drawn.
+#[allow(clippy::too_many_arguments)] // A view of a sky, and how it is drawn.
+fn drawn_with(
+    settled: u32,
+    row: AtmosphereRow,
+    eye: f32,
+    view: View,
+    suns: &[DirectionalLight],
+    noise: impl Fn(u32) -> u8,
+    ready: impl FnOnce(Frames) -> Frames,
+    mut each: impl FnMut(&mut Frames, u32),
+) -> Vec<[[f32; 4]; 2]> {
     let gpu = gpu().expect("checked by the caller");
     let device = &gpu.device;
     let side = view.side / 2;
@@ -135,13 +159,14 @@ fn drawn_after(
         copied: copied.clone(),
         frames: frames.clone(),
     };
-    let mut drawn = Frames::seeing(gpu, row, eye, view, suns, |graph| {
+    let mut drawn = ready(Frames::seeing(gpu, row, eye, view, suns, |graph| {
         graph.add_pass(Box::new(Noise::new(gpu, noise)));
         graph.add_pass(Box::new(CloudTracePass::new(device)));
         graph.add_pass(Box::new(copy));
-    });
+    }));
     drawn.until(|| frames.load(Ordering::Acquire) > 0);
     while frames.load(Ordering::Acquire) < settled {
+        each(&mut drawn, frames.load(Ordering::Acquire));
         drawn.frame(|_| ());
     }
     let pixels = read(gpu, &copied);
@@ -279,6 +304,86 @@ fn clouds_are_as_thick_and_as_far_as_their_density_says() {
     assert!(off.len() > 500);
     // 0.013 of it is the march's own steps; with the weather a step late, 0.030.
     assert!(mean < 0.02, "{mean}");
+}
+
+/// Seen from space, a cloud is as far as the clouds' height on its own pixel's
+/// way, whatever the frame's jitter: half a pixel is kilometres there, and what
+/// stands that much farther than it is, is under the sea.
+#[test]
+fn clouds_from_space_stand_as_high_as_they_are() {
+    if gpu().is_none() {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    }
+    // At the planet half way to its edge, where it falls away by a pixel's
+    // width in a pixel (10 km).
+    let off_centre = 8.0f32.to_radians();
+    let view = View {
+        side: 192,
+        fov_y: 0.075,
+        pitch: off_centre - std::f32::consts::FRAC_PI_2,
+    };
+    let up = 26_000.0;
+    let weather = CloudLayer::cumulus().weather;
+    let clouds = CloudLayer {
+        coverage: 0.25,
+        // No sheet over them.
+        weather: PlanetWeather {
+            cirrus: 0.0,
+            ..weather
+        },
+        ..CloudLayer::cumulus()
+    };
+    let row = AtmosphereRow::earth().with_clouds(clouds);
+    let radius = row.bottom_radius;
+    // The frame's jitter, each step a while: what the last frames held has it.
+    let steps = [[0.4, 0.4], [-0.4, -0.4], [0.4, -0.4], [-0.4, 0.4]];
+    for last in [steps[0], steps[1]] {
+        let drawn = drawn_with(
+            24,
+            row,
+            up * 1000.0,
+            view,
+            &[],
+            white,
+            |frames| frames.over_ground(radius),
+            |frames, k| frames.shake(if k < 23 { steps[k as usize % 4] } else { last }),
+        );
+        let side = view.side / 2;
+        let on = |k: u32| ((k as f32 + 0.5) / side as f32 * 2.0 - 1.0) * (0.5 * view.fov_y).tan();
+        let eye = glam::DVec3::Y * f64::from(radius + up);
+        let mut heights: Vec<f64> = drawn
+            .iter()
+            .zip(0u32..)
+            .filter(|(pixel, _)| pixel[0][3] > 0.05)
+            .map(|(pixel, i)| {
+                let ahead = glam::Vec3::new(on(i % side), -on(i / side), -1.0).as_dvec3();
+                let ahead = glam::DQuat::from_rotation_x(f64::from(view.pitch)) * ahead;
+                (eye + ahead.normalize() * f64::from(pixel[1][0])).length() - f64::from(radius)
+            })
+            .collect();
+        heights.sort_by(f64::total_cmp);
+        let of = |part: f64| heights[(part * (heights.len() - 1) as f64) as usize];
+        println!(
+            "{} pixels, {last:?}: {:.2} {:.2} {:.2} {:.2} {:.2} km up, of {}..{}",
+            heights.len(),
+            of(0.0),
+            of(0.01),
+            of(0.5),
+            of(0.99),
+            of(1.0),
+            clouds.bottom_km,
+            clouds.top_km
+        );
+        assert!(heights.len() > 2000);
+        assert!(
+            of(0.001) > f64::from(clouds.bottom_km) - 0.3
+                && of(0.999) < f64::from(clouds.top_km) + 0.3,
+            "from {} to {} km up",
+            of(0.001),
+            of(0.999)
+        );
+    }
 }
 
 /// No sun comes through a thick deck: a hundredth of it is a disc brighter than

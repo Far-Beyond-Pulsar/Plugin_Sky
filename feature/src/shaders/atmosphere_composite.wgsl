@@ -146,14 +146,17 @@ fn own_air(uv: vec2<f32>, d: vec3<f32>, limit: f32) -> Scattering {
     return out;
 }
 
-// The clouds in front of a pixel at `uv`, towards `d`, whose geometry is
+// The clouds in front of a pixel at `raster_uv`, towards `d`, whose geometry is
 // `distance` km away (CLOUD_UNLIMITED: sky): rgb their light, a their opacity. Of the four
 // half-resolution texels around it, those whose footprint reached at least
 // as far count (the others stopped at nearer geometry and saw less sky);
 // a texel's clouds count only where their front is nearer than the
 // geometry.
-fn clouds_in_front(uv: vec2<f32>, d: vec3<f32>, distance: f32) -> vec4<f32> {
+fn clouds_in_front(raster_uv: vec2<f32>, d: vec3<f32>, distance: f32) -> vec4<f32> {
     if !sky_has_clouds(frame.planet) || layers.night.y <= 0.0 { return vec4<f32>(0.0); }
+    // The clouds' picture lies on the unjittered screen, this pixel's ray on
+    // the jittered one.
+    let uv = raster_uv - cameras[0].jitter_frame.xy * vec2<f32>(0.5, -0.5);
     let size = vec2<i32>(textureDimensions(cloud_color));
     let at = uv * vec2<f32>(size) - 0.5;
     let base = vec2<i32>(floor(at));
