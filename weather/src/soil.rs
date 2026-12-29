@@ -114,6 +114,18 @@ impl Soil {
         1.0 - (0..SUBSTANCES).map(covered).fold(0.0, f64::max)
     }
 
+    /// How much of what a sea gives it gives now, 0 to 1.
+    pub(crate) fn gives_now(&self, ground: &Ground) -> f64 {
+        if ground.soil() == 0.0 {
+            return 0.0;
+        }
+        let gives = |i| {
+            let [snow, wet, deep] = self.shares(i, ground);
+            SNOW_GIVES * snow + wet + deep
+        };
+        (0..SUBSTANCES).map(gives).fold(0.0, f64::max)
+    }
+
     /// kg/m² that rise from it where a sea would give `most`.
     pub(crate) fn gives(&mut self, i: usize, ground: &Ground, most: f64) -> f64 {
         let [snow, wet, deep] = self.shares(i, ground);

@@ -81,6 +81,7 @@ impl World {
         within(&mut climate.below.reach, 0.0, 3.0);
         within(&mut climate.below.pairs, 0.0, 12.0);
         // It stays warmer than nothing.
+        within(&mut climate.swings, 0.0, 0.5 * planet.warmest);
         within(&mut climate.colder, 0.0, 0.9 * planet.warmest / planet.air);
 
         within(&mut climate.storminess, 0.0, 1.0);

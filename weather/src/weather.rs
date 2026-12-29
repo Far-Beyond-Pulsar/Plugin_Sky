@@ -1,3 +1,4 @@
+use crate::day::{Day, Swung};
 use crate::flow::{Room, rates};
 use crate::grid::Grid;
 use crate::math::{V3, dot, scale};
@@ -127,6 +128,9 @@ pub struct Weather {
     /// In the last step: what fell, and the vapour that became cloud, below 0
     /// where clouds dissolved.
     pub(crate) now: Vec<Now>,
+    /// Where the sun is now. None: every hour is the mean of its day.
+    pub day: Option<Day>,
+    pub(crate) swung: Swung,
     pub storms: Vec<Storm>,
     pub dice: Dice,
     pub(crate) heights: Vec<f64>,
@@ -187,6 +191,8 @@ impl Weather {
             risen: vec![[0.0; SUBSTANCES]; cells],
             fallen: vec![[0.0; SUBSTANCES]; cells],
             now: vec![Now::default(); cells],
+            day: None,
+            swung: Swung::default(),
             storms: Vec::new(),
             tops,
             held,
@@ -259,15 +265,19 @@ impl Weather {
         );
         self.climate
             .tops(&self.planet, &self.grid.up, &self.held, &mut self.tops);
+        self.swing(seconds);
+        let hours = self.hours();
         self.heat.clear();
         let fastest = self.strong() + self.planet.wave_speed();
         for (cell, air) in self.air.iter_mut().enumerate() {
             physics::mend(air, fastest);
+            let (ground, up) = (&self.ground[cell], self.grid.up[cell]);
             let moved = physics::step(
                 &self.planet,
                 &self.climate,
-                &self.ground[cell],
-                (self.grid.up[cell], self.tops[cell]),
+                ground,
+                (up, self.tops[cell]),
+                hours[cell],
                 (air, &mut self.soil[cell]),
                 seconds,
             );
