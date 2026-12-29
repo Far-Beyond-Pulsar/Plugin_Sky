@@ -1,7 +1,8 @@
 use crate::flow::{Room, rates};
 use crate::grid::Grid;
 use crate::math::{V3, dot, scale};
-use crate::physics::{self, Amounts, Climate, Ground, Now, SUBSTANCES};
+use crate::physics::{self, Amounts, Climate, Ground, Held, Now, SUBSTANCES};
+use crate::stirred::{Pattern, Stirred};
 use crate::storms::{self, Dice, Storm};
 
 /// Of a cell, how far waves with the wind behind them may go in one part of a
@@ -111,6 +112,10 @@ pub struct Weather {
     pub storms: Vec<Storm>,
     pub dice: Dice,
     pub(crate) heights: Vec<f64>,
+    /// How high the climate pulls the lower air's top to over each cell, m.
+    pub(crate) tops: Vec<f64>,
+    held: Held,
+    pub(crate) stirred: Stirred,
     /// Memory for a step, kept between steps.
     heat: Vec<f64>,
     spread: Vec<f64>,
@@ -132,9 +137,11 @@ impl Weather {
         let grid = Grid::new(side, planet.radius);
         let ground: Vec<Ground> = grid.up.iter().map(|up| ground(*up)).collect();
         let mut dice = Dice(seed);
-        let begins = |(up, ground): (&V3, &Ground)| {
-            let top = climate.top_at(climate.shade(&planet, *up))
-                + 0.04 * planet.air * (dice.roll() - 0.5);
+        let (mut tops, mut held) = (Vec::new(), Held::default());
+        held.follow(climate.below, &grid, &planet);
+        climate.tops(&planet, &grid.up, &held, &mut tops);
+        let begins = |((up, ground), top): ((&V3, &Ground), &f64)| {
+            let top = top + 0.04 * planet.air * (dice.roll() - 0.5);
             let low = top - ground.in_the_way();
             let mut vapour = [0.0; SUBSTANCES];
             for (i, substance) in climate.carried() {
@@ -150,9 +157,10 @@ impl Weather {
                 ..Air::default()
             }
         };
-        let air = grid.up.iter().zip(&ground).map(begins).collect();
+        let air = grid.up.iter().zip(&ground).zip(&tops).map(begins).collect();
         let cells = grid.cells();
         Self {
+            stirred: Stirred::new(side, seed),
             planet,
             climate,
             air,
@@ -161,6 +169,8 @@ impl Weather {
             fallen: vec![[0.0; SUBSTANCES]; cells],
             now: vec![Now::default(); cells],
             storms: Vec::new(),
+            tops,
+            held,
             heights: ground.iter().map(Ground::in_the_way).collect(),
             ground,
             grid,
@@ -204,6 +214,8 @@ impl Weather {
     /// `seconds` later. No longer than [`Self::longest_step`].
     pub fn step(&mut self, seconds: f64) {
         self.seconds += seconds;
+        self.held
+            .follow(self.climate.below, &self.grid, &self.planet);
         let parts = self.parts(seconds);
         for _ in 0..parts {
             self.flow(seconds / f64::from(parts));
@@ -217,6 +229,8 @@ impl Weather {
             &mut self.air,
             seconds,
         );
+        self.climate
+            .tops(&self.planet, &self.grid.up, &self.held, &mut self.tops);
         self.heat.clear();
         let fastest = self.strong() + self.planet.wave_speed();
         for (cell, air) in self.air.iter_mut().enumerate() {
@@ -225,7 +239,7 @@ impl Weather {
                 &self.planet,
                 &self.climate,
                 &self.ground[cell],
-                self.grid.up[cell],
+                (self.grid.up[cell], self.tops[cell]),
                 air,
                 seconds,
             );
@@ -247,6 +261,16 @@ impl Weather {
             &mut self.spread,
             &mut self.air,
         );
+        let (radius, days) = (self.planet.radius, self.climate.storm_days);
+        // Clouds are in the lower air.
+        self.stirred
+            .step(radius, days, seconds, |cell| self.air[cell].wind(0));
+    }
+
+    /// How the wind has stirred the patterns of the clouds that are finer than a
+    /// cell.
+    pub fn patterns(&self) -> &[Pattern; 2] {
+        &self.stirred.patterns
     }
 
     /// Only the winds and what they carry (three stages, third order in time).
@@ -257,6 +281,7 @@ impl Weather {
                 &self.grid,
                 &self.planet,
                 &self.heights,
+                &self.held.sides,
                 &self.air,
                 &mut self.room,
             );

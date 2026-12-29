@@ -43,7 +43,10 @@ A wind in balance with its pressure (the second test of Williamson and others, 1
   air's way, up to 1200 m of it, and the air over high ground holds less vapour: so it rains where the wind comes up
   to them, and less behind them.
 - **What lies below** a planet without ground is not still. It streams in belts, and the lower wind is pulled to those
-  streams instead of to rest.
+  streams instead of to rest. The streams are warm on one side and cold on the other, as far as the planet's turning
+  holds that up (`Held`): the lower layer is pulled to that height too. A belt is a few cells wide, and the waves that
+  the sides make of a slope between cells would wear its height down in a day. What the streams hold up is taken out of
+  those waves, so it stands. With both, the belts of `gas_giant` blow at 14 to 27 m/s, and without at 1 to 5.
 - **Water**, or methane, ammonia or acid, rises from the sea by wind and dryness. What is over the most that the air holds becomes cloud, and its
   heat lifts air into the upper layer, which draws in more: this is what makes rain gather in bands and fronts. The
   lift spreads over the cells around, otherwise one cell draws in all the water near it and stays a point of rain.
@@ -54,6 +57,19 @@ A wind in balance with its pressure (the second test of Williamson and others, 1
   this size of cells, which is too slow against the ground's friction. So they are started, as models of the upper
   air do (Vallis and others, 2004): a push that turns the air about a place for two to five days and goes along with
   it. It moves no air together and makes no cloud. Fronts and rain are what the air does with it.
+
+## Patterns finer than a cell
+
+The clouds in a cell are not the same all over, and whoever draws them needs to know how. `Weather::patterns` says where
+the air of each cell was when a pattern was laid on it. That place goes with the lower wind: each step reads it where the
+air came from, on a smooth curve through the cells (third order). Noise at that place is wound up by storms and drawn out
+by jets.
+
+There are two patterns, each laid anew when it is as old as the planet's storms get (1 to 15 days). How much one shows
+goes from 0 to 1 and back in that time, and the other one is half of it behind. Air that goes round like a wheel brings
+its pattern along to within a sixth of a cell after half a turn, over all edges of the faces.
+
+It takes about 3 ms a step with 48 cells a side, and 8 of the 24 bytes a cell that are saved.
 
 ## What comes of it
 

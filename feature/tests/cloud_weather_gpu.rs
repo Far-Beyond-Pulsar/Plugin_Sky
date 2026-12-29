@@ -4,11 +4,11 @@
 
 use std::sync::atomic::Ordering;
 
-use glam::DVec3;
+use glam::{DQuat, DVec3};
 use helio_frame_api::rays::stream::SceneRay;
 use helio_pass_sky::changes::{changed, CloudStateRow};
 use helio_pass_sky::weather::{over, Carried, Weather};
-use helio_pass_sky::weather_map::{Borders, Region, WeatherMap};
+use helio_pass_sky::weather_map::{Faces, Fine, Region, WeatherMap};
 use helio_pass_sky::{AtmosphereRow, CloudLayer, PlanetWeather};
 
 mod common;
@@ -185,7 +185,8 @@ fn the_clouds_are_drawn_as_the_game_says() {
 }
 
 /// A game that simulates the weather sees the clouds where they are drawn:
-/// each region between two times.
+/// each region between two times, with the finer patterns where its wind took
+/// them.
 #[test]
 fn the_weather_that_a_game_simulates_is_drawn() {
     if gpu().is_none() {
@@ -206,7 +207,28 @@ fn the_weather_that_a_game_simulates_is_drawn() {
             })
             .collect()
     };
-    let map = WeatherMap::new(&Borders::new(SIDE), &regions(0.0), &regions(5.0));
+    // One pattern goes on, and the other was made since the earlier time.
+    let patterns = |made: u32, turned: f64| {
+        let turn = |by: f64| DQuat::from_rotation_z(by) * DQuat::from_rotation_x(0.4 * by);
+        let from = |by: f64| {
+            let ups = (0..grid.cells()).map(|cell| DVec3::from_array(grid.up(cell)));
+            // More of it the further north: it is drawn out.
+            ups.map(|up| (turn(by * (1.0 + up.y)) * up).as_vec3().to_array())
+                .collect()
+        };
+        [
+            (0, 0.4 + 0.1 * turned as f32, from(turned)),
+            (made, 0.1, from(0.0)),
+        ]
+        .map(|(made, age, from)| weather_sim::Pattern { made, age, from })
+    };
+    let fine = Fine {
+        waves: 4.0,
+        strength: 0.8,
+        stirred: [&patterns(1, 1.0), &patterns(3, 1.02)],
+    };
+    let regions = [&regions(0.0)[..], &regions(5.0)];
+    let map = WeatherMap::new(&Faces::new(SIDE), regions, Some(&fine));
     let mut sky = skies()[1];
     let places = places(&sky);
     let word = CloudStateRow {

@@ -80,7 +80,17 @@ fn carried(here: &Row, slopes: &[Row; 3], from: [f32; 3]) -> Row {
     out
 }
 
-pub(crate) fn rates(grid: &Grid, planet: &Planet, ground: &[f64], air: &[Air], room: &mut Room) {
+/// How the air changes in a second, over the `ground` in its way. What is `held`
+/// up by streams below ([`crate::physics::Held::sides`]) is no wave: the grid
+/// lets it stand.
+pub(crate) fn rates(
+    grid: &Grid,
+    planet: &Planet,
+    ground: &[f64],
+    held: &[f32],
+    air: &[Air],
+    room: &mut Room,
+) {
     let cells = grid.cells();
     room.values.clear();
     let between = planet.gravity_between();
@@ -105,7 +115,8 @@ pub(crate) fn rates(grid: &Grid, planet: &Planet, ground: &[f64], air: &[Air], r
     room.rate.resize(cells, Air::default());
     let rate = &mut room.rate;
     let speed = planet.wave_speed() as f32;
-    for edge in &grid.edges {
+    for (side, edge) in grid.edges.iter().enumerate() {
+        let held = [held.get(side).copied().unwrap_or(0.0), 0.0];
         let (a, b) = (edge.a as usize, edge.b as usize);
         let (va, vb) = (&values[a], &values[b]);
         let mut at_a = carried(va, &slopes[a], edge.from_a);
@@ -125,7 +136,8 @@ pub(crate) fn rates(grid: &Grid, planet: &Planet, ground: &[f64], air: &[Air], r
         for l in 0..2 {
             let (across_a, across_b) = (along(&at_a, l), along(&at_b, l));
             let (pressure_a, pressure_b) = (at_a[PRESSURE + l], at_b[PRESSURE + l]);
-            let across = 0.5 * (across_a + across_b) + 0.5 * (pressure_a - pressure_b) / speed;
+            let across =
+                0.5 * (across_a + across_b) + 0.5 * (pressure_a - pressure_b - held[l]) / speed;
             let pressure = 0.5 * (pressure_a + pressure_b) + 0.5 * speed * (across_a - across_b);
             let from = if across > 0.0 { &at_a } else { &at_b };
             let long = edge.long;

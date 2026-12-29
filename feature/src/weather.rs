@@ -405,14 +405,14 @@ fn weather_at(w: &Planet, n: Vec3, tropics: f32) -> PlanetWeather {
     }
 }
 
-fn gradient_noise(p: Vec3, seed: u32) -> f32 {
+pub(crate) fn gradient_noise(p: Vec3, seed: u32) -> f32 {
     gradients(p, |cell| {
         let [x, y, z, _] = random4(cell, seed);
         Vec3::new(x, y, z)
     })
 }
 
-fn fbm(p: Vec3, octaves: u32, seed: u32) -> f32 {
+pub(crate) fn fbm(p: Vec3, octaves: u32, seed: u32) -> f32 {
     let (mut sum, mut total, mut amplitude, mut q) = (0.0, 0.0, 0.5, p);
     for octave in 0..octaves {
         sum += gradient_noise(q, seed.wrapping_add(octave * 101)) * amplitude;

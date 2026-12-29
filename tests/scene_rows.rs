@@ -364,7 +364,7 @@ fn what_the_game_says_of_its_clouds_reaches_the_sky() {
 #[test]
 fn a_skys_simulated_weather_reaches_it() {
     use helio_pass_sky::atmosphere::WEATHER_CELLS_BUFFER;
-    use helio_pass_sky::weather_map::{Borders, Region, WeatherMap};
+    use helio_pass_sky::weather_map::{Faces, Region, WeatherMap};
     use sky_component::{AtmosphereComponent, WeatherMapSource};
     let Some((device, queue)) = device() else {
         eprintln!("skipping: no GPU adapter available");
@@ -394,7 +394,7 @@ fn a_skys_simulated_weather_reaches_it() {
     assert!(told(&mut scene, home).is_empty(), "nobody simulates it");
 
     const SIDE: usize = 4;
-    let borders = Borders::new(SIDE);
+    let faces = Faces::new(SIDE);
     let map = |anomaly: f32| {
         let regions = |more: f32| -> Vec<Region> {
             let region = |cell: usize| Region {
@@ -403,7 +403,7 @@ fn a_skys_simulated_weather_reaches_it() {
             };
             (0..6 * SIDE * SIDE).map(region).collect()
         };
-        WeatherMap::new(&borders, &regions(0.0), &regions(0.5))
+        WeatherMap::new(&faces, [&regions(0.0), &regions(0.5)], None)
     };
     let maps = [0.1, 0.2, 0.3].map(map);
     for (sky, map) in [(home, &maps[0]), (moon, &maps[1])] {

@@ -62,8 +62,7 @@ impl Weather {
         let now = &self.now[cell];
         let colder = climate.colder_at(air.thick[0] + ground.in_the_way());
         // Where the ground is warmer than the air over it, air rises in towers.
-        let below = climate.shade(&self.planet, self.grid.up[cell]);
-        let unstable = 0.065 * (colder - climate.colder_at(climate.top_at(below)));
+        let unstable = 0.065 * (colder - climate.colder_at(self.tops[cell]));
         // How much of its own heat what condenses has to give: 1 on a warm sea.
         let warm = (-0.065 * colder).exp();
         let warmth = self.planet.warmest - colder - self.planet.lapse() * ground.height.max(0.0);

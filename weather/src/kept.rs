@@ -7,7 +7,7 @@ use crate::storms::{Dice, Storm};
 use crate::weather::{Air, Planet, Weather};
 
 /// The first byte: a later layout has another.
-const LAYOUT: u8 = 2;
+const LAYOUT: u8 = 3;
 /// The most cells along a side that are read.
 const FINEST: usize = 256;
 /// Numbers of a cell's air ([`numbers`]): those of its winds, and with all
@@ -57,6 +57,27 @@ fn air_of(n: [f64; MOST], up: V3) -> Air {
     }
 }
 
+/// A direction in two numbers of -1 to 1 (the octahedron's faces, laid flat).
+pub fn flat(towards: [f32; 3]) -> [f32; 2] {
+    let [x, y, z] = towards;
+    let all = (x.abs() + y.abs() + z.abs()).max(1.0e-12);
+    let (x, y) = (x / all, y / all);
+    if z >= 0.0 {
+        [x, y]
+    } else {
+        [(1.0 - y.abs()).copysign(x), (1.0 - x.abs()).copysign(y)]
+    }
+}
+
+/// The direction that is [`flat`] there.
+pub fn round([x, y]: [f32; 2]) -> [f32; 3] {
+    let z = 1.0 - x.abs() - y.abs();
+    let under = (-z).max(0.0);
+    let (x, y) = (x - under.copysign(x), y - under.copysign(y));
+    let long = (x * x + y * y + z * z).sqrt().max(1.0e-12);
+    [x / long, y / long, z / long]
+}
+
 struct Bytes<'a>(&'a [u8]);
 
 impl Bytes<'_> {
@@ -78,9 +99,9 @@ impl Weather {
         WINDS + 2 * climate.carried().count()
     }
 
-    /// All that goes on: 12 bytes a cell, 4 more for each substance, and a
-    /// little more. What it reads back
-    /// as is off by less than a 65 000th of the range of each value.
+    /// All that goes on: 20 bytes a cell, 4 more for each substance, and a
+    /// little more. What it reads back as is off by less than a 65 000th of the
+    /// range of each value.
     pub fn write(&self) -> Vec<u8> {
         let each = Self::each(&self.climate);
         let mut out = vec![LAYOUT, each as u8];
@@ -106,6 +127,13 @@ impl Weather {
             for value in values {
                 let share = (value - f64::from(least)) / range;
                 out.extend(((share * 65_535.0).round() as u16).to_le_bytes());
+            }
+        }
+        for pattern in &self.stirred.patterns {
+            out.extend(pattern.made.to_le_bytes());
+            out.extend(pattern.age.to_le_bytes());
+            for number in pattern.from.iter().flat_map(|from| flat(*from)) {
+                out.extend(((number * 32_767.0).round() as i16).to_le_bytes());
             }
         }
         out
@@ -140,7 +168,8 @@ impl Weather {
             });
         }
         let count = 6 * side * side;
-        if bytes.0.len() != each * (8 + 2 * count) || !seconds.is_finite() {
+        let patterns = 2 * (8 + 4 * count);
+        if bytes.0.len() != each * (8 + 2 * count) + patterns || !seconds.is_finite() {
             return None;
         }
         let mut cells = vec![[0.0; MOST]; count];
@@ -157,6 +186,14 @@ impl Weather {
         let mut weather = Self::new(side, planet, climate, dice.0, ground);
         for ((air, up), cell) in weather.air.iter_mut().zip(&weather.grid.up).zip(cells) {
             *air = air_of(cell, *up);
+        }
+        for pattern in &mut weather.stirred.patterns {
+            pattern.made = u32::from_le_bytes(bytes.take()?);
+            pattern.age = (bytes.number()? as f32).clamp(0.0, 1.0);
+            for from in &mut pattern.from {
+                let mut number = || Some(f32::from(i16::from_le_bytes(bytes.take()?)) / 32_767.0);
+                *from = round([number()?, number()?]);
+            }
         }
         (weather.seconds, weather.dice, weather.storms) = (seconds, dice, storms);
         Some(weather)
@@ -198,5 +235,26 @@ impl Weather {
         }
         (self.seconds, self.dice) = (other.seconds, other.dice);
         self.storms.clone_from(&other.storms);
+        self.stirred.go_on_from(&other.stirred);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_direction_laid_flat_is_the_same_again() {
+        let grid = crate::Grid::new(6, 1.0);
+        let axes = [0, 1, 2].map(|k| std::array::from_fn(|i| f64::from(u8::from(i == k))));
+        let below = axes.map(|axis: V3| scale(axis, -1.0));
+        for up in grid.up.iter().chain(&axes).chain(&below) {
+            let towards = up.map(|v| v as f32);
+            let laid = flat(towards);
+            assert!(laid.iter().all(|v| v.abs() <= 1.0), "{laid:?}");
+            let again = round(laid);
+            let off = again.iter().zip(towards).map(|(a, b)| (a - b).abs());
+            assert!(off.fold(0.0, f32::max) < 1.0e-6, "{towards:?} {again:?}");
+        }
     }
 }

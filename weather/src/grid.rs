@@ -222,6 +222,36 @@ impl Grid {
         self.area[cell]
     }
 
+    /// Puts the `values` of all cells into `soft`, each half its own and half of
+    /// those round it. An edge that goes slantwise over the cells has no steps
+    /// then.
+    pub fn soften(&self, values: &[f64], soft: &mut Vec<f64>) {
+        soft.clear();
+        soft.extend(self.neighbours.iter().zip(values).map(|(next, own)| {
+            let round = next.iter().map(|next| values[*next as usize]);
+            0.5 * own + 0.125 * round.sum::<f64>()
+        }));
+    }
+
+    /// `times` a value of each cell is carried to the sides along its slope: how
+    /// much more than the second cell's the first one's is there.
+    pub(crate) fn apart(&self, values: &[f64], times: f64) -> Vec<f32> {
+        let carried = |cell: u32, from: [f32; 3]| {
+            let cell = cell as usize;
+            let mut sum = values[cell];
+            for (weight, next) in self.slopes[cell].iter().zip(self.neighbours[cell]) {
+                let more = values[next as usize] - values[cell];
+                let along: f32 = weight.iter().zip(from).map(|(w, f)| w * f).sum();
+                sum += more * f64::from(along);
+            }
+            sum * times
+        };
+        let sides = self.edges.iter();
+        sides
+            .map(|edge| (carried(edge.a, edge.from_a) - carried(edge.b, edge.from_b)) as f32)
+            .collect()
+    }
+
     /// The cell that `direction` from the planet's centre is in. Cells are in
     /// the order of a cube map's texels: faces, then rows.
     pub fn at(&self, direction: V3) -> usize {
