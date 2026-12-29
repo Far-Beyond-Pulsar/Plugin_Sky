@@ -3,7 +3,7 @@
 //! what the clouds' networks are fitted and held to (`cloud_light_gpu.rs`).
 
 use helio_pass_sky::clouds::CLOUD_LIGHT_SNIPPETS;
-use helio_pass_sky::{AtmosphereRow, CloudDrawing, CloudLayer, CloudLighting, PlanetWeather};
+use helio_pass_sky::{AtmosphereRow, CloudLayer, PlanetWeather};
 
 use super::quadrature::Quadrature;
 use super::{gpu, read, sun, Frames, Gpu};
@@ -93,8 +93,6 @@ pub struct Point {
     pub light: [[f32; ALBEDOS]; 3],
     /// Of the sun scattered once, and what the march has for it.
     pub once: [f32; 2],
-    /// What the march's octaves give for all of the sun's.
-    pub octaves: f32,
     /// The noise of the paths in the last albedo's light of the sun.
     pub noise: f32,
 }
@@ -125,14 +123,9 @@ impl CloudTruth {
             u64::from(groups) * 64 * ROWS as u64,
         );
         let (points, ran) = (traced.depth.clone(), traced.ran.clone());
-        // With the grid that the networks light the clouds by.
-        let drawing = CloudDrawing {
-            lighting: CloudLighting::Network,
-            ..Default::default()
-        };
         let (first, view) = (sky(0), super::View::default());
         let suns = [light(&first)];
-        let mut frames = Frames::drawing(gpu, drawing, row(&first), 2.0, view, &suns, |graph| {
+        let mut frames = Frames::seeing(gpu, row(&first), 2.0, view, &suns, |graph| {
             graph.add_pass(Box::new(traced));
         });
         frames.until(|| ran.load(std::sync::atomic::Ordering::Acquire) > 0);
@@ -152,7 +145,7 @@ impl CloudTruth {
         }
         read(self.gpu, &self.points)
             .chunks(ROWS)
-            .filter(|rows| rows[10][3] >= 1.0)
+            .filter(|rows| rows[10][2] >= 1.0)
             .map(|rows| {
                 let flat = rows.as_flattened();
                 Point {
@@ -160,8 +153,7 @@ impl CloudTruth {
                     sky_inputs: std::array::from_fn(|k| flat[16 + k]),
                     light: std::array::from_fn(|from| rows[7 + from]),
                     once: [rows[10][0], rows[10][1]],
-                    octaves: rows[10][2],
-                    noise: rows[10][3] - 1.0,
+                    noise: rows[10][2] - 1.0,
                 }
             })
             .collect()

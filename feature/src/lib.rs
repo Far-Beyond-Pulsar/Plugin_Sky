@@ -55,4 +55,4 @@ mod settings;
 #[cfg(feature = "gpu")]
 pub use feature::SkyFeature;
 #[cfg(feature = "gpu")]
-pub use settings::{CloudDrawing, CloudLighting, CloudQuality, SkySettings, SKY};
+pub use settings::{CloudQuality, SkySettings, SKY};

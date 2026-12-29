@@ -9,47 +9,14 @@
 // `atmosphere_clouds`, `cloud_grid`, `cloud_sun_network`,
 // `cloud_sky_network` and `cloud_ground_network`.
 
-// Steps towards the light, the first (in layer thicknesses) and the growth of
-// their lengths; footprints wider than CLOUD_LIGHT_COARSE thicknesses take
-// the coarse set, as far through the layer in half the steps: a cloud is as
-// bright by either, or a line would cross it where they meet.
-const CLOUD_LIGHT_STEPS: u32 = 6u;
-const CLOUD_LIGHT_FIRST: f32 = 0.05;
-const CLOUD_LIGHT_GROWTH: f32 = 1.8;
-const CLOUD_LIGHT_COARSE: f32 = 0.06;
-const CLOUD_LIGHT_COARSE_STEPS: u32 = 3u;
-const CLOUD_LIGHT_COARSE_FIRST: f32 = 0.08;
-const CLOUD_LIGHT_COARSE_GROWTH: f32 = 4.4;
-// How far towards the light the wisps count (layer thicknesses), for both sets.
-const CLOUD_LIGHT_WISPS: f32 = 0.15;
-
-// The optical depth towards a light, for the octaves.
-fn light_optical_depth(c: CloudLayerParams, x: vec3<f32>, weather: vec4<f32>, footprint: f32, toward_light: vec3<f32>) -> f32 {
-    let coarse = footprint * c.inv_thickness > CLOUD_LIGHT_COARSE;
-    let count = select(CLOUD_LIGHT_STEPS, CLOUD_LIGHT_COARSE_STEPS, coarse);
-    let growth = select(CLOUD_LIGHT_GROWTH, CLOUD_LIGHT_COARSE_GROWTH, coarse);
-    var step = select(CLOUD_LIGHT_FIRST, CLOUD_LIGHT_COARSE_FIRST, coarse) / c.inv_thickness;
-    var travelled = 0.0;
-    var od = 0.0;
-    for (var j = 0u; j < count; j++) {
-        let p = x + toward_light * (travelled + 0.5 * step);
-        let h = cloud_height(c, p);
-        if h >= 1.0 { break; }
-        // The weather is large: the sample's own holds along the short path.
-        travelled += step;
-        let wisps = travelled * c.inv_thickness < CLOUD_LIGHT_WISPS;
-        od += cloud_density_under(c, p, h, weather, footprint * exp2(f32(j) * 0.5), wisps) * step;
-        step *= growth;
-    }
-    return od * c.extinction;
-}
-
 // Steps of the networks' depth towards the light: through the billows and wisps
 // near the point, where a cloud's brightness is made, as far as CLOUD_SUN_NEAR
 // (layer thicknesses); the light grid has the rest of the way. A step's length
-// grows with its place.
+// grows with its place. Footprints wider than CLOUD_LIGHT_COARSE thicknesses take
+// the coarse set.
 const CLOUD_SUN_STEPS: u32 = 2u;
 const CLOUD_SUN_COARSE_STEPS: u32 = 1u;
+const CLOUD_LIGHT_COARSE: f32 = 0.06;
 const CLOUD_SUN_NEAR: f32 = 0.08;
 // How much of its length a step's sample is wide.
 const CLOUD_SUN_BLUR: f32 = 0.25;
@@ -194,7 +161,7 @@ fn cloud_sky_inputs(c: CloudLayerParams, p: CloudLightPoint, view_height: f32) -
 // more than once (`cloud_sun_network`). `cos_theta`: between the way to the
 // light and the view ray; `sine` and `view_height`: the light's and the view
 // ray's sines over the horizon there.
-fn cloud_sun_scattering_fitted(
+fn cloud_sun_scattering(
     c: CloudLayerParams, p: CloudLightPoint, od: f32, light: u32, cos_theta: f32, sine: f32, view_height: f32,
 ) -> vec3<f32> {
     return cloud_phase(cos_theta, 1.0) * exp(-od)
@@ -208,7 +175,7 @@ struct CloudSkyLight {
     below: vec3<f32>,
 }
 
-fn cloud_sky_scattering_fitted(c: CloudLayerParams, p: CloudLightPoint, view_height: f32) -> CloudSkyLight {
+fn cloud_sky_scattering(c: CloudLayerParams, p: CloudLightPoint, view_height: f32) -> CloudSkyLight {
     let asked = cloud_sky_inputs(c, p, view_height);
     return CloudSkyLight(
         cloud_by_albedo(c, cloud_sky_network(asked)),

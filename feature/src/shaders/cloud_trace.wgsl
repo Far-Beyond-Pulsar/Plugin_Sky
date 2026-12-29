@@ -102,9 +102,6 @@ override CLOUD_MAX_STEPS: f32 = 96.0;
 override CLOUD_STEPS_PER_THICKNESS: f32 = 40.0;
 // The farthest span marched (km): grazing rays along the layer stop there.
 const CLOUD_MAX_SPAN_THICKNESSES: f32 = 40.0;
-// Light scattered more than once in the clouds by the networks fitted to it
-// (`cloud_light.wgsl`), not by octaves.
-override CLOUD_FITTED_LIGHT: bool = false;
 // Steps at least, where the noise under a pixel is resolved by fewer.
 const CLOUD_FEWEST_STEPS: f32 = 6.0;
 // Empty space: where the weather covers less than this share of the sky
@@ -174,7 +171,7 @@ fn geometry_limit(depth: f32, ray_len: f32) -> f32 {
 // or additional sun illuminates the cloud volume with its own direction and
 // color/intensity.
 fn cloud_directional_radiance(
-    c: CloudLayerParams, x: vec3<f32>, at: CloudLightPoint, footprint: f32, view_ray: vec3<f32>, fitted: bool,
+    c: CloudLayerParams, x: vec3<f32>, at: CloudLightPoint, footprint: f32, view_ray: vec3<f32>,
 ) -> vec3<f32> {
     var direct = vec3<f32>(0.0);
     let r = length(x);
@@ -185,14 +182,9 @@ fn cloud_directional_radiance(
         let transmittance = sky_sun_transmittance_lut(
             sky_frame.params, transmittance_lut, lut_sampler, r, dot(x / r, toward_light));
         let cos_theta = dot(view_ray, toward_light);
-        var scattered: vec3<f32>;
-        if fitted {
-            let sine = dot(x / r, toward_light);
-            let od = cloud_sun_depth(c, x, at, footprint, toward_light, i, sine);
-            scattered = cloud_sun_scattering_fitted(c, at, od, i, cos_theta, sine, dot(x / r, view_ray));
-        } else {
-            scattered = vec3<f32>(cloud_sun_scattering(cos_theta, light_optical_depth(c, x, at.weather, footprint, toward_light)));
-        }
+        let sine = dot(x / r, toward_light);
+        let od = cloud_sun_depth(c, x, at, footprint, toward_light, i, sine);
+        let scattered = cloud_sun_scattering(c, at, od, i, cos_theta, sine, dot(x / r, view_ray));
         let gain = select(1.0, c.moon_gain, sky_is_celestial(sky_frame.directional_lights[base + 2u]));
         direct += gain * transmittance * energy * scattered;
     }
@@ -264,7 +256,7 @@ fn trace_cirrus(c: CloudLayerParams, d: vec3<f32>, t: f32, footprint: f32) -> ve
             sky_frame.params, transmittance_lut, lut_sampler, length(x), dot(up, toward_light));
         let gain = select(1.0, c.moon_gain, sky_is_celestial(sky_frame.directional_lights[base + 2u]));
         direct += gain * sunlight * energy
-            * cloud_sun_scattering(dot(d, toward_light), od_sun);
+            * cirrus_sun_scattering(dot(d, toward_light), od_sun);
     }
     let sky = sky_table_eval_clear(d * t, up);
     let source = c.albedo * (direct + 0.5 * (sky + c.night_fill));
@@ -292,13 +284,11 @@ fn see_sheet(seen: ptr<function, CloudSeen>, sheet: vec4<f32>, t: f32) {
 }
 
 // Deck `c` along `d` over `segment` (km), as far as `limit`, after what is
-// `seen`. A sky with more than one deck is lit by the networks, whose grid has
-// the light through all of them.
+// `seen`.
 fn march_deck(
     seen: ptr<function, CloudSeen>, c: CloudLayerParams, segment: vec2<f32>, d: vec3<f32>, limit: f32, jitter: f32,
     pixel_angle: f32,
 ) {
-    let fitted = CLOUD_FITTED_LIGHT || c.among;
     let eye = sky_frame.eye.xyz;
     let thickness = 1.0 / c.inv_thickness;
     let t0 = segment.x;
@@ -369,22 +359,10 @@ fn march_deck(
         }
         let sigma = density * c.extinction;
         let h = h_x;
-        var at: CloudLightPoint;
-        if fitted {
-            at = cloud_light_point(c, x, d, density, h, weather);
-        } else {
-            at.weather = weather;
-        }
-        let direct = cloud_directional_radiance(c, x, at, footprint, d, fitted);
+        let at = cloud_light_point(c, x, d, density, h, weather);
+        let direct = cloud_directional_radiance(c, x, at, footprint, d);
         // The sky's light above and the ground's below, as evenly spread.
-        var sky: CloudSkyLight;
-        if fitted {
-            sky = cloud_sky_scattering_fitted(c, at, dot(x / r_x, d));
-        } else {
-            // In-scattering alike to all sides: half of each hemisphere's
-            // irradiance / pi.
-            sky = CloudSkyLight(vec3<f32>(0.5 * mix(0.3, 1.0, h)), vec3<f32>(0.5 * mix(1.0, 0.5, h)));
-        }
+        let sky = cloud_sky_scattering(c, at, dot(x / r_x, d));
         let ambient = sky_above * sky.above + sky_below * sky.below + c.night_fill * mix(0.35, 1.0, h);
         let source = c.albedo * (direct + ambient) * sigma;
         let step_t = exp(-sigma * dt);

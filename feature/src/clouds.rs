@@ -15,9 +15,8 @@
 //! repeats; every scale's noise keeps the spread its mips hide, so the
 //! share of sky it covers holds at any distance. They are lit by the sun
 //! through the air (the atmosphere's transmittance), with multiple
-//! scattering by octaves (Wrenninge, as Hillaire 2016) or by networks fitted
-//! to path traced clouds ([`CloudLighting`](crate::CloudLighting),
-//! `shaders/cloud_light.wgsl`), which see the cloud by a grid of the light in
+//! scattering by networks fitted to path traced clouds
+//! (`shaders/cloud_light.wgsl`), which see the cloud by a grid of the light in
 //! it (the `light_grid` module), and by the sky's light from the atmosphere's
 //! sky table.
 //!
@@ -51,7 +50,7 @@ use crate::light_grid::{
     Clouds, LightGrid, ATMOSPHERE_CLOUD_LIGHT, ATMOSPHERE_CLOUD_LIGHT_GRID,
     ATMOSPHERE_CLOUD_LIGHT_WEATHER, CLOUD_LIGHT_GRID_SNIPPET,
 };
-use crate::{CloudDrawing, CloudLighting};
+use crate::CloudQuality;
 use bytemuck::{Pod, Zeroable};
 use helio_core::graph::ports::{
     Access, Buffer, Contract, Extent, Io, Opt, Port, PortDecl, Ports, Texture, TextureType, Value,
@@ -687,7 +686,7 @@ impl CloudVolumes {
         plan: &wgpu::Buffer,
         sun: &sun_transmittance::Maps,
         tables: LightTables<'_>,
-        drawing: CloudDrawing,
+        quality: CloudQuality,
     ) -> Self {
         let noise = helio_core::shader::module_with(
             device,
@@ -926,7 +925,7 @@ impl CloudVolumes {
                     &shadow_module,
                     &shadow_layout,
                     "cloud_shadow_resolve",
-                    &drawing.quality.shadow_constants(),
+                    &quality.shadow_constants(),
                 ),
                 group: shadow_group.clone(),
                 groups: [1, 1, 1],
@@ -938,7 +937,7 @@ impl CloudVolumes {
                     &shadow_module,
                     &shadow_layout,
                     "cloud_shadow_kernel",
-                    &drawing.quality.shadow_constants(),
+                    &quality.shadow_constants(),
                 ),
                 group: shadow_group,
                 groups: [(2 * HIGH_SIDE).div_ceil(8), HIGH_SIDE.div_ceil(8), 1],
@@ -956,7 +955,6 @@ impl CloudVolumes {
                 shape: &shape,
                 detail: &detail,
             },
-            drawing.lighting == CloudLighting::Network,
         );
         let read_only = wgpu::BufferBindingType::Storage { read_only: true };
         let light_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -998,7 +996,7 @@ impl CloudVolumes {
                     &trace_module(device),
                     &light_layout,
                     "sky_capture_trace",
-                    &drawing.trace_constants(),
+                    &quality.trace_constants(),
                 ),
                 group: bind_group(
                     device,
@@ -1283,11 +1281,11 @@ pub struct CloudTracePass {
 
 impl CloudTracePass {
     pub fn new(device: &wgpu::Device) -> Self {
-        Self::drawing(device, CloudDrawing::default())
+        Self::with_quality(device, CloudQuality::default())
     }
 
-    /// The pass marching and lighting the clouds as `drawing` says.
-    pub fn drawing(device: &wgpu::Device, drawing: CloudDrawing) -> Self {
+    /// The pass marching the clouds as finely as `quality` says.
+    pub fn with_quality(device: &wgpu::Device, quality: CloudQuality) -> Self {
         let module = trace_module(device);
         let d2 = wgpu::TextureViewDimension::D2;
         let d3 = wgpu::TextureViewDimension::D3;
@@ -1367,7 +1365,7 @@ impl CloudTracePass {
                 buffer(27, read_only),
             ],
         });
-        let steps = drawing.trace_constants();
+        let steps = quality.trace_constants();
         let visibility = compute_pipeline_with(
             device,
             &module,
