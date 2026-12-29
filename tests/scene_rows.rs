@@ -391,7 +391,7 @@ fn a_skys_simulated_weather_reaches_it() {
     let map = |anomaly: f32| {
         let regions = |more: f32| -> Vec<Region> {
             let region = |cell: usize| Region {
-                anomaly: anomaly + more + cell as f32 * 0.01,
+                anomalies: [anomaly + more + cell as f32 * 0.01; 3],
                 ..Region::default()
             };
             (0..6 * SIDE * SIDE).map(region).collect()
