@@ -19,6 +19,7 @@ use helio_pass_sky::changes::{self, CloudState, CloudStateRow};
 use helio_pass_sky::weather::{self, Carried};
 use helio_pass_sky::{AtmosphereRow, placement};
 use pulsar_air::clouds::Clouds;
+use pulsar_air::weather::Weather;
 use pulsar_class::replication::has_authority;
 use pulsar_component_lifecycle::{ActorCx, WorldActor};
 use pulsar_scene_model::attachments;
@@ -121,19 +122,30 @@ impl Sky {
         })
     }
 
+    fn all(world: &World) -> impl Iterator<Item = Self> {
+        world
+            .query::<&AtmosphereComponent>()
+            .filter_map(|(instance, sky)| Self::of(world, instance, sky))
+    }
+
     /// The sky over `place`: the one whose ground is nearest.
     fn over(world: &World, place: DVec3) -> Option<Self> {
-        let skies = world.query::<&AtmosphereComponent>();
-        let height =
-            |sky: &Self| place.distance(sky.centre) - f64::from(sky.row.bottom_radius) * 1000.0;
-        skies
-            .filter_map(|(instance, sky)| Self::of(world, instance, sky))
-            .min_by(|a, b| height(a).abs().total_cmp(&height(b).abs()))
+        Self::all(world).min_by(|a, b| a.height(place).abs().total_cmp(&b.height(place).abs()))
+    }
+
+    /// Metres that `place` is over the planet's ground.
+    fn height(&self, place: DVec3) -> f64 {
+        place.distance(self.centre) - f64::from(self.row.bottom_radius) * 1000.0
     }
 
     /// From the planet's centre to the clouds' bottom, km.
     fn shell(&self) -> f64 {
         f64::from(self.row.bottom_radius + self.row.cloud_bottom)
+    }
+
+    /// Whether the clouds are over `place`, not under it.
+    fn is_under(&self, place: DVec3) -> bool {
+        place.distance(self.centre) * 0.001 <= self.shell()
     }
 
     /// The point of the clouds' bottom over `place`, from the planet's centre
@@ -301,8 +313,8 @@ pub fn rain(world: &World, place: DVec3) -> f64 {
     else {
         return 0.0;
     };
-    // Over the clouds it does not rain.
-    if place.distance(sky.centre) * 0.001 > sky.shell() {
+    if !sky.is_under(place) {
+        // Over the clouds it does not rain.
         return 0.0;
     }
     let Some(clouds) = world.get::<CloudsInPlay>(sky.instance) else {
@@ -311,10 +323,34 @@ pub fn rain(world: &World, place: DVec3) -> f64 {
     let point = sky.point(place);
     let (cover, _) = sky.at(&clouds.carried, clouds.changes.iter(), point);
     if let Some(weather) = &sky.weather {
-        return weather.rain(point, cover) * 0.001 / 3600.0;
+        let near = weather.near(point.normalize(), sky.height(place), cover);
+        return f64::from(near.rain + near.snow);
     }
     let past = (cover - sky.rain_from) / (1.0 - sky.rain_from).max(1e-3);
     sky.rain * past.clamp(0.0, 1.0)
+}
+
+/// The simulated weather at each of `places`, for `pulsar_air`.
+pub fn weather_at(world: &World, places: &[DVec3], into: &mut Vec<Option<Weather>>) {
+    let skies: Vec<_> = Sky::all(world).collect();
+    // Before a game is played nothing carried the clouds or changed them.
+    let none = CloudsInPlay::default();
+    into.extend(places.iter().map(|place| {
+        let nearest = |a: &&Sky, b: &&Sky| {
+            let away = |sky: &Sky| sky.height(*place).abs();
+            away(a).total_cmp(&away(b))
+        };
+        let sky = skies.iter().min_by(nearest)?;
+        let weather = sky.weather.as_ref()?;
+        let clouds = world.get::<CloudsInPlay>(sky.instance).unwrap_or(&none);
+        let point = sky.point(*place);
+        let (cover, _) = sky.at(&clouds.carried, clouds.changes.iter(), point);
+        let mut near = weather.near(point.normalize(), sky.height(*place), cover);
+        if !sky.is_under(*place) {
+            (near.rain, near.snow, near.cover) = (0.0, 0.0, 0.0);
+        }
+        Some(near)
+    }));
 }
 
 /// Gives them water or takes some, for `pulsar_air`.

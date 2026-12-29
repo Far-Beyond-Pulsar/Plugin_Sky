@@ -68,6 +68,12 @@ impl Planet {
         self.gravity * self.warmer / self.warmest
     }
 
+    /// K that air gets colder with each metre up: two thirds as much as dry air
+    /// would.
+    pub fn lapse(&self) -> f64 {
+        0.66 * self.gravity / self.heat
+    }
+
     /// m/s² for waves of the whole air. Less than the planet's own gravity: they
     /// only have to be faster than the wind, and a slower wave allows longer
     /// steps. Were it no more than [`Self::gravity_between`], the two layers
