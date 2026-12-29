@@ -43,7 +43,7 @@ fn truth_walk(from_p: vec3<f32>, dir: vec3<f32>, far: f32) -> vec4<f32> {
         if h <= 0.0 && !rises { return vec4<f32>(p, 2.0); }
         if max(abs(p.x), abs(p.z)) > far { return vec4<f32>(p, select(2.0, 1.0, rises)); }
         p -= dir * (log(1.0 - draw()) / clouds.extinction);
-        if draw() < cloud_density(clouds, p, 0.0, true).x { return vec4<f32>(p, 0.0); }
+        if draw() < cloud_density(clouds, p, 0.0, true).density { return vec4<f32>(p, 0.0); }
     }
     return vec4<f32>(p, 1.0);
 }

@@ -27,7 +27,7 @@ fn reached(x: vec3<f32>, toward: vec3<f32>) -> f32 {
     var sum = 0.0;
     for (var i = 0u; i < 384u; i++) {
         let part = (f32(i) + 0.5) / 384.0;
-        sum += cloud_density(clouds, x + toward * (way * part * part), 0.0, true).x * part;
+        sum += cloud_density(clouds, x + toward * (way * part * part), 0.0, true).density * part;
     }
     return exp(-sum * way * clouds.extinction / 192.0);
 }
@@ -47,9 +47,9 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
         let turn = 6.2831853 * draw.y;
         let u = up * cos(away) + (east * cos(turn) + cross(up, east) * sin(turn)) * sin(away);
         let x = u * (clouds.inner + draw.z / clouds.inv_thickness);
-        if cloud_density(clouds, x, 0.0, true).x <= 0.0 { continue; }
+        if cloud_density(clouds, x, 0.0, true).density <= 0.0 { continue; }
         let seen = cloud_density(clouds, x, FOOTPRINT, true);
-        let point = cloud_light_point(clouds, x, u, seen.x, seen.y, seen.zw);
+        let point = cloud_light_point(clouds, x, u, seen.density, seen.height, seen.weather);
         for (var k = 0u; k < 2u; k++) {
             let toward = sky_frame.directional_lights[3u * k].xyz;
             depth[at][k] = reached(x, toward);

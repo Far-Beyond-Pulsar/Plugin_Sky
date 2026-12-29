@@ -327,13 +327,13 @@ fn resolve(@builtin(local_invocation_index) lane: u32) {
     let drift = cloud_wind_of(own) * (resolve_input.clock.x * 0.001);
     layers.cloud_since += vec4<f32>(drift, 0.0);
     let phase = fract(layers.cloud_groups_offset.w + resolve_input.clock.x * max(own.cloud_evolution, 0.0) / WEATHER_PERIOD_S);
-    layers.cloud_groups_offset = vec4<f32>(fract(layers.cloud_groups_offset.xyz - drift / max(own.cloud_weather_scale, 1e-3)), phase);
+    layers.cloud_groups_offset = vec4<f32>(fract(layers.cloud_groups_offset.xyz - CLOUD_TURN * (drift / max(own.cloud_weather_scale, 1e-3))), phase);
     let meso = drift / max(own.cloud_mesoscale_scale, 1e-3);
     layers.cloud_meso_offset = vec4<f32>(fract(layers.cloud_meso_offset.xyz - CLOUD_MESO_TURN_A * meso), layers.cloud_meso_offset.w + resolve_input.clock.x);
     layers.cloud_meso_fine_offset = vec4<f32>(fract(layers.cloud_meso_fine_offset.xyz - CLOUD_MESO_TURN_B * (meso * CLOUD_MESO_RATIO)), 0.0);
-    layers.cloud_shape_offset = vec4<f32>(fract(layers.cloud_shape_offset.xyz - drift / max(own.cloud_shape_scale, 1e-3)), 0.0);
+    layers.cloud_shape_offset = vec4<f32>(fract(layers.cloud_shape_offset.xyz - CLOUD_TURN * (drift / max(own.cloud_shape_scale, 1e-3))), 0.0);
     layers.cloud_detail_offset = vec4<f32>(fract(layers.cloud_detail_offset.xyz
-        - CLOUD_DETAIL_TURN * (drift / (CLOUD_DETAIL_TILE * max(own.cloud_detail_scale, 1e-3)))), 0.0);
+        - CLOUD_TURN * (drift / (CLOUD_DETAIL_TILE * max(own.cloud_detail_scale, 1e-3)))), 0.0);
 }
 
 // The ground slows the wind near it. Where clouds are it blows several times

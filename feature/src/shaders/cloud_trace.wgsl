@@ -294,8 +294,8 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
     // by one step only. Every step otherwise, or long grazing steps band it.
     let reuse = select(1.0, CLOUD_WEATHER_REUSE, dt * CLOUD_WEATHER_REUSE < 1.0 / c.groups_texels);
     let weather_span = reuse * dt;
-    var weather_behind = vec2<f32>(0.0);
-    var weather_ahead = vec2<f32>(0.0);
+    var weather_behind = vec3<f32>(0.0);
+    var weather_ahead = vec3<f32>(0.0);
     // Where along the ray `weather_ahead` is.
     var weather_t = -1.0;
     for (var i = 0.0; i < steps; i += 1.0) {
@@ -317,10 +317,10 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
             weather_ahead = cloud_weather_at(c, ahead * (c.inner / length(ahead)), footprint);
         }
         let weather = mix(weather_ahead, weather_behind, (weather_t - t) / weather_span);
-        let sample = vec4<f32>(cloud_density_under(c, x, h_x, weather, footprint, true), h_x, weather);
-        if sample.x <= 0.0 {
+        let density = cloud_density_under(c, x, h_x, weather, footprint, true);
+        if density <= 0.0 {
             // Clear weather: leap ahead while it stays clear wider round.
-            if sample.z < CLOUD_LEAP_COVER {
+            if weather.x < CLOUD_LEAP_COVER {
                 let wide = max(CLOUD_LEAP_STEPS * dt, footprint);
                 if cloud_weather_at(c, x * (c.inner / length(x)), wide).x < CLOUD_LEAP_COVER {
                     i += max(floor(0.5 * wide / dt) - 1.0, 0.0);
@@ -328,13 +328,13 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
             }
             continue;
         }
-        let sigma = sample.x * c.extinction;
-        let h = sample.y;
+        let sigma = density * c.extinction;
+        let h = h_x;
         var at: CloudLightPoint;
         if CLOUD_FITTED_LIGHT {
-            at = cloud_light_point(c, x, d, sample.x, h, sample.zw);
+            at = cloud_light_point(c, x, d, density, h, weather);
         } else {
-            at.weather = sample.zw;
+            at.weather = weather;
         }
         let direct = cloud_directional_radiance(c, x, at, footprint, d);
         // The sky's light above and the ground's below, as evenly spread.

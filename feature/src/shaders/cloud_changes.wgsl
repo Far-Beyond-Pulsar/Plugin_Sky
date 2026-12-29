@@ -34,13 +34,13 @@ struct CloudStateRow {
 // planet's weather at `phase`.
 fn carried(drift: vec3<f32>, phase: f32) {
     let own = layers.params;
-    layers.cloud_groups_offset = vec4<f32>(fract(-drift / max(own.cloud_weather_scale, 1e-3)), fract(phase));
+    layers.cloud_groups_offset = vec4<f32>(fract(-(CLOUD_TURN * (drift / max(own.cloud_weather_scale, 1e-3)))), fract(phase));
     let meso = drift / max(own.cloud_mesoscale_scale, 1e-3);
     layers.cloud_meso_offset = vec4<f32>(fract(-(CLOUD_MESO_TURN_A * meso)), layers.cloud_meso_offset.w);
     layers.cloud_meso_fine_offset = vec4<f32>(fract(-(CLOUD_MESO_TURN_B * (meso * CLOUD_MESO_RATIO))), 0.0);
-    layers.cloud_shape_offset = vec4<f32>(fract(-drift / max(own.cloud_shape_scale, 1e-3)), 0.0);
+    layers.cloud_shape_offset = vec4<f32>(fract(-(CLOUD_TURN * (drift / max(own.cloud_shape_scale, 1e-3)))), 0.0);
     layers.cloud_detail_offset = vec4<f32>(
-        fract(-(CLOUD_DETAIL_TURN * (drift / (CLOUD_DETAIL_TILE * max(own.cloud_detail_scale, 1e-3))))), 0.0);
+        fract(-(CLOUD_TURN * (drift / (CLOUD_DETAIL_TILE * max(own.cloud_detail_scale, 1e-3))))), 0.0);
 }
 
 @compute @workgroup_size(1)
