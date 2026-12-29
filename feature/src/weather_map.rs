@@ -17,7 +17,7 @@ use glam::{DVec3, Vec3};
 pub use weather_sim::Faces;
 use weather_sim::{between, Pattern, BORDER, SUBSTANCES};
 
-use crate::weather::{fbm, gradient_noise};
+use crate::weather::{self, pattern_at};
 
 // These are in `shaders/cloud_planet_weather.wgsl` too.
 /// The largest anomaly that a map holds.
@@ -27,10 +27,9 @@ const WEATHER_ANOMALY: f32 = 4.0;
 const WEATHER_MOST: f32 = 1.1;
 /// The highest the clouds' base is in its band: over it they still have room.
 const WEATHER_LIFT: f32 = 0.6;
-/// How much the finer patterns add to it, about.
-const WEATHER_FINE: f32 = 0.65;
-/// How much more or less cirrus they bring.
-const WEATHER_STREAKS: f32 = 0.8;
+/// How much more or less cirrus the finer patterns bring, for their standard
+/// deviation.
+const WEATHER_STREAKS: f32 = 0.32;
 
 /// The weather of one region, in the order the maps of the passes have it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -154,15 +153,6 @@ impl Head {
     }
 }
 
-/// What the finer pattern of `seed` adds where the air was `from` (`fine_at` in
-/// the shader), about -1 to 1.
-fn fine_at(from: Vec3, waves: f32, seed: u32) -> f32 {
-    let p = from * waves;
-    // Bands of clouds, and all sizes of patches.
-    let ridge = 1.0 - (gradient_noise(p * 1.7, seed.wrapping_add(77)).abs() * 2.2).min(1.0);
-    2.0 * fbm(p, 6, seed) + 0.5 * ridge - 0.225
-}
-
 /// The regions of a planet at two times.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WeatherMap {
@@ -213,9 +203,10 @@ impl WeatherMap {
         &self.cells
     }
 
-    /// The region in a direction from the planet's centre, `later` of the way
-    /// from the earlier time to the later one.
-    pub fn at(&self, towards: DVec3, later: f32) -> Region {
+    /// The region in a direction from the centre of a planet of `radius` km, and
+    /// its clouds' finer pattern, `later` of the way from the earlier time to the
+    /// later one.
+    pub(crate) fn at(&self, towards: DVec3, later: f32, radius: f32) -> (Region, weather::Pattern) {
         let mix = |a: f32, b: f32| a + (b - a) * later;
         let told = between(self.side, towards.to_array(), |cell| {
             let row = Head::ROWS + ROWS * cell;
@@ -225,9 +216,9 @@ impl WeatherMap {
         let mut region = Region::of(told);
         region.anomalies = region.anomalies.map(shown);
         let head = Head::read(&self.cells);
+        let shows = [0, 1].map(|k| mix(head.shows[0][k], head.shows[1][k]));
         let fine = |k: usize| {
-            let shows = mix(head.shows[0][k], head.shows[1][k]);
-            if shows <= 0.0 {
+            if shows[k] <= 0.0 {
                 return 0.0;
             }
             let from = between(self.side, towards.to_array(), |cell| {
@@ -237,15 +228,17 @@ impl WeatherMap {
                 [0, 1, 2].map(|k| mix(was[k], is[k]))
             });
             let from = Vec3::from_array(from).normalize_or(Vec3::Y);
-            shows * fine_at(from, head.waves, head.seeds[k])
+            shows[k] * pattern_at(from, head.waves, head.seeds[k])
         };
         let fine = fine(0) + fine(1);
-        // One wind stirs them all.
-        region.anomalies = region
-            .anomalies
-            .map(|anomaly| anomaly + WEATHER_FINE * fine);
         region.cirrus = (region.cirrus * (1.0 + WEATHER_STREAKS * fine)).clamp(0.0, 1.0);
-        region
+        let shows = shows[0].hypot(shows[1]);
+        let pattern = weather::Pattern {
+            value: fine / shows.max(1.0e-3),
+            shows,
+            long: radius / head.waves.max(1.0e-3),
+        };
+        (region, pattern)
     }
 }
 
@@ -279,13 +272,13 @@ mod tests {
             );
             let s = (1.0 - z * z).sqrt();
             let up = DVec3::new(s * a.cos(), z, s * a.sin());
-            let (is, mut known) = (map.at(up, 1.0), smooth(up.to_array()));
+            let (is, mut known) = (map.at(up, 1.0, 1.0).0, smooth(up.to_array()));
             known.anomalies = known.anomalies.map(shown);
             let off = is.numbers().into_iter().zip(known.numbers());
             let off = off.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
             // A cell is 0.065 across: the field turns by 0.0005 in that.
             assert!(off < 0.003, "{off} at {up}: {is:?} {known:?}");
-            let half = map.at(up, 0.5).regime;
+            let half = map.at(up, 0.5, 1.0).0.regime;
             assert!((half - 0.5 * is.regime).abs() < 1e-3);
         }
     }
@@ -300,7 +293,6 @@ mod tests {
             format!("const WEATHER_LIFT: f32 = {WEATHER_LIFT};"),
             format!("const WEATHER_ANOMALY: f32 = {WEATHER_ANOMALY:.1};"),
             format!("const WEATHER_MOST: f32 = {WEATHER_MOST};"),
-            format!("const WEATHER_FINE: f32 = {WEATHER_FINE};"),
             format!("const WEATHER_STREAKS: f32 = {WEATHER_STREAKS};"),
         ] {
             assert!(source.contains(&own), "{own}");

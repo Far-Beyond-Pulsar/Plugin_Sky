@@ -10,7 +10,8 @@
 //! scales and the clouds' own: a map of the planet's circulation and
 //! synoptic systems (`shaders/cloud_planet_weather.wgsl`: bands by
 //! latitude, cyclones, fronts, highs, regimes from stratocumulus decks to
-//! cumulus fields, and cirrus), then mesoscale cells, then the groups the
+//! cumulus fields, and cirrus; and the pattern of all sizes from there to the
+//! mesoscale, as strong as real clouds' is), then mesoscale cells, then the groups the
 //! cumulus gather in, so the cover reads as weather from orbit and nothing
 //! repeats; every scale's noise keeps the spread its mips hide, so the
 //! share of sky it covers holds at any distance. They are lit by the sun
@@ -282,7 +283,7 @@ impl Ports for CloudTracePorts {
 const WEATHER_SIDE: u32 = 64;
 /// Texels along each side of each face of the planet's weather: about 20 km
 /// on Earth, finer than its finest scale.
-const PLANET_WEATHER_SIDE: u32 = 512;
+pub(crate) const PLANET_WEATHER_SIDE: u32 = 512;
 const PLANET_WEATHER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// While the weather evolves, each frame refreshes every this-many-th row
 /// of the planet's weather.

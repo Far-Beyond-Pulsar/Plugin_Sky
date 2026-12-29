@@ -35,13 +35,6 @@
 const CLOUD_WEATHER_TEXELS: f32 = 64.0;
 const CLOUD_SHAPE_TEXELS: f32 = 128.0;
 const CLOUD_DETAIL_TEXELS: f32 = 32.0;
-// How far the planet's weather moves the cover: logits per unit of its
-// anomaly.
-const CLOUD_WEATHER_CONTRAST: f32 = 2.0;
-// The weather moves the regional share's logit no further than this: even its
-// thickest deck keeps lanes between its cells, its clearest high a few clouds.
-// Only a sky whose own cover is beyond it is closed, or as good as clear.
-const CLOUD_SHARE_LIMIT: f32 = 2.6;
 // How far the weather's regimes move the form away from the layer's.
 const CLOUD_REGIME_SPAN: f32 = 0.9;
 // The mesoscale's share of the local field (the groups' is the rest), on a
@@ -103,7 +96,7 @@ struct CloudLayerParams {
     outer: f32,
     inv_thickness: f32,
     // The mean coverage's logit, and whether the layer has any cover.
-    coverage_logit: f32,
+    coverage: f32,
     covered: bool,
     kind: f32,
     extinction: f32,
@@ -154,11 +147,6 @@ fn cloud_step_up(x: f32) -> f32 {
     return exp2(ceil(log2(x) * 2.0 - 0.01) * 0.5);
 }
 
-fn cloud_logit(p: f32) -> f32 {
-    let q = clamp(p, 1e-3, 1.0 - 1e-3);
-    return log(q / (1.0 - q));
-}
-
 fn cloud_logistic(x: f32) -> f32 {
     return 1.0 / (1.0 + exp(-clamp(x, -30.0, 30.0)));
 }
@@ -176,7 +164,7 @@ fn cloud_layer_params(p: SkyMedium) -> CloudLayerParams {
     c.inner = p.bottom_radius + layers.params.cloud_bottom;
     c.outer = p.bottom_radius + max(layers.params.cloud_top, layers.params.cloud_bottom + 1e-3);
     c.inv_thickness = 1.0 / (c.outer - c.inner);
-    c.coverage_logit = cloud_logit(layers.params.cloud_coverage);
+    c.coverage = clamp(layers.params.cloud_coverage, 0.0, 1.0);
     c.covered = layers.params.cloud_coverage > 0.0;
     c.kind = clamp(layers.params.cloud_type, 0.0, 1.0);
     c.extinction = max(layers.params.cloud_extinction, 0.0);
@@ -245,7 +233,7 @@ fn cloud_deck_params(p: SkyMedium, deck: u32) -> CloudLayerParams {
     c.inner = p.bottom_radius + max(own.bottom, 0.0);
     c.outer = p.bottom_radius + max(own.top, max(own.bottom, 0.0) + 1e-3);
     c.inv_thickness = 1.0 / (c.outer - c.inner);
-    c.coverage_logit = cloud_logit(own.coverage);
+    c.coverage = clamp(own.coverage, 0.0, 1.0);
     c.kind = clamp(own.kind, 0.0, 1.0);
     c.extinction = max(own.extinction, 0.0);
     c.erosion = clamp(own.erosion, 0.0, 1.0);
@@ -353,8 +341,9 @@ fn cloud_meso_field(t: vec4<f32>, cells: vec2<f32>) -> vec2<f32> {
 // planet (`cloud_cloudy_part`), w how far up the layer the clouds' base is.
 fn cloud_weather_at(c: CloudLayerParams, anchor: vec3<f32>, footprint: f32) -> vec4<f32> {
     if !c.covered { return vec4<f32>(0.0, c.kind, 0.0, 0.0); }
-    let anomaly = cloud_planet_amounts_at(anchor)[min(c.deck, 2u)];
     let stands = cloud_planet_stands_at(anchor);
+    var share = stands.a;
+    if c.deck < 3u { share = cloud_planet_amounts_at(anchor)[c.deck]; }
     let cells = cloud_cells(stands.g);
     // Two mesoscale lookups at incommensurate sizes, turned apart: their
     // sum never repeats.
@@ -381,13 +370,11 @@ fn cloud_weather_at(c: CloudLayerParams, anchor: vec3<f32>, footprint: f32) -> v
     let mean = c.meso_share * whole.x + c.groups_share * f.x;
     let spread = c.meso_share * c.meso_share * 0.52 * whole.y + c.groups_share * c.groups_share * f.y * f.y;
     let sigma = sqrt(max(spread, 1e-8));
-    // The share of sky the weather covers here, and the chance the local
-    // field (its mean under the footprint, give or take what the footprint
-    // hides) exceeds that share's quantile: the cover's logit.
-    let limit = max(CLOUD_SHARE_LIMIT, abs(c.coverage_logit));
-    let share = clamp(c.coverage_logit + CLOUD_WEATHER_CONTRAST * anomaly, -limit, limit);
+    // The chance the local field (its mean under the footprint, give or take
+    // what the footprint hides) exceeds the quantile of the share of sky that
+    // the weather covers here: the cover's logit.
     let s = sqrt(lost + CLOUD_EDGE * CLOUD_EDGE * spread);
-    let cover = cloud_logistic(1.6 * (q - mean) / s + (sigma / s) * share);
+    let cover = cloud_logistic(CLOUD_FIELD_LOGITS * (q - mean) / s + (sigma / s) * share);
     let kind = clamp(c.kind + (stands.r - 0.5) * CLOUD_REGIME_SPAN + (groups.r - f.x) * 0.6, 0.0, 1.0);
     // The other decks' bases are where their rows have them.
     let lift = select(0.0, stands.b, c.deck == 0u);

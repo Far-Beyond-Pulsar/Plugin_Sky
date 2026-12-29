@@ -92,6 +92,14 @@ hydrosulphide and water of a gas giant.
 The tests of `decks_drawn_as_path_traced` in `feature/tests/cloud_trace_gpu.rs` hold six skies to path traced ones: they
 are 10% to 22% off. Rain, what a game takes from the clouds and the weather it asks for are those of the layer alone.
 
+## The sizes of clouds
+
+Clouds have no favourite size: their variance falls with the wave number as k^(-5/3), from storms to single heaps. So
+`patterned` in `cloud_planet_weather.wgsl` lays a pattern between the weather's systems and the mesoscale's cells, and
+takes its strength from that law and the two sizes, not from a setting. What it gives one place it takes from another:
+a region keeps the mean cover that the weather gave it. `feature/tests/cloud_weather_gpu.rs` holds what a game knows of
+it to what is drawn.
+
 ## The light under clouds
 
 What the clouds take from the sun they give to the air below in part, from every way down. The clouds' shadow map says

@@ -394,6 +394,15 @@ fn sky_decks() -> u32 {
 // The period the planet's weather evolves over (s): its systems' lives and
 // drift repeat after it, so its phase wraps without a seam.
 const WEATHER_PERIOD_S: f32 = 2592000.0;
+
+// How far apart, in logits of the cover, the mesoscale's field sets two places
+// that differ by its own standard deviation: a bell as a logistic.
+const CLOUD_FIELD_LOGITS: f32 = 1.6;
+
+fn cloud_logit(p: f32) -> f32 {
+    let q = clamp(p, 1e-3, 1.0 - 1e-3);
+    return log(q / (1.0 - q));
+}
 // The mesoscale's two lookups (`clouds_common.wgsl`): turned apart, the
 // second CLOUD_MESO_RATIO times finer, so the noise never repeats in their
 // sum.

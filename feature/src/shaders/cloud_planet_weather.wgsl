@@ -7,10 +7,9 @@
 // cumulus groups and the billows.
 //
 // The first says how much there is:
-// - rgb: the weather's anomaly, about -1..1: how much cloudier (positive) or
-//   clearer than its mean coverage the region is, of the cloud layer, of the
-//   first deck beside it and of the others. A planet's substances (ammonia over
-//   water, say) are each a deck.
+// - rgb: the share of the sky the clouds cover there, as its logit, of the cloud
+//   layer and of the first two decks beside it. A planet's substances (ammonia
+//   over water, say) are each a deck.
 // - a: the cirrus the weather brings, 0..1.
 // The second says how it stands:
 // - r: the regime, 0..1 about 0.5: stratiform (decks, fronts, polar stratus)
@@ -20,18 +19,18 @@
 //   cumulus, as the cold air behind fronts).
 // - b: how far up its band the layer's base is, 0..1: dry air and high ground
 //   lift it.
-// - a: 0.
+// - a: the share of the last deck.
 //
-// Three scales make it, after Earth's (the latitudes of each set by the
-// number of circulation cells, the sizes by the synoptic scale):
+// Two things make it, after Earth's (the latitudes of each set by the number of
+// circulation cells, the sizes by the synoptic scale), and the pattern of the
+// sizes between them and the mesoscale (`patterned`):
 // - the circulation: bands of rising (cloudy) and sinking (clear) air by
 //   latitude, the tropical convergence and the storm tracks rising, the
 //   subtropics sinking;
 // - the synoptic systems: cyclones (spiralling the cover round them, with
 //   fronts trailing from them and open cells in the cold air behind) and
 //   highs (clearing it), scattered over the sphere, the cyclones in the
-//   storm tracks and rarely in the tropics, each living a few days;
-// - the sub-synoptic variety of the cover.
+//   storm tracks and rarely in the tropics, each living a few days.
 // Every scale is noise over the sphere itself (never a tile), so nothing
 // repeats. The weather drifts with the westerlies outside the tropics and
 // the trades inside them, and its systems grow and decay, over a period of
@@ -82,9 +81,21 @@ const WEATHER_ANOMALY: f32 = 4.0;
 const WEATHER_MOST: f32 = 1.1;
 // The highest the clouds' base is in its band.
 const WEATHER_LIFT: f32 = 0.6;
-// How much the finer patterns add to it, and to the cirrus.
-const WEATHER_FINE: f32 = 0.65;
-const WEATHER_STREAKS: f32 = 0.8;
+// How much more or less cirrus the pattern brings, for its standard deviation.
+const WEATHER_STREAKS: f32 = 0.32;
+// How far an anomaly of 1 moves the cover, in logits.
+const CLOUD_WEATHER_CONTRAST: f32 = 2.0;
+// The weather moves a region's share no further than to this logit: even its
+// thickest deck keeps lanes, its clearest high a few clouds. Only a sky whose
+// own cover is beyond it is closed, or as good as clear.
+const CLOUD_SHARE_LIMIT: f32 = 2.6;
+// The pattern's octaves, and how much of the amplitude of one the next has: the
+// variance of clouds' sizes falls with the wave number as k^(-5/3), as that of
+// the winds which stir them does (Nastrom and Gage 1985). The last is 94 km long
+// on Earth: the mesoscale's cells go on from there, and shorter waves are lost
+// between the map's texels.
+const PATTERN_OCTAVES: i32 = 5;
+const PATTERN_GAIN: f32 = 0.7937005;
 
 const PI: f32 = 3.14159265;
 // Systems per cell of the lattice they are scattered on, its side in
@@ -157,6 +168,15 @@ fn cube_direction(face: u32, id: vec2<u32>, size: u32) -> vec3<f32> {
 struct Region {
     amounts: vec4<f32>,
     stands: vec4<f32>,
+}
+
+// The pattern of the clouds between the weather's systems and the mesoscale's
+// cells at a place: about -2..2, how much of it there is (0..1), and its longest
+// waves (km).
+struct Pattern {
+    value: f32,
+    shows: f32,
+    long: f32,
 }
 
 struct Weather {
@@ -278,8 +298,7 @@ fn systems(w: Weather, n: vec3<f32>) -> Systems {
 // weather drifts with; `tropics` weighs the tropical regimes. The
 // circulation's terms scale with `w.circulation`, the systems' with
 // `w.storminess`.
-fn weather_at(w: Weather, n: vec3<f32>, tropics: f32) -> Region {
-    let s = systems(w, n);
+fn weather_at(w: Weather, s: Systems, n: vec3<f32>, tropics: f32) -> Region {
     let shell = w.radius / w.synoptic;
     let lat = asin(clamp(dot(n, w.pole), -1.0, 1.0));
     // The circulation's boundaries meander (the convergence zone, the
@@ -291,26 +310,21 @@ fn weather_at(w: Weather, n: vec3<f32>, tropics: f32) -> Region {
     // Fronts: long ridges of the spiralled noise, near cyclones.
     let ridge = 1.0 - abs(gradient_noise(s.warped * (shell * 1.4), w.seed + 601u));
     let fronts = ridge * ridge * ridge * ridge * clamp(s.cyclone * 1.5, 0.0, 1.0);
-    let synoptic = fbm(s.warped * shell, 4, w.seed + 701u);
-    let regional = fbm(n * (shell * 3.0), 3, w.seed + 801u);
-    let local = fbm(n * (shell * 8.0), 2, w.seed + 851u);
     // Stratocumulus decks under the subtropical highs' sinking air, in
     // patches, and polar stratus.
     let decks = smoothstep(0.05, 0.35, fbm(n * (shell * 0.7), 3, w.seed + 901u))
         * clamp(-band, 0.0, 1.0) * (1.0 - tropics) + polar * 0.6;
     let convergence = clamp(band, 0.0, 1.0) * tropics;
-    // The weather's own variety: some even where no system or band is.
-    let variety = (0.45 * synoptic + 0.45 * regional + 0.3 * local) * max(w.storminess, 0.5 * w.circulation);
     var anomaly = 0.55 * band * (1.0 - polar * 0.5) + 0.6 * decks
-        - 0.9 * s.pressure + 1.1 * fronts + variety - 3.0 * s.eye;
+        - 0.9 * s.pressure + 1.1 * fronts - 3.0 * s.eye;
     let stratiform = clamp(max(fronts * 1.6 + clamp(-s.pressure, 0.0, 1.0) * 0.6, decks), 0.0, 1.0);
-    let convective = clamp(convergence + s.cold * 0.8 + clamp(variety, 0.0, 1.0) * 0.3, 0.0, 1.0);
+    let convective = clamp(convergence + s.cold * 0.8, 0.0, 1.0);
     let regime = clamp(0.5 + 0.5 * convective - 0.5 * stratiform, 0.0, 1.0);
     let jets = 1.0 - abs(gradient_noise(s.warped * (shell * 2.5), w.seed + 1001u));
     let cirrus = clamp(fronts * 1.3 + s.cyclone * 0.35 + convergence * 0.8
         + jets * jets * jets * 0.35 * max(w.storminess, w.circulation), 0.0, 1.0);
     // Neutral (0.5: neither) without a reason for either.
-    let open = clamp(0.5 + 0.7 * s.cold + 0.4 * convergence - 0.7 * decks + 0.3 * regional * w.storminess, 0.0, 1.0);
+    let open = clamp(0.5 + 0.7 * s.cold + 0.4 * convergence - 0.7 * decks, 0.0, 1.0);
     return Region(vec4<f32>(vec3<f32>(anomaly), cirrus), vec4<f32>(regime, open, 0.0, 0.0));
 }
 
@@ -330,13 +344,41 @@ fn unfolded(p: vec2<f32>) -> vec3<f32> {
     return normalize(vec3<f32>(p - select(vec2<f32>(-under), vec2<f32>(under), p >= vec2<f32>(0.0)), z));
 }
 
-// What the finer pattern of `seed` adds where the air was `origin` (`fine_at` in
-// `weather_map.rs`), about -1..1.
-fn fine_at(origin: vec3<f32>, waves: f32, seed: u32) -> f32 {
-    let p = origin * waves;
+// The pattern of `seed` where the air was `origin`, `waves` of its longest waves
+// in the planet's radius: its mean is 0 and its standard deviation 1.
+// `pattern_at` in `weather.rs` is its twin, and holds it to that.
+fn pattern_at(origin: vec3<f32>, waves: f32, seed: u32) -> f32 {
+    var p = origin * waves;
     // Bands of clouds, and all sizes of patches.
     let ridge = 1.0 - min(abs(gradient_noise(p * 1.7, seed + 77u)) * 2.2, 1.0);
-    return 2.0 * fbm(p, 6, seed) + 0.5 * ridge - 0.225;
+    var sum = 0.0;
+    var power = 0.0;
+    var amplitude = 1.0;
+    for (var o = 0; o < PATTERN_OCTAVES; o++) {
+        sum += gradient_noise(p, seed + u32(o) * 101u) * amplitude;
+        power += amplitude * amplitude;
+        amplitude *= PATTERN_GAIN;
+        p = OCTAVE_TURN * p * 2.0;
+    }
+    return (sum / sqrt(power) + 0.5 * (ridge - 0.483)) / 0.35;
+}
+
+// The region with the pattern in it: the shares that its clouds' decks cover, for
+// their anomalies. The pattern is as strong as goes on from the mesoscale's
+// waves to its own longest along the spectrum above. It takes from one place what
+// it gives another: the shares are set apart by as much as it adds to what they
+// are the quantiles of (a logistic's variance is a third of pi squared).
+fn patterned(region: Region, pattern: Pattern) -> Region {
+    let l = layers.params;
+    let sizes = pow(pattern.long / max(l.cloud_mesoscale_scale, 1e-3), 2.0 / 3.0);
+    let strength = CLOUD_FIELD_LOGITS * sqrt(max(sizes - 1.0, 0.0)) * pattern.shows;
+    let apart = sqrt(1.0 + strength * strength * 3.0 / (PI * PI));
+    let own = vec4<f32>(cloud_logit(l.cloud_coverage), cloud_logit(l.cloud_decks[0].coverage),
+        cloud_logit(l.cloud_decks[1].coverage), cloud_logit(l.cloud_decks[2].coverage));
+    let limit = max(vec4<f32>(CLOUD_SHARE_LIMIT), abs(own));
+    let told = own + CLOUD_WEATHER_CONTRAST * region.amounts.xyzz;
+    let shares = clamp(told, -limit, limit) * apart + strength * pattern.value;
+    return Region(vec4<f32>(shares.xyz, region.amounts.w), vec4<f32>(region.stands.xyz, shares.w));
 }
 
 // How much of each of four cells in a row there is `t` of the way from the
@@ -377,13 +419,14 @@ fn told_weather(cells: vec2<u32>, face: u32, uv: vec2<f32>) -> Region {
     let shown = bitcast<vec4<f32>>(weather_cells[cells.x + 1u]);
     let shows = mix(shown.xy, shown.zw, later);
     let waves = bitcast<f32>(head.x);
-    var fine = 0.0;
-    if shows.x > 0.0 { fine += shows.x * fine_at(normalize(origin_a), waves, head.y); }
-    if shows.y > 0.0 { fine += shows.y * fine_at(normalize(origin_b), waves, head.z); }
-    // One wind stirs them all.
-    let anomalies = WEATHER_MOST * tanh(sum.amounts.xyz * WEATHER_ANOMALY / WEATHER_MOST) + WEATHER_FINE * fine;
-    let cirrus = clamp(clamp(sum.amounts.w, 0.0, 1.0) * (1.0 + WEATHER_STREAKS * fine), 0.0, 1.0);
-    return Region(vec4<f32>(anomalies, cirrus), clamp(sum.stands, vec4<f32>(0.0), vec4<f32>(1.0, 1.0, WEATHER_LIFT, 1.0)));
+    // Two patterns, one coming as the other goes. One wind stirs all decks.
+    var pattern = Pattern(0.0, length(shows), frame.params.bottom_radius / max(waves, 1e-3));
+    if shows.x > 0.0 { pattern.value += shows.x * pattern_at(normalize(origin_a), waves, head.y); }
+    if shows.y > 0.0 { pattern.value += shows.y * pattern_at(normalize(origin_b), waves, head.z); }
+    let cirrus = clamp(clamp(sum.amounts.w, 0.0, 1.0) * (1.0 + WEATHER_STREAKS * pattern.value), 0.0, 1.0);
+    pattern.value /= max(pattern.shows, 1e-3);
+    let anomalies = WEATHER_MOST * tanh(sum.amounts.xyz * WEATHER_ANOMALY / WEATHER_MOST);
+    return patterned(Region(vec4<f32>(anomalies, cirrus), clamp(sum.stands, vec4<f32>(0.0), vec4<f32>(1.0, 1.0, WEATHER_LIFT, 1.0))), pattern);
 }
 
 // A row of the game's weather: eight numbers of -1..1 in 16 bits each.
@@ -438,11 +481,19 @@ fn planet_weather(@builtin(global_invocation_id) id: vec3<u32>) {
     // Outside the tropics the westerlies carry the weather east, inside
     // them the trades west: once round the planet each period.
     let turn = 2.0 * PI * w.phase;
-    var weather = weather_at(w, rotate(n, w.pole, -turn), 0.0);
+    let waves = w.radius / w.synoptic;
+    let west = rotate(n, w.pole, -turn);
+    let storms = systems(w, west);
+    var weather = weather_at(w, storms, west, 0.0);
+    // The storms wind the pattern up.
+    var pattern = Pattern(pattern_at(storms.warped, waves, w.seed + 701u), max(w.storminess, 0.5 * w.circulation), w.synoptic);
     if tropics > 0.0 {
-        let trades = weather_at(w, rotate(n, w.pole, turn), tropics);
+        let east = rotate(n, w.pole, turn);
+        let storms = systems(w, east);
+        let trades = weather_at(w, storms, east, tropics);
         weather.amounts = mix(weather.amounts, trades.amounts, tropics);
         weather.stands = mix(weather.stands, trades.stands, tropics);
+        pattern.value = mix(pattern.value, pattern_at(storms.warped, waves, w.seed + 701u), tropics);
     }
-    store(vec2<u32>(id.x, row), id.z, weather);
+    store(vec2<u32>(id.x, row), id.z, patterned(weather, pattern));
 }
