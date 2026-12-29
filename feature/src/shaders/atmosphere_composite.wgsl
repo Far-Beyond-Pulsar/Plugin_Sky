@@ -50,7 +50,7 @@
 @group(1) @binding(1) var shell_multi_scattering_lut: texture_2d<f32>;
 
 // A cloud footprint reaching the sky (`cloud_trace.wgsl`), km.
-const CLOUD_UNLIMITED: f32 = 60000.0;
+const CLOUD_UNLIMITED: f32 = 1e8;
 
 const SPACE_STEPS: f32 = 32.0;
 

@@ -100,8 +100,13 @@ fn agree(drawn: &[[f32; 2]], known: &[Weather]) {
     assert!(low < 0.2 && high > 0.8, "{low}..{high}");
 }
 
-fn skies() -> [AtmosphereRow; 2] {
-    [PlanetWeather::calm(), PlanetWeather::earth()].map(|weather| {
+fn skies() -> [AtmosphereRow; 3] {
+    let belts = PlanetWeather {
+        circulation: 3.0,
+        circulation_cells: 7.0,
+        ..PlanetWeather::earth()
+    };
+    [PlanetWeather::calm(), PlanetWeather::earth(), belts].map(|weather| {
         AtmosphereRow::earth().with_clouds(CloudLayer {
             coverage: 0.5,
             weather,

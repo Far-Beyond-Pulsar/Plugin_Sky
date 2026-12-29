@@ -72,9 +72,10 @@ fn cloud_shadow_resolve() {
     let near = near_shown.x;
     // The far cascade reaches the horizon of the layer's top seen from the
     // eye.
+    let top = cloud_decks_span(frame.params, layers).y;
     let horizon = sqrt(max(r * r - c.planet_radius * c.planet_radius, 0.0))
-        + sqrt(max(c.outer * c.outer - c.planet_radius * c.planet_radius, 0.0));
-    let largest = max(c.outer, near);
+        + sqrt(max(top * top - c.planet_radius * c.planet_radius, 0.0));
+    let largest = max(top, near);
     let reach = min(max(horizon, near * CLOUD_SHADOW_FAR_MIN), largest);
     let far = min(cloud_step_up(reach), largest);
     var maps = sun_maps_placed(eye, frame.sun.xyz, near, far, SUN_HIGH_SIDE, 0.0);
@@ -82,7 +83,7 @@ fn cloud_shadow_resolve() {
     let texel = 2.0 * near / SUN_HIGH_SIDE;
     maps.near = vec4<f32>(sun_maps_lattice(eye, ground, maps.right.xyz, maps.up.xyz, texel), near);
     sun_transmittance_frame.high = maps;
-    sun_transmittance_frame.shell = vec4<f32>(-eye, c.outer);
+    sun_transmittance_frame.shell = vec4<f32>(-eye, top);
 }
 
 // Whether the line through `o` along `d` meets the sphere of radius `r`.
@@ -101,12 +102,47 @@ fn cirrus_shadow(c: CloudLayerParams, o: vec3<f32>, sun: vec3<f32>, texel: f32) 
     return cirrus_depth(c, x, texel) / max(dot(sun, normalize(x)), 0.08);
 }
 
+// What a deck takes of the light on its way: from where to where along the line
+// (km from its start towards the sun, x the nearer to the sun), and the whole
+// optical depth (z, 0: none).
+fn deck_shadow(c: CloudLayerParams, o: vec3<f32>, sun: vec3<f32>, texel: f32, is_far: bool) -> vec3<f32> {
+    let none = vec3<f32>(0.0);
+    if !line_meets(o, sun, c.outer) { return none; }
+    // The deck's span between the sun and the near side of the planet.
+    let outer = ray_sphere(o, sun, c.outer);
+    var lo = outer.x;
+    let hi = outer.y;
+    if line_meets(o, sun, c.inner) { lo = max(lo, ray_sphere(o, sun, c.inner).y); }
+    lo = max(lo, hi - CLOUD_SHADOW_MAX_PATH_KM);
+    if hi <= lo { return none; }
+    if is_far {
+        // Clouds over a texel this large are the weather's cover of it,
+        // nearly opaque where they are.
+        let mid = o + sun * (0.5 * (lo + hi));
+        let weather = cloud_weather_at(c, mid * (c.inner / length(mid)), texel);
+        let inside = c.extinction * (hi - lo) * CLOUD_SHADOW_FAR_DENSITY * mix(0.4, 0.7, weather.y);
+        return vec3<f32>(hi, lo, -log(max(1.0 - weather.x * (1.0 - exp(-inside)), 1e-4)));
+    }
+    let dt = (hi - lo) / f32(CLOUD_SHADOW_STEPS);
+    var held = none;
+    for (var i = 0u; i < CLOUD_SHADOW_STEPS; i++) {
+        let s = hi - (f32(i) + 0.5) * dt;
+        // The wisps too: without their erosion the shadows outgrow the clouds.
+        let sigma = cloud_density(c, o + sun * s, texel, true).density * c.extinction;
+        if sigma > 0.0 {
+            if held.z == 0.0 { held.x = s + 0.5 * dt; }
+            held.y = s - 0.5 * dt;
+            held.z += sigma * dt;
+        }
+    }
+    return held;
+}
+
 @compute @workgroup_size(8, 8)
 fn cloud_shadow_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     let maps = sun_transmittance_frame.high;
     let side = u32(SUN_HIGH_SIDE);
     if any(id.xy >= vec2<u32>(2u * side, side)) || maps.right.w <= 0.0 { return; }
-    let c = cloud_layer_params(frame.params, layers);
     let is_far = id.x >= side;
     let cascade = select(maps.near, maps.far, is_far);
     let half = cascade.w;
@@ -117,53 +153,25 @@ fn cloud_shadow_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
         + maps.up.xyz * ((1.0 - uv.y * 2.0) * half);
     let o = frame.eye.xyz + q;
     let sun = frame.sun.xyz;
-    if !line_meets(o, sun, c.outer) {
+    // The sphere that holds every deck.
+    let shell = sun_transmittance_frame.shell.w;
+    if !line_meets(o, sun, shell) {
         textureStore(shadow_out, id.xy, vec4<f32>(0.0));
         return;
     }
-    let cirrus = cirrus_shadow(c, o, sun, texel);
-    // Distances along the line towards the sun from `q`: the layer's span
-    // between the sun and the near side of the planet.
-    let outer = ray_sphere(o, sun, c.outer);
-    var lo = outer.x;
-    let hi = outer.y;
-    if line_meets(o, sun, c.inner) { lo = max(lo, ray_sphere(o, sun, c.inner).y); }
-    lo = max(lo, hi - CLOUD_SHADOW_MAX_PATH_KM);
-    if hi <= lo || !c.covered {
+    let cirrus = cirrus_shadow(cloud_layer_params(frame.params, layers), o, sun, texel);
+    var held = vec3<f32>(-1e9, 1e9, 0.0);
+    for (var k = 0u; k <= CLOUD_MORE_DECKS; k++) {
+        if !cloud_deck_on(layers, k) { continue; }
+        let by = deck_shadow(cloud_deck_params(frame.params, layers, k), o, sun, texel, is_far);
+        if by.z <= 0.0 { continue; }
+        held = vec3<f32>(max(held.x, by.x), min(held.y, by.y), held.z + by.z);
+    }
+    if held.z <= 0.0 {
         textureStore(shadow_out, id.xy, vec4<f32>(0.0, 0.0, 0.0, cirrus));
         return;
     }
-    if is_far {
-        // Clouds over a texel this large are the weather's cover of it,
-        // nearly opaque where they are.
-        let mid = o + sun * (0.5 * (lo + hi));
-        let weather = cloud_weather_at(c, mid * (c.inner / length(mid)), texel);
-        let inside = c.extinction * (hi - lo) * CLOUD_SHADOW_FAR_DENSITY * mix(0.4, 0.7, weather.y);
-        let od = -log(max(1.0 - weather.x * (1.0 - exp(-inside)), 1e-4));
-        textureStore(shadow_out, id.xy, vec4<f32>(0.0, od / (hi - lo), od, cirrus));
-        return;
-    }
-    let dt = (hi - lo) / f32(CLOUD_SHADOW_STEPS);
-    var od = 0.0;
-    var found = false;
-    var first = 0.0;
-    var last = 0.0;
-    for (var i = 0u; i < CLOUD_SHADOW_STEPS; i++) {
-        let s = hi - (f32(i) + 0.5) * dt;
-        // The wisps too: without their erosion the shadows outgrow the clouds.
-        let sigma = cloud_density(c, o + sun * s, texel, true).density * c.extinction;
-        if sigma > 0.0 {
-            if !found { first = s + 0.5 * dt; found = true; }
-            last = s - 0.5 * dt;
-            od += sigma * dt;
-        }
-    }
-    if !found {
-        textureStore(shadow_out, id.xy, vec4<f32>(0.0, 0.0, 0.0, cirrus));
-        return;
-    }
-    // The light enters the layer's top (the shell) at `hi`.
-    let front = hi - first;
-    let back = hi - last;
-    textureStore(shadow_out, id.xy, vec4<f32>(front, od / max(back - front, dt), od, cirrus));
+    // The light enters the shell at `top`.
+    let top = ray_sphere(o, sun, shell).y;
+    textureStore(shadow_out, id.xy, vec4<f32>(top - held.x, held.z / max(held.x - held.y, 1e-6), held.z, cirrus));
 }

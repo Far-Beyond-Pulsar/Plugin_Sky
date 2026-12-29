@@ -9,6 +9,7 @@
 rust_i18n::i18n!("locales", fallback = "en");
 
 ui_common::register_reflected_list_editor!(sky_component::ClimateSubstance);
+ui_common::register_reflected_list_editor!(sky_component::CloudDeck);
 
 pub mod climate;
 /// The names the level editor shows for this plugin's entries.

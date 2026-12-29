@@ -189,6 +189,7 @@ struct Planet {
     cells: f32,
     synoptic: f32,
     circulation: f32,
+    bands: f32,
     storminess: f32,
     seed: u32,
     phase: f32,
@@ -225,6 +226,7 @@ fn planet_weather(sky: &AtmosphereRow, phase: f64, n: Vec3) -> PlanetWeather {
         cells,
         synoptic,
         circulation: sky.cloud_circulation.clamp(0.0, 1.0) * room,
+        bands: sky.cloud_circulation.max(0.0) * room,
         storminess: sky.cloud_storminess.clamp(0.0, 1.0) * room,
         seed: sky.cloud_seed,
         phase: phase.rem_euclid(1.0) as f32,
@@ -344,7 +346,7 @@ fn weather_at(w: &Planet, n: Vec3, tropics: f32) -> PlanetWeather {
     let noise = |scale: f32, octaves, seed: u32| fbm(n * scale, octaves, w.seed.wrapping_add(seed));
     let lat = latitude(w, n);
     let meander = noise(shell * 0.4, 2, 501) * w.cell_latitude * 0.15;
-    let band = circulation(w, lat + meander) * w.circulation;
+    let band = circulation(w, lat + meander) * w.bands;
     let last = w.cell_latitude * (w.cells - 1.0);
     let polar = smoothstep(last, w.cell_latitude * w.cells, lat.abs()) * w.circulation;
     let ridge = 1.0 - gradient_noise(s.warped * (shell * 1.4), w.seed.wrapping_add(601)).abs();

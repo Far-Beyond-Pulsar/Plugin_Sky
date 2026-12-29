@@ -59,6 +59,9 @@ pub struct AtmosphereRow {
     pub sun_angular_radius: f32,
     /// Non-zero to use this atmosphere.
     pub enabled: u32,
+    /// More decks of clouds than the layer below: other substances, that
+    /// condense at other heights. They may overlap, and shade each other.
+    pub cloud_decks: [CloudDeck; MORE_DECKS],
     /// Bottom of the cloud layer above the surface (km).
     pub cloud_bottom: f32,
     /// Top of the cloud layer above the surface (km).
@@ -88,7 +91,8 @@ pub struct AtmosphereRow {
     /// The planet's axis (world direction) the circulation's latitudes
     /// are measured from.
     pub cloud_pole: [f32; 3],
-    /// How strongly the circulation bands the cover by latitude (0..1).
+    /// How strongly the circulation bands the cover by latitude: 1 as Earth does,
+    /// a gas giant 3 and more.
     pub cloud_circulation: f32,
     /// Circulation cells from the equator to each pole (Earth's three:
     /// Hadley, Ferrel, polar).
@@ -202,6 +206,32 @@ pub struct AtmosphereRow {
     pub night_pad2: f32,
 }
 
+/// How many decks of clouds a sky has at most beside its cloud layer
+/// (`CLOUD_MORE_DECKS` in `shaders/sky_layers.wgsl`).
+pub const MORE_DECKS: usize = 3;
+
+/// A deck of clouds over or under the cloud layer. Its weather, its wind and the
+/// sizes of its cells and groups are the layer's. A zeroed one is none.
+#[derive(Pod, Zeroable, Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct CloudDeck {
+    /// The band, above the surface (km). None where the top is not over the bottom.
+    pub bottom: f32,
+    pub top: f32,
+    /// The mean share of sky it covers, and its form ([`CloudLayer`]).
+    pub coverage: f32,
+    pub kind: f32,
+    /// Share of the light a cloud scatters rather than absorbs, per channel.
+    pub albedo: [f32; 3],
+    /// Extinction inside a cloud at full density (per km).
+    pub extinction: f32,
+    /// Size of the billows (km); the wisps are to them as the layer's to its own.
+    pub shape_scale: f32,
+    /// How far the wisps erode the edges (0..1).
+    pub erosion: f32,
+    pub pad: [f32; 2],
+}
+
 // SAFETY: a `#[repr(C)]` bytemuck `Pod` row: no padding bytes, any bit
 // pattern valid. Lets an engine's SceneDB component embed it.
 unsafe impl pulsar_scenedb::Pod for AtmosphereRow {}
@@ -285,6 +315,13 @@ impl AtmosphereRow {
     /// This atmosphere with `clouds` (enabled).
     pub fn with_clouds(mut self, clouds: CloudLayer) -> Self {
         clouds.write(&mut self);
+        self
+    }
+
+    /// This atmosphere with `decks` beside its cloud layer: as many as it has
+    /// room for.
+    pub fn with_cloud_decks(mut self, decks: &[CloudDeck]) -> Self {
+        self.cloud_decks = std::array::from_fn(|i| decks.get(i).copied().unwrap_or_default());
         self
     }
 
@@ -448,7 +485,8 @@ pub struct PlanetWeather {
     /// bands. Earth's default tilts it 45 degrees from world up, so a flat
     /// world and the top of a planet at the origin lie at mid-latitudes.
     pub pole: [f32; 3],
-    /// How strongly the circulation bands the cover by latitude (0..1).
+    /// How strongly the circulation bands the cover by latitude: 1 as Earth does,
+    /// a gas giant 3 and more.
     pub circulation: f32,
     /// Circulation cells from the equator to each pole (Earth's three).
     pub circulation_cells: f32,
@@ -563,7 +601,7 @@ impl CloudLayer {
         row.cloud_erosion = self.erosion.clamp(0.0, 1.0);
         let w = &self.weather;
         row.cloud_pole = w.pole;
-        row.cloud_circulation = w.circulation.clamp(0.0, 1.0);
+        row.cloud_circulation = w.circulation.max(0.0);
         row.cloud_circulation_cells = w.circulation_cells.round().max(1.0);
         row.cloud_synoptic_scale = w.synoptic_km.max(1.0);
         row.cloud_storminess = w.storminess.clamp(0.0, 1.0);

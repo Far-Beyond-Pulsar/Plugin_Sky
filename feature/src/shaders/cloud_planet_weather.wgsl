@@ -150,7 +150,9 @@ struct Weather {
     cell_latitude: f32,
     cells: f32,
     synoptic: f32,
+    // Up to 1, and as bands of the cover, stronger still.
     circulation: f32,
+    bands: f32,
     storminess: f32,
     seed: u32,
     phase: f32,
@@ -266,7 +268,7 @@ fn weather_at(w: Weather, n: vec3<f32>, tropics: f32) -> vec4<f32> {
     // The circulation's boundaries meander (the convergence zone, the
     // jets).
     let meander = fbm(n * (shell * 0.4), 2, w.seed + 501u) * w.cell_latitude * 0.15;
-    let band = circulation(w, lat + meander) * w.circulation;
+    let band = circulation(w, lat + meander) * w.bands;
     // Polar air sinks, but its cold stratus keeps it grey.
     let polar = smoothstep(w.cell_latitude * (w.cells - 1.0), w.cell_latitude * w.cells, abs(lat)) * w.circulation;
     // Fronts: long ridges of the spiralled noise, near cyclones.
@@ -398,6 +400,7 @@ fn planet_weather(@builtin(global_invocation_id) id: vec3<u32>) {
     // None on planets too small to hold a few systems.
     let room = smoothstep(1.0, 4.0, w.radius / w.synoptic);
     w.circulation = clamp(l.cloud_circulation, 0.0, 1.0) * room;
+    w.bands = max(l.cloud_circulation, 0.0) * room;
     w.storminess = clamp(l.cloud_storminess, 0.0, 1.0) * room;
     w.seed = l.cloud_seed;
     w.phase = layers.cloud_groups_offset.w;

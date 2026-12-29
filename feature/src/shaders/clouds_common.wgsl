@@ -87,6 +87,15 @@ const CLOUD_BILLOWS_WAVES: mat3x3<f32> = mat3x3<f32>(1.0, 2.0, 0.0, 1.0, -1.0, 1
 // The layer's parameters as the density reads them, gathered once per
 // invocation (the frame is too large to pass to every density sample).
 struct CloudLayerParams {
+    // Which of the sky's decks this is: 0 the layer, then `SkyLayers.cloud_decks`.
+    deck: u32,
+    // Whether there is another deck.
+    among: bool,
+    // The light grid's levels that hold it: the first, and how many.
+    grid_first: f32,
+    grid_levels: f32,
+    // The radius of the sphere the light grid's map is laid on: the layer's bottom.
+    map_radius: f32,
     // Radii of the planet, the layer's bottom and top (km); 1 / thickness.
     planet_radius: f32,
     inner: f32,
@@ -158,6 +167,11 @@ fn cloud_logistic(x: f32) -> f32 {
 fn cloud_layer_params(p: SkyMedium, layers: SkyLayersFrame) -> CloudLayerParams {
     let l = layers.params;
     var c: CloudLayerParams;
+    c.deck = 0u;
+    c.among = false;
+    c.grid_first = 0.0;
+    c.grid_levels = 32.0;
+    c.map_radius = p.bottom_radius + l.cloud_bottom;
     c.planet_radius = p.bottom_radius;
     c.inner = p.bottom_radius + l.cloud_bottom;
     c.outer = p.bottom_radius + max(l.cloud_top, l.cloud_bottom + 1e-3);
@@ -202,6 +216,64 @@ fn cloud_layer_params(p: SkyMedium, layers: SkyLayersFrame) -> CloudLayerParams 
     c.night_fill = CLOUD_NIGHT_TINT * max(l.night_cloud_light, 0.0) * dark;
     c.moon_gain = exp2(max(l.cloud_moon_boost, 0.0) * dark);
     return c;
+}
+
+// Deck `deck` of the sky (0: `cloud_layer_params`). Not `covered` where there is
+// none.
+fn cloud_deck_params(p: SkyMedium, layers: SkyLayersFrame, deck: u32) -> CloudLayerParams {
+    var c = cloud_layer_params(p, layers);
+    var count = 0u;
+    var before = 0u;
+    for (var k = 0u; k <= CLOUD_MORE_DECKS; k++) {
+        if !cloud_deck_on(layers, k) { continue; }
+        count++;
+        if k < deck { before++; }
+    }
+    // Whole blocks of the grid's levels: the first of three decks has two.
+    c.among = count > 1u;
+    if count == 2u {
+        c.grid_levels = 16.0;
+        c.grid_first = 16.0 * f32(before);
+    } else if count > 2u {
+        c.grid_levels = select(8.0, 16.0, count == 3u && before == 0u);
+        c.grid_first = 8.0 * f32(before + select(0u, 1u, count == 3u && before > 0u));
+    }
+    if deck == 0u { return c; }
+    let own = layers.params.cloud_decks[deck - 1u];
+    c.deck = deck;
+    c.covered = cloud_deck_on(layers, deck);
+    c.inner = p.bottom_radius + max(own.bottom, 0.0);
+    c.outer = p.bottom_radius + max(own.top, max(own.bottom, 0.0) + 1e-3);
+    c.inv_thickness = 1.0 / (c.outer - c.inner);
+    c.coverage_logit = cloud_logit(own.coverage);
+    c.kind = clamp(own.kind, 0.0, 1.0);
+    c.extinction = max(own.extinction, 0.0);
+    c.erosion = clamp(own.erosion, 0.0, 1.0);
+    c.inv_shape = 1.0 / max(own.shape_scale, 1e-3);
+    c.inv_detail = 1.0 / (CLOUD_DETAIL_TILE * max(cloud_deck_wisps(layers.params, own), 1e-3));
+    c.shape_texels = c.inv_shape * CLOUD_SHAPE_TEXELS;
+    c.detail_texels = c.inv_detail * CLOUD_DETAIL_TEXELS;
+    c.albedo = clamp(own.albedo, vec3<f32>(0.0), vec3<f32>(1.0));
+    // Other clouds than the other decks': the noise is read elsewhere.
+    let apart = fract(f32(deck) * vec3<f32>(0.7549, 0.5698, 0.3247));
+    c.groups_offset += apart;
+    c.meso_offset += apart.yzx;
+    c.meso_fine_offset += apart.zxy;
+    c.shape_offset = layers.cloud_deck_shape_offsets[deck - 1u].xyz + apart;
+    c.detail_offset = layers.cloud_deck_detail_offsets[deck - 1u].xyz + apart;
+    return c;
+}
+
+// The lowest bottom and the highest top of the sky's decks (radii, km).
+fn cloud_decks_span(p: SkyMedium, layers: SkyLayersFrame) -> vec2<f32> {
+    let own = layers.params;
+    var span = vec2<f32>(own.cloud_bottom, max(own.cloud_top, own.cloud_bottom + 1e-3));
+    for (var k = 1u; k <= CLOUD_MORE_DECKS; k++) {
+        if !cloud_deck_on(layers, k) { continue; }
+        let deck = own.cloud_decks[k - 1u];
+        span = vec2<f32>(min(span.x, max(deck.bottom, 0.0)), max(span.y, deck.top));
+    }
+    return p.bottom_radius + span;
 }
 
 // Where the mesoscale is read for planet-relative point `x`. The waves stand

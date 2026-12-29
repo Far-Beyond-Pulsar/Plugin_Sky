@@ -10,7 +10,7 @@ use helio_core::shader::{DeferredCompute, ShaderSnippet};
 
 use crate::atmosphere::{SKY_LAYERS_SNIPPET, SKY_SNIPPET};
 use crate::clouds::{
-    bind_group, buffer, cloud_image, compute_pipeline, noise_sampler, sampled, sampler_entry,
+    bind_group, buffer, cloud_image, compute_pipeline_with, noise_sampler, sampled, sampler_entry,
     storage_texture, CLOUDS_SNIPPET,
 };
 use crate::steps::Steps;
@@ -98,7 +98,9 @@ pub(crate) struct LightGrid {
 }
 
 impl LightGrid {
-    pub fn new(device: &wgpu::Device, clouds: &Clouds<'_>) -> Self {
+    /// `always`: whether the clouds of a sky with one deck are lit by it too. Those
+    /// of a sky with more always are.
+    pub fn new(device: &wgpu::Device, clouds: &Clouds<'_>, always: bool) -> Self {
         let volume = |label: &str, format| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -128,7 +130,7 @@ impl LightGrid {
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("Cloud light grid weather"),
                 size: wgpu::Extent3d {
-                    depth_or_array_layers: RINGS,
+                    depth_or_array_layers: RINGS * (1 + crate::MORE_DECKS as u32),
                     ..SIZE
                 },
                 mip_level_count: 1,
@@ -174,7 +176,9 @@ impl LightGrid {
         let writable = wgpu::BufferBindingType::Storage { read_only: false };
         // A kernel over some of the module's bindings.
         let kernel =
-            |entry: &str, more: &[(wgpu::BindGroupLayoutEntry, wgpu::BindingResource<'_>)]| {
+            |entry: &str,
+             constants: &[(&str, f64)],
+             more: &[(wgpu::BindGroupLayoutEntry, wgpu::BindingResource<'_>)]| {
                 let view = wgpu::BindingResource::TextureView;
                 let held = [
                     (buffer(0, read_only), clouds.frame.as_entire_binding()),
@@ -200,13 +204,14 @@ impl LightGrid {
                     .map(|(entry, resource)| (entry.binding, resource.clone()))
                     .collect();
                 (
-                    compute_pipeline(device, &module, &layout, entry),
+                    compute_pipeline_with(device, &module, &layout, entry, constants),
                     bind_group(device, entry, &layout, &resources),
                 )
             };
         let view = wgpu::BindingResource::TextureView;
         let resolve = kernel(
             "cloud_grid_resolve",
+            &[("CLOUD_FITTED_LIGHT", f64::from(u8::from(always)))],
             &[
                 (buffer(9, writable), args.as_entire_binding()),
                 (buffer(10, read_only), clouds.plan.as_entire_binding()),
@@ -216,12 +221,13 @@ impl LightGrid {
         let mut made = written(17, LIGHT_FORMAT, &light_mips);
         made.push((sampled(12, d3), view(&density)));
         let steps = [
-            kernel("cloud_grid_columns", &[(squares, view(&weather))]),
+            kernel("cloud_grid_columns", &[], &[(squares, view(&weather))]),
             kernel(
                 "cloud_grid_density",
+                &[],
                 &written(13, DENSITY_FORMAT, &density_mips),
             ),
-            kernel("cloud_grid_light", &made),
+            kernel("cloud_grid_light", &[], &made),
         ];
         Self {
             light,

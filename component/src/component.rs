@@ -7,12 +7,14 @@
 //! value; the sky's row join places it as the sky pass's
 //! `helio_pass_sky::AtmosphereRow` row in `"atmospheres"`.
 use engine_class_derive::{engine_class, world_component};
+use helio_component::components::reflected_list::ReflectedListItem;
 use helio_pass_sky::{
     AtmosphereRow, CloudLayer, CloudRepresentation, PlanetWeather, file_path, file_source,
     placement, shooting_star_style, source as sky_source,
 };
-use pulsar_reflection::Reflectable;
-use pulsar_reflection::TextureSrc;
+use pulsar_reflection::{
+    PropertyMetadata, ReflectError, ReflectResult, Reflectable, TextureSrc, pulsar_type,
+};
 use serde::{Deserialize, Serialize};
 
 /// Where the atmosphere's planet is.
@@ -67,6 +69,111 @@ impl Default for ShootingStarStyle {
         Self::Meteor
     }
 }
+
+/// A deck of clouds beside the sky's own: another substance, that condenses at
+/// another height. Its weather, its wind and the sizes of its cells and groups
+/// are the sky's.
+#[engine_class(no_register, clone, debug, serialize, deserialize)]
+#[derive(PartialEq)]
+#[serde(default)]
+pub struct CloudDeck {
+    /// The deck's bottom and top above the surface.
+    #[property(min = 0.0, max = 1000.0, step = 0.05)]
+    pub bottom_km: f32,
+    #[property(min = 0.0, max = 1000.0, step = 0.05)]
+    pub top_km: f32,
+    /// The mean share of sky it covers: 0 clear, 1 overcast.
+    #[property(min = 0.0, max = 1.0, step = 0.01)]
+    pub coverage: f32,
+    /// The clouds' mean form: 0 flat, 1 towering.
+    #[property(min = 0.0, max = 1.0, step = 0.01)]
+    pub form: f32,
+    /// How dense a cloud is inside: extinction per kilometre.
+    #[property(min = 0.0, max = 1000.0, step = 1.0)]
+    pub extinction_per_km: f32,
+    /// Size of the clouds' billows. The wisps are as much smaller as the sky's
+    /// own are.
+    #[property(min = 0.01, max = 1000.0, step = 0.1)]
+    pub shape_km: f32,
+    /// How far the wisps erode the edges.
+    #[property(min = 0.0, max = 1.0, step = 0.01)]
+    pub erosion: f32,
+    /// Share of light the clouds scatter rather than absorb: their colour.
+    #[property]
+    pub albedo: [f32; 3],
+}
+
+impl Default for CloudDeck {
+    /// Sheets high over fair-weather cumulus.
+    fn default() -> Self {
+        Self {
+            bottom_km: 5.0,
+            top_km: 6.5,
+            coverage: 0.4,
+            form: 0.3,
+            extinction_per_km: 15.0,
+            shape_km: 4.0,
+            erosion: 0.5,
+            albedo: [0.99; 3],
+        }
+    }
+}
+
+impl CloudDeck {
+    fn of(row: &helio_pass_sky::CloudDeck) -> Self {
+        Self {
+            bottom_km: row.bottom,
+            top_km: row.top,
+            coverage: row.coverage,
+            form: row.kind,
+            extinction_per_km: row.extinction,
+            shape_km: row.shape_scale,
+            erosion: row.erosion,
+            albedo: row.albedo,
+        }
+    }
+
+    fn to_row(&self) -> helio_pass_sky::CloudDeck {
+        let bottom = self.bottom_km.max(0.0);
+        helio_pass_sky::CloudDeck {
+            bottom,
+            top: self.top_km.max(bottom + 0.01),
+            coverage: self.coverage.clamp(0.0, 1.0),
+            kind: self.form.clamp(0.0, 1.0),
+            albedo: self.albedo.map(|a| a.clamp(0.0, 1.0)),
+            extinction: self.extinction_per_km.max(0.0),
+            shape_scale: self.shape_km.max(0.01),
+            erosion: self.erosion.clamp(0.0, 1.0),
+            pad: [0.0; 2],
+        }
+    }
+}
+
+impl ReflectedListItem for CloudDeck {
+    const CLASS_NAME: &'static str = "CloudDeck";
+    const NOUN: &'static str = "cloud deck";
+    const MAX_ITEMS: usize = helio_pass_sky::MORE_DECKS;
+
+    fn title(&self, index: usize) -> String {
+        format!("{}. {} to {} km", index + 1, self.bottom_km, self.top_km)
+    }
+
+    fn shows(&self, _: &PropertyMetadata) -> bool {
+        true
+    }
+}
+
+fn write_deck(value: &CloudDeck) -> ReflectResult<serde_json::Value> {
+    serde_json::to_value(value).map_err(|e| ReflectError::SerializationFailed(e.to_string()))
+}
+
+fn read_deck(value: serde_json::Value) -> ReflectResult<CloudDeck> {
+    serde_json::from_value(value).map_err(|e| ReflectError::DeserializationFailed(e.to_string()))
+}
+
+/// Read and written as JSON, in the inspector's list and in history.
+#[pulsar_type(serialize_json_with = write_deck, deserialize_json_with = read_deck)]
+pub type RegisteredCloudDeck = CloudDeck;
 
 /// Defaults are Earth's air (Hillaire 2020). Coefficients are per kilometre,
 /// heights and radii in kilometres.
@@ -176,6 +283,12 @@ pub struct AtmosphereComponent {
     /// How far the wisps erode the edges.
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Clouds")]
     pub cloud_erosion: f32,
+    /// More decks of clouds, at other heights: up to three. They shade each
+    /// other. What a game takes from the clouds, their rain and the weather it
+    /// asks for are the layer's above alone.
+    #[property(category = "Clouds", label = "More Cloud Decks")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cloud_decks: Vec<CloudDeck>,
     /// Drift with the level's wind (World Settings), at the speed it has up
     /// there: four times that near the ground. Off, or in a level without a
     /// wind: with the clouds' own (below).
@@ -224,8 +337,8 @@ pub struct AtmosphereComponent {
     pub cloud_pole: [f32; 3],
     /// How strongly the circulation bands the cover by latitude: the
     /// tropical convergence and the storm tracks cloudy, the subtropics
-    /// clear.
-    #[property(min = 0.0, max = 1.0, step = 0.01, category = "Weather")]
+    /// clear. 1 is Earth's; a gas giant's belts and zones are 3 and more.
+    #[property(min = 0.0, max = 5.0, step = 0.01, category = "Weather")]
     pub cloud_circulation: f32,
     /// Circulation cells from the equator to each pole (Earth's three).
     #[property(min = 1.0, max = 12.0, step = 1.0, category = "Weather")]
@@ -441,6 +554,12 @@ impl AtmosphereComponent {
             cloud_shape_km: row.cloud_shape_scale,
             cloud_detail_km: row.cloud_detail_scale,
             cloud_erosion: row.cloud_erosion,
+            cloud_decks: row
+                .cloud_decks
+                .iter()
+                .filter(|deck| deck.top > deck.bottom)
+                .map(CloudDeck::of)
+                .collect(),
             cloud_use_global_wind: row.cloud_own_wind == 0,
             cloud_water_g_per_m3: 0.3,
             changed_clouds_minutes: 20.0,
@@ -669,7 +788,12 @@ impl AtmosphereComponent {
             miss_ground_black: u32::from(self.below_horizon == BelowHorizon::Black),
             ..AtmosphereRow::earth()
         }
-        .with_clouds(self.cloud_layer());
+        .with_clouds(self.cloud_layer())
+        .with_cloud_decks(
+            &(self.cloud_decks.iter())
+                .map(CloudDeck::to_row)
+                .collect::<Vec<_>>(),
+        );
         let row = AtmosphereRow {
             clouds_enabled: u32::from(self.clouds_enabled),
             ..row
@@ -700,6 +824,33 @@ mod tests {
         assert!((row.sun_angular_radius - earth.sun_angular_radius).abs() < 1e-6);
         assert_eq!(row.rayleigh_scattering, earth.rayleigh_scattering);
         assert_eq!(row.enabled, 1);
+    }
+
+    /// The decks an author adds are the row's and the other way round, as many
+    /// as a sky has room for; a sky has none by itself, nor in what it saves.
+    #[test]
+    fn a_sky_has_the_decks_that_are_added() {
+        let sky = AtmosphereComponent::default();
+        assert_eq!(sky.to_row().cloud_decks, AtmosphereRow::earth().cloud_decks);
+        assert!(!serde_json::to_string(&sky).unwrap().contains("cloud_decks"));
+        let deck = |bottom_km| CloudDeck {
+            bottom_km,
+            top_km: bottom_km + 3.0,
+            ..Default::default()
+        };
+        let sky = AtmosphereComponent {
+            cloud_decks: vec![deck(6.0), deck(12.0), deck(20.0), deck(30.0)],
+            ..sky
+        };
+        let row = sky.to_row();
+        assert_eq!(row.cloud_decks.map(|deck| deck.bottom), [6.0, 12.0, 20.0]);
+        assert_eq!(
+            AtmosphereComponent::from_row(&row).cloud_decks,
+            sky.cloud_decks[..3]
+        );
+        let kept: AtmosphereComponent =
+            serde_json::from_str(&serde_json::to_string(&sky).unwrap()).unwrap();
+        assert_eq!(kept.cloud_decks, sky.cloud_decks);
     }
 
     /// Shading the sun is the default, stored as zero so a zeroed row keeps it,
