@@ -259,8 +259,15 @@ fn clouds_are_as_thick_and_as_far_as_their_density_says() {
         }
         // What is nearer weighs more in where they are drawn.
         let (stands, far) = (drawn[1][0], far / depth);
+        // It weighs as much as the cloud hides. A wisp that hides a few hundredths is
+        // one or two steps of the march, wherever in it they fall.
+        let weighs = (1.0 - through) * (stands / far - 1.0).abs();
         assert!(
-            (0.8..1.1).contains(&(stands / far)),
+            if through < 0.95 {
+                (0.8..1.1).contains(&(stands / far))
+            } else {
+                weighs < 0.005
+            },
             "pixel {i}, {through} through: at {stands} km, not {far}"
         );
         if (0.1..0.9).contains(&through) {
@@ -272,6 +279,30 @@ fn clouds_are_as_thick_and_as_far_as_their_density_says() {
     assert!(off.len() > 500);
     // 0.013 of it is the march's own steps; with the weather a step late, 0.030.
     assert!(mean < 0.02, "{mean}");
+}
+
+/// No sun comes through a thick deck: a hundredth of it is a disc brighter than
+/// the clouds.
+#[test]
+fn thick_clouds_hide_all_of_the_sun() {
+    if gpu().is_none() {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    }
+    let row = AtmosphereRow::earth().with_clouds(CloudLayer {
+        coverage: 1.0,
+        extinction: 90.0,
+        weather: PlanetWeather::calm(),
+        ..CloudLayer::overcast()
+    });
+    let view = View {
+        side: 32,
+        fov_y: 0.6,
+        pitch: 0.7,
+    };
+    let drawn = seen(row, EYE, view, &[], white);
+    let through = drawn.iter().map(|p| 1.0 - p[0][3]).fold(0.0, f32::max);
+    assert!(through < 1e-4, "{through} of the sun comes through");
 }
 
 /// The side of a cloud has no stripes across it: the march's steps do not show.

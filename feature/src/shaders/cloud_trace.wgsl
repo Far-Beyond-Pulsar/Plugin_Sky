@@ -227,7 +227,7 @@ fn cloud_decks_under(c: CloudLayerParams) -> vec3<f32> {
             let deck = cloud_deck_params(sky_frame.params, k);
             if deck.inner <= over || deck.inner >= next { continue; }
             next = deck.inner;
-            share = cloud_logistic(deck.coverage_logit);
+            share = deck.coverage;
             albedo = deck.albedo;
         }
         if share <= 0.0 { break; }
@@ -272,6 +272,11 @@ struct CloudSeen {
     depth_sum: f32,
     weight_sum: f32,
 }
+
+// A ray that so little comes through ends. What it did not look through hides the
+// rest: a hundredth of the sun is brighter than any cloud before it. So this much
+// is none, and what is more is as much less of all.
+const CLOUD_ENOUGH: f32 = 0.01;
 
 // Something `t` km away before what is still to be seen: its light and what it
 // lets through.
@@ -371,7 +376,7 @@ fn march_deck(
         (*seen).depth_sum += t * weight;
         (*seen).weight_sum += weight;
         (*seen).transmittance *= step_t;
-        if (*seen).transmittance < 0.01 { break; }
+        if (*seen).transmittance < CLOUD_ENOUGH { break; }
     }
 }
 
@@ -450,12 +455,14 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
         begins[k] = CLOUD_NOWHERE;
         let c = cloud_deck_params(sky_frame.params, k);
         march_deck(&seen, c, cloud_layer_segment(c, eye, d), d, limit, jitter, pixel_angle);
-        if seen.transmittance < 0.01 { break; }
+        if seen.transmittance < CLOUD_ENOUGH { break; }
     }
     if cirrus {
         see_sheet(&seen, trace_cirrus(layer, d, cirrus_t, cirrus_t * pixel_angle), cirrus_t);
     }
     if seen.weight_sum <= 0.0 { return out; }
+    seen.transmittance = max(seen.transmittance - CLOUD_ENOUGH, 0.0) / (1.0 - CLOUD_ENOUGH);
+    seen.radiance /= 1.0 - CLOUD_ENOUGH;
     out.front = seen.depth_sum / seen.weight_sum;
     // The air between the eye and the clouds' front.
     var air_radiance: vec3<f32>;
