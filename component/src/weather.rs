@@ -367,6 +367,7 @@ pub struct Seen {
     span: Arc<Span>,
     later: f32,
     day: Option<Day>,
+    runs: f32,
 }
 
 impl Seen {
@@ -404,7 +405,8 @@ impl Seen {
             warmer.to_array(),
             f64::from(near.wind.length()),
         );
-        let warmth = near.warmth + warmer.x as f32 - self.span.lapse * height as f32;
+        let day_warmth = near.warmth - self.span.lapse * height as f32;
+        let warmth = day_warmth + warmer.x as f32;
         let snows = (0.5 * (near.freezes - warmth) + 0.5).clamp(0.0, 1.0);
         // Rain falls and dust is where the clouds are, as much under each share of
         // the sky that they hide: over the country it is what the weather has.
@@ -413,6 +415,7 @@ impl Seen {
         let falls = near.wet * clouded * 0.001 / 3600.0;
         pulsar_air::weather::Weather {
             warmth: warmth.max(0.0),
+            day_warmth: day_warmth.max(0.0),
             damp: damp as f32,
             mist: mist as f32,
             wind: near.wind,
@@ -426,6 +429,7 @@ impl Seen {
             cover: cover as f32,
             soaked: near.soaked,
             lies: near.lies,
+            runs: self.runs,
         }
     }
 }
@@ -645,6 +649,9 @@ pub struct WeatherInPlay {
     /// a player's machine catches up with the server.
     now: f64,
     wanted: f64,
+    /// Seconds of it that went by for each of the game's in the last frame: fewer
+    /// than were asked for where this machine computes it no faster.
+    runs: f32,
     /// None until the first of it is ready.
     shown: Option<Arc<Span>>,
     /// It began again, and `shown` is of before that.
@@ -661,6 +668,7 @@ impl WeatherInPlay {
             span,
             later,
             day: self.day,
+            runs: self.runs,
         })
     }
 
@@ -819,6 +827,7 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
                 day: asked.day(sun),
                 now: 0.0,
                 wanted: kept.as_ref().map_or(0.0, |kept| kept.now),
+                runs: 0.0,
                 shown: None,
                 waits: true,
                 online: online::Online::default(),
@@ -863,7 +872,14 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
             weather.follow();
         }
         weather.online.age += seconds;
+        let was = weather.now;
         let other = weather.go_on(seconds * speed, follows);
+        let went = (weather.now - was).max(0.0);
+        weather.runs = if seconds > 0.0 {
+            (went / seconds) as f32
+        } else {
+            0.0
+        };
         #[cfg(feature = "gpu")]
         let map = weather
             .seen()
@@ -1046,6 +1062,19 @@ mod tests {
         let colder = ground.warmth - mountain.warmth;
         assert!((20.0..32.0).contains(&colder), "{colder}");
         assert_eq!((above.rain, above.snow, above.cover), (0.0, 0.0, 0.0));
+
+        // 1000 seconds of it go by in one, on a planet a little smaller than its
+        // Earth a little more, and none while the game stands still.
+        assert_eq!(ground.runs, 0.0);
+        go_on(&mut world, &mut session, 0.01);
+        let runs = runs_at(&world, places[150]);
+        assert!((runs - 1000.0 * 6371.0 / 6360.0).abs() < 0.1, "{runs}");
+    }
+
+    fn runs_at(world: &World, place: DVec3) -> f32 {
+        let mut near = Vec::new();
+        clouds::weather_at(world, &[place], &mut near);
+        near[0].expect("weather").runs
     }
 
     /// A dust storm has an edge where its cloud has one, and over the planet there
