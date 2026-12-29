@@ -2,16 +2,18 @@
 //! start of another one with cells of another size.
 
 use crate::math::{V3, add, cross, dot, level, scale, sub, unit};
-use crate::physics::{Climate, Ground};
+use crate::physics::{Climate, Ground, SUBSTANCES};
 use crate::storms::{Dice, Storm};
 use crate::weather::{Air, Planet, Weather};
 
 /// The first byte: a later layout has another.
-const LAYOUT: u8 = 1;
+const LAYOUT: u8 = 2;
 /// The most cells along a side that are read.
 const FINEST: usize = 256;
-/// Numbers of a cell's air ([`numbers`]).
-const EACH: usize = 8;
+/// Numbers of a cell's air ([`numbers`]): those of its winds, and with all
+/// substances.
+const WINDS: usize = 6;
+const MOST: usize = WINDS + 2 * SUBSTANCES;
 
 /// Two level directions at `up`.
 fn level_pair(up: V3) -> [V3; 2] {
@@ -25,29 +27,33 @@ fn level_pair(up: V3) -> [V3; 2] {
 }
 
 /// A cell's air: its wind is level, so two numbers have it.
-fn numbers(air: &Air, up: V3) -> [f64; EACH] {
+fn numbers(air: &Air, up: V3) -> [f64; MOST] {
     let [x, y] = level_pair(up);
     let [low, high] = air.flow;
-    [
+    let mut numbers = [0.0; MOST];
+    numbers[..WINDS].copy_from_slice(&[
         air.thick[0],
         air.thick[1],
         dot(low, x),
         dot(low, y),
         dot(high, x),
         dot(high, y),
-        air.vapour,
-        air.cloud,
-    ]
+    ]);
+    for i in 0..SUBSTANCES {
+        numbers[WINDS + 2 * i] = air.vapour[i];
+        numbers[WINDS + 2 * i + 1] = air.cloud[i];
+    }
+    numbers
 }
 
-fn air_of(n: [f64; EACH], up: V3) -> Air {
+fn air_of(n: [f64; MOST], up: V3) -> Air {
     let [x, y] = level_pair(up);
     let flow = |a: f64, b: f64| add(scale(x, a), scale(y, b));
     Air {
         thick: [n[0], n[1]],
         flow: [flow(n[2], n[3]), flow(n[4], n[5])],
-        vapour: n[6].max(0.0),
-        cloud: n[7].max(0.0),
+        vapour: std::array::from_fn(|i| n[WINDS + 2 * i].max(0.0)),
+        cloud: std::array::from_fn(|i| n[WINDS + 2 * i + 1].max(0.0)),
     }
 }
 
@@ -67,10 +73,17 @@ impl Bytes<'_> {
 }
 
 impl Weather {
-    /// All that goes on: 16 bytes a cell and a little more. What it reads back
+    /// How many numbers a cell has with this climate's substances.
+    fn each(climate: &Climate) -> usize {
+        WINDS + 2 * climate.carried().count()
+    }
+
+    /// All that goes on: 12 bytes a cell, 4 more for each substance, and a
+    /// little more. What it reads back
     /// as is off by less than a 65 000th of the range of each value.
     pub fn write(&self) -> Vec<u8> {
-        let mut out = vec![LAYOUT];
+        let each = Self::each(&self.climate);
+        let mut out = vec![LAYOUT, each as u8];
         out.extend((self.grid.side() as u16).to_le_bytes());
         out.extend(self.seconds.to_le_bytes());
         out.extend(self.dice.0.to_le_bytes());
@@ -82,7 +95,7 @@ impl Weather {
             }
         }
         let cells: Vec<_> = self.air.iter().zip(&self.grid.up).collect();
-        for k in 0..EACH {
+        for k in 0..each {
             let value = |(air, up): &(&Air, &V3)| numbers(air, **up)[k];
             let values: Vec<f64> = cells.iter().map(value).collect();
             let least = values.iter().copied().fold(f64::MAX, f64::min) as f32;
@@ -107,9 +120,10 @@ impl Weather {
         ground: impl Fn(V3) -> Ground,
     ) -> Option<Self> {
         let mut bytes = Bytes(bytes);
-        let [layout] = bytes.take()?;
+        let [layout, each] = bytes.take()?;
+        let each = usize::from(each);
         let side = usize::from(u16::from_le_bytes(bytes.take()?));
-        if layout != LAYOUT || !(2..=FINEST).contains(&side) {
+        if layout != LAYOUT || each != Self::each(&climate) || !(2..=FINEST).contains(&side) {
             return None;
         }
         let seconds = f64::from_le_bytes(bytes.take()?);
@@ -126,11 +140,11 @@ impl Weather {
             });
         }
         let count = 6 * side * side;
-        if bytes.0.len() != EACH * (8 + 2 * count) || !seconds.is_finite() {
+        if bytes.0.len() != each * (8 + 2 * count) || !seconds.is_finite() {
             return None;
         }
-        let mut cells = vec![[0.0; EACH]; count];
-        for k in 0..EACH {
+        let mut cells = vec![[0.0; MOST]; count];
+        for k in 0..each {
             let (least, most) = (bytes.number()?, bytes.number()?);
             for cell in &mut cells {
                 let share = f64::from(u16::from_le_bytes(bytes.take()?)) / 65_535.0;
@@ -178,8 +192,8 @@ impl Weather {
             *air = Air {
                 thick: [low, high],
                 flow: [scale(wind(0), low), scale(wind(1), high)],
-                vapour: value(&|cell| other.air[cell].vapour),
-                cloud: value(&|cell| other.air[cell].cloud),
+                vapour: std::array::from_fn(|i| value(&|cell| other.air[cell].vapour[i])),
+                cloud: std::array::from_fn(|i| value(&|cell| other.air[cell].cloud[i])),
             };
         }
         (self.seconds, self.dice) = (other.seconds, other.dice);

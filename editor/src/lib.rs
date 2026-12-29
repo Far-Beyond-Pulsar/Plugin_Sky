@@ -8,6 +8,9 @@
 // The level editor UI's text (`locales/`).
 rust_i18n::i18n!("locales", fallback = "en");
 
+ui_common::register_reflected_list_editor!(sky_component::ClimateSubstance);
+
+pub mod climate;
 /// The names the level editor shows for this plugin's entries.
 pub mod labels;
 pub mod level_editor;

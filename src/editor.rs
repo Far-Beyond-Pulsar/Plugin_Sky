@@ -1,8 +1,10 @@
 //! What the sky plugin registers for the editor (the `editor` feature): its
 //! level editor entries and its starter content (the Deep-Space panoramas).
 
-use sky_editor::{labels, level_editor, panoramas};
-use ui_level_editor::extend::{CreateEntry, LevelComponentSection, PinnedFile, StarterContent};
+use sky_editor::{climate, labels, level_editor, panoramas};
+use ui_level_editor::extend::{
+    CreateEntry, LevelComponentSection, PinnedFile, PropertyFollowUp, StarterContent,
+};
 
 /// Everything the sky plugin registers for the editor.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
@@ -19,6 +21,23 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         order: 300,
         create: level_editor::create_sky,
     });
+
+    // Choosing a kind of planet in the inspector shows its numbers, and changing
+    // one of those makes the climate Custom.
+    p.add(PropertyFollowUp {
+        origin: p.origin(),
+        class_name: sky_component::CLIMATE_CLASS,
+        property: "kind",
+        follow: climate::kind_chosen,
+    });
+    for property in sky_component::CLIMATE_NUMBERS {
+        p.add(PropertyFollowUp {
+            origin: p.origin(),
+            class_name: sky_component::CLIMATE_CLASS,
+            property,
+            follow: climate::number_changed,
+        });
+    }
 
     // Tools > Starter Content: the CC0 Deep-Space panoramas, added to the
     // project's assets (no level object). The shell downloads the pinned

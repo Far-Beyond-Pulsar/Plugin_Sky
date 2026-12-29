@@ -8,7 +8,8 @@ use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use pulsar_class::replication::ReplicatedStateRegistration;
 use pulsar_world_registry::{System, systems::COMPONENTS};
 use sky_component::{
-    ATMOSPHERE_CLASS, AtmosphereComponent, ONE_GROUND_SKY, clouds, over_the_ground, weather,
+    ATMOSPHERE_CLASS, AtmosphereComponent, ClimateComponent, ONE_GROUND_SKY, clouds,
+    over_the_ground, weather,
 };
 
 /// Moves the simulated weather on, in the editor too: there it is as a game
@@ -29,6 +30,8 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         actor: Some(ActorTable::of_world::<AtmosphereComponent>()),
         ..ClassSpec::default()
     });
+    p.components()
+        .class::<ClimateComponent>(ClassSpec::default());
     p.add(pulsar_air::clouds::CloudsRegistration {
         origin: p.origin(),
         name: "sky.clouds",
