@@ -103,7 +103,8 @@ droplets turn light only a little: most of what reaches the eye from a point com
 
 Each network answers at once for four kinds of droplet, from soot, which keeps half of the light at each turn, to
 water, which keeps 0.9999 of it (`CLOUD_ALBEDOS`). The colour of a cloud layer (`albedo`) is read between those for red,
-green and blue. A cloud of any colour therefore costs the same as a white one.
+green and blue. A cloud of any colour therefore costs the same as a white one. The deepest shade under a
+brown cloud comes out greyer than the path traced one.
 
 `feature/src/shaders/cloud_light.wgsl` holds what the networks are asked, for the march and for their training alike.
 The networks are the generated files `cloud_sun_network.wgsl` (244 numbers), `cloud_sky_network.wgsl` and

@@ -149,7 +149,9 @@ fn cloud_by_albedo(c: CloudLayerParams, light: vec4<f32>) -> vec3<f32> {
     let from_third = clamp((taken - at.z) / (at.y - at.z), vec3<f32>(0.0), vec3<f32>(1.0));
     let from_second = clamp((taken - at.y) / (at.x - at.y), vec3<f32>(0.0), vec3<f32>(1.0));
     let pale = mix(vec3<f32>(light.w), vec3<f32>(light.z), from_last);
-    return mix(mix(pale, vec3<f32>(light.y), from_third), vec3<f32>(light.x), from_second);
+    // Below 0.99 light fades fast: its square root runs more evenly.
+    let root = mix(mix(sqrt(pale), vec3<f32>(sqrt(light.y)), from_third), vec3<f32>(sqrt(light.x)), from_second);
+    return root * root;
 }
 
 // How deep the cloud ahead of a point is, over each of CLOUD_AHEAD_WIDE.
