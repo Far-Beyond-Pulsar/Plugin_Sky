@@ -36,7 +36,9 @@
 //
 // A game that simulates the weather (`helio_pass_sky::weather_map`) tells the
 // same four values for each cell of a coarse grid at two times. Then the map is
-// a smooth surface through those, and nothing of the above is in it.
+// a smooth surface through those, and nothing of the above is in it. What is
+// finer than a cell is noise over where the air of each place was some days ago,
+// which the game tells too: so its wind stirs the clouds.
 
 struct WeatherBake {
     // The slice of each face's rows a frame writes while the map is not
@@ -55,15 +57,23 @@ struct WeatherBake {
 @group(0) @binding(3) var<storage, read> layers: SkyLayersFrame;
 // What `resolve` planned (`SkyPlan`): whether the whole map is rebuilt.
 @group(0) @binding(4) var<storage, read> plan: SkyPlan;
-// The game's weather: all skies' cells, each at both times (`packed` in
-// `weather_map.rs`), and where a sky's are (first, count), by its row.
+// The game's weather (`WeatherMap` in `weather_map.rs`), all skies': of each a
+// head, then two rows for each cell, with its region at both times, and where the
+// air of both patterns was at both. And where a sky's are (first, count), by its
+// row.
 @group(0) @binding(5) var<storage, read> weather_cells: array<vec4<u32>>;
 @group(0) @binding(6) var<storage, read> weather_handles: array<vec2<u32>>;
 
 // Cells round each face of the game's weather that are the next faces'.
 const WEATHER_BORDER: u32 = 2u;
-// The largest anomaly it holds.
+// Rows before its cells.
+const WEATHER_HEAD: u32 = 2u;
+// The largest anomaly it holds, and what the largest come to.
 const WEATHER_ANOMALY: f32 = 4.0;
+const WEATHER_MOST: f32 = 1.1;
+// How much the finer patterns add to it, and to the cirrus.
+const WEATHER_FINE: f32 = 0.65;
+const WEATHER_STREAKS: f32 = 0.8;
 
 const PI: f32 = 3.14159265;
 // Systems per cell of the lattice they are scattered on, its side in
@@ -291,7 +301,23 @@ fn told_cells() -> vec2<u32> {
     if plan.row == 0u || plan.row > arrayLength(&weather_handles) { return vec2<u32>(0u); }
     let cells = weather_handles[plan.row - 1u];
     if cells.y == 0u || cells.x + cells.y > arrayLength(&weather_cells) { return vec2<u32>(0u); }
-    return vec2<u32>(cells.x, u32(round(sqrt(f32(cells.y / 6u)))));
+    return vec2<u32>(cells.x, u32(round(sqrt(f32((cells.y - WEATHER_HEAD) / 12u)))));
+}
+
+// The direction that is laid flat at `p` (`weather_sim::round`).
+fn unfolded(p: vec2<f32>) -> vec3<f32> {
+    let z = 1.0 - abs(p.x) - abs(p.y);
+    let under = max(-z, 0.0);
+    return normalize(vec3<f32>(p - select(vec2<f32>(-under), vec2<f32>(under), p >= vec2<f32>(0.0)), z));
+}
+
+// What the finer pattern of `seed` adds where the air was `origin` (`fine_at` in
+// `weather_map.rs`), about -1..1.
+fn fine_at(origin: vec3<f32>, waves: f32, seed: u32) -> f32 {
+    let p = origin * waves;
+    // Bands of clouds, and all sizes of patches.
+    let ridge = 1.0 - min(abs(gradient_noise(p * 1.7, seed + 77u)) * 2.2, 1.0);
+    return 2.0 * fbm(p, 6, seed) + 0.5 * ridge - 0.225;
 }
 
 // How much of each of four cells in a row there is `t` of the way from the
@@ -314,14 +340,31 @@ fn told_weather(cells: vec2<u32>, face: u32, uv: vec2<f32>) -> vec4<f32> {
     let down = through(fract(at.y));
     let later = layers.cloud_meso_fine_offset.w;
     var sum = vec4<f32>(0.0);
+    var origin_a = vec3<f32>(0.0);
+    var origin_b = vec3<f32>(0.0);
     for (var k = 0u; k < 16u; k++) {
         let i = vec2<u32>(k & 3u, k >> 2u);
-        let c = weather_cells[cells.x + (face * wide + first.y + i.y) * wide + first.x + i.x];
+        let row = cells.x + WEATHER_HEAD + 2u * ((face * wide + first.y + i.y) * wide + first.x + i.x);
+        let part = across[i.x] * down[i.y];
+        let c = weather_cells[row];
         let earlier = vec4<f32>(unpack2x16snorm(c.x), unpack2x16snorm(c.y));
         let now = vec4<f32>(unpack2x16snorm(c.z), unpack2x16snorm(c.w));
-        sum += across[i.x] * down[i.y] * mix(earlier, now, later);
+        sum += part * mix(earlier, now, later);
+        let o = weather_cells[row + 1u];
+        origin_a += part * mix(unfolded(unpack2x16snorm(o.x)), unfolded(unpack2x16snorm(o.y)), later);
+        origin_b += part * mix(unfolded(unpack2x16snorm(o.z)), unfolded(unpack2x16snorm(o.w)), later);
     }
-    return vec4<f32>(sum.x * WEATHER_ANOMALY, clamp(sum.yzw, vec3<f32>(0.0), vec3<f32>(1.0)));
+    let head = weather_cells[cells.x];
+    let shown = bitcast<vec4<f32>>(weather_cells[cells.x + 1u]);
+    let shows = mix(shown.xy, shown.zw, later);
+    let waves = bitcast<f32>(head.x);
+    var fine = 0.0;
+    if shows.x > 0.0 { fine += shows.x * fine_at(normalize(origin_a), waves, head.y); }
+    if shows.y > 0.0 { fine += shows.y * fine_at(normalize(origin_b), waves, head.z); }
+    let anomaly = WEATHER_MOST * tanh(sum.x * WEATHER_ANOMALY / WEATHER_MOST) + WEATHER_FINE * fine;
+    let told = clamp(sum.yzw, vec3<f32>(0.0), vec3<f32>(1.0));
+    let cirrus = clamp(told.y * (1.0 + WEATHER_STREAKS * fine), 0.0, 1.0);
+    return vec4<f32>(anomaly, told.x, cirrus, told.z);
 }
 
 @compute @workgroup_size(8, 8, 1)

@@ -208,11 +208,17 @@ fn weather_goes_on_from_its_bytes() {
         weather.step(seconds);
     }
     let bytes = weather.write();
-    assert!(bytes.len() < 17 * weather.grid.cells(), "{}", bytes.len());
+    assert!(bytes.len() < 25 * weather.grid.cells(), "{}", bytes.len());
     let read =
         |bytes: &[u8]| Weather::read(bytes, Planet::earth(), Climate::default(), a_continent);
     let mut again = read(&bytes).expect("it is weather");
     assert_eq!(again.seconds, weather.seconds);
+    for (was, is) in weather.patterns().iter().zip(again.patterns()) {
+        assert_eq!((was.made, was.age), (is.made, is.age));
+        let numbers = was.from.iter().flatten().zip(is.from.iter().flatten());
+        let most = numbers.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(most < 1.0e-4, "{most} of the planet's radius");
+    }
     for _ in 0..100 {
         weather.step(seconds);
         again.step(seconds);
@@ -365,6 +371,48 @@ fn goes_on(world: World, steps: usize) {
             assert!(deck.top >= deck.base, "{sky:?} in {told}");
         }
     }
+}
+
+/// The belts of a planet without ground blow as what streams below them, though
+/// each is only a few cells wide.
+#[test]
+fn the_belts_of_a_gas_giant_blow() {
+    let world = World::gas_giant();
+    let days = world.settles_days();
+    let below = world.climate.below;
+    let axis = world.planet.axis;
+    let mut weather = Weather::new(32, world.planet, world.climate, 5, |_| world.ground);
+    let seconds = weather.longest_step();
+    while weather.seconds < days * 86_400.0 {
+        weather.step(seconds);
+    }
+    // The mean wind to the east in bands of 3 degrees, from 24 to 66 north and
+    // south.
+    let mut bands = vec![(0.0, 0.0); 60];
+    for cell in 0..weather.grid.cells() {
+        let up = weather.grid.up(cell);
+        assert_eq!(axis, [0.0, 1.0, 0.0]);
+        let across = (1.0 - up[1] * up[1]).sqrt();
+        let wind = weather.air[cell].wind(0);
+        let band = &mut bands[((up[1].asin().to_degrees() + 90.0) / 3.0) as usize];
+        band.0 += (wind[0] * up[2] - wind[2] * up[0]) / across;
+        band.1 += 1.0;
+    }
+    let winds = bands.iter().enumerate().filter_map(|(band, (sum, count))| {
+        let latitude = 3.0 * band as f64 - 88.5;
+        let phase = 4.0 * below.pairs * latitude.abs().to_radians();
+        let streams = below.belts * phase.cos() * latitude.to_radians().cos();
+        (24.0..66.0)
+            .contains(&latitude.abs())
+            .then_some((sum / count, streams))
+    });
+    let (mut with, mut own) = (0.0, 0.0);
+    for (wind, streams) in winds {
+        with += wind * streams;
+        own += streams * streams;
+    }
+    let share = with / own;
+    assert!((0.4..1.3).contains(&share), "{share} of what streams below");
 }
 
 #[test]

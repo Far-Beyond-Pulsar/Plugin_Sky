@@ -3,20 +3,32 @@
 //! ([`crate::weather::over`]): what `shaders/cloud_planet_weather.wgsl` makes
 //! from a formula when nobody does.
 //!
-//! The planet is a cube blown up to a sphere (`weather_sim::Grid`). Each face
-//! has two more cells round it, taken from the faces next to it, so that a
-//! smooth curve through the cells needs no other face. A map holds two times,
-//! and the game says how far it is from one to the other.
+//! The planet is a cube blown up to a sphere (`weather_sim::Grid`), and each face
+//! has cells of the next ones round it (`weather_sim::Faces`). A map holds two
+//! times, and the game says how far it is from one to the other.
+//!
+//! The clouds of a cell are not the same all over it. What is finer is noise, not
+//! over the place but over where the air there was some days ago
+//! (`weather_sim::Pattern`): so the simulated wind stirs it.
 
 use std::sync::Arc;
 
-use glam::DVec3;
+use glam::{DVec3, Vec3};
+pub use weather_sim::Faces;
+use weather_sim::{between, Pattern, BORDER};
 
-/// Cells round each face that are the next faces' (`WEATHER_BORDER` in
-/// `shaders/cloud_planet_weather.wgsl`).
-const BORDER: usize = 2;
-/// The largest anomaly that a map holds (`WEATHER_ANOMALY` there).
-const ANOMALY: f32 = 4.0;
+use crate::weather::{fbm, gradient_noise};
+
+// These are in `shaders/cloud_planet_weather.wgsl` too.
+/// The largest anomaly that a map holds.
+const WEATHER_ANOMALY: f32 = 4.0;
+/// What the largest anomalies come to: a sky without a gap, or without a cloud,
+/// is that in a cell, and has some of the other in it.
+const WEATHER_MOST: f32 = 1.1;
+/// How much the finer patterns add to it, about.
+const WEATHER_FINE: f32 = 0.65;
+/// How much more or less cirrus they bring.
+const WEATHER_STREAKS: f32 = 0.8;
 
 /// The weather of one region, in the order the map of the passes has it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -34,13 +46,18 @@ pub struct Region {
 
 impl Region {
     fn numbers(self) -> [f32; 4] {
-        [self.anomaly / ANOMALY, self.regime, self.cirrus, self.open]
+        [
+            self.anomaly / WEATHER_ANOMALY,
+            self.regime,
+            self.cirrus,
+            self.open,
+        ]
     }
 
     fn of([anomaly, regime, cirrus, open]: [f32; 4]) -> Self {
         let share = |v: f32| v.clamp(0.0, 1.0);
         Self {
-            anomaly: anomaly * ANOMALY,
+            anomaly: anomaly * WEATHER_ANOMALY,
             regime: share(regime),
             cirrus: share(cirrus),
             open: share(open),
@@ -60,74 +77,129 @@ fn unpacked([low, high]: [u32; 2]) -> [f32; 4] {
     [one(low), one(low >> 16), one(high), one(high >> 16)]
 }
 
-/// Which cells of a planet each one of a map with borders is made of.
-pub struct Borders {
-    side: usize,
-    of: Vec<[(u32, f32); 4]>,
+/// How much of an `anomaly` of a whole cell shows.
+pub fn shown(anomaly: f32) -> f32 {
+    WEATHER_MOST * (anomaly / WEATHER_MOST).tanh()
 }
 
-impl Borders {
-    /// For faces of `side` x `side` cells.
-    pub fn new(side: usize) -> Self {
-        let wide = side + 2 * BORDER;
-        let mut of = Vec::with_capacity(6 * wide * wide);
-        let place = |k: usize| 2.0 * (k as f64 + 0.5 - BORDER as f64) / side as f64 - 1.0;
-        let own = BORDER..side + BORDER;
-        for face in 0..6 {
-            for (y, x) in (0..wide).flat_map(|y| (0..wide).map(move |x| (y, x))) {
-                if own.contains(&x) && own.contains(&y) {
-                    let cell = (face * side + y - BORDER) * side + x - BORDER;
-                    of.push([(cell as u32, 1.0), (0, 0.0), (0, 0.0), (0, 0.0)]);
-                    continue;
+/// The finer patterns of the clouds at two times.
+pub struct Fine<'a> {
+    /// How many of the largest there are in the planet's radius.
+    pub waves: f32,
+    /// 0 none of them, 1 as on a large planet.
+    pub strength: f32,
+    pub stirred: [&'a [Pattern; 2]; 2],
+}
+
+/// What is the same for all cells of a map. The first two rows of its cells hold
+/// it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Head {
+    waves: f32,
+    seeds: [u32; 2],
+    /// Of both patterns, at the earlier and at the later time.
+    shows: [[f32; 2]; 2],
+}
+
+impl Head {
+    const ROWS: usize = 2;
+
+    fn of(fine: &Fine) -> Self {
+        let [earlier, later] = fine.stirred;
+        let shows = [0, 1].map(|time| {
+            let shows = [0, 1].map(|k| {
+                // One that was made since then did not show yet.
+                let was = earlier[k].made == later[k].made;
+                let pattern = &[earlier, later][time][k];
+                if was || time == 1 {
+                    pattern.shows()
+                } else {
+                    0.0
                 }
-                let towards = weather_sim::direction(face, place(x), place(y));
-                let (face, u, v) = weather_sim::place(towards);
-                // The cells on both sides, and how far it is to the later one.
-                let between = |t: f64| {
-                    let at = ((t + 1.0) * 0.5 * side as f64 - 0.5).clamp(0.0, (side - 1) as f64);
-                    let first = at.floor();
-                    let next = (first as usize + 1).min(side - 1);
-                    [(first as usize, 1.0 - (at - first)), (next, at - first)]
-                };
-                let (columns, rows) = (between(u), between(v));
-                of.push([(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| {
-                    let ((x, a), (y, b)) = (columns[i], rows[j]);
-                    (((face * side + y) * side + x) as u32, (a * b) as f32)
-                }));
-            }
+            });
+            // Two that both show half are as strong as one.
+            let both = shows[0].hypot(shows[1]).max(1.0e-3);
+            shows.map(|shows| fine.strength * shows / both)
+        });
+        Self {
+            waves: fine.waves,
+            // The octaves of one have seeds of their own from it on.
+            seeds: [0, 1].map(|k| later[k].made.wrapping_mul(1013)),
+            shows,
         }
-        Self { side, of }
     }
+
+    fn rows(self) -> [[u32; 4]; Self::ROWS] {
+        let [[a, b], [c, d]] = self.shows;
+        [
+            [self.waves.to_bits(), self.seeds[0], self.seeds[1], 0],
+            [a, b, c, d].map(f32::to_bits),
+        ]
+    }
+
+    fn read(rows: &[[u32; 4]]) -> Self {
+        let [a, b, c, d] = rows[1].map(f32::from_bits);
+        Self {
+            waves: f32::from_bits(rows[0][0]),
+            seeds: [rows[0][1], rows[0][2]],
+            shows: [[a, b], [c, d]],
+        }
+    }
+}
+
+/// What the finer pattern of `seed` adds where the air was `from` (`fine_at` in
+/// the shader), about -1 to 1.
+fn fine_at(from: Vec3, waves: f32, seed: u32) -> f32 {
+    let p = from * waves;
+    // Bands of clouds, and all sizes of patches.
+    let ridge = 1.0 - (gradient_noise(p * 1.7, seed.wrapping_add(77)).abs() * 2.2).min(1.0);
+    2.0 * fbm(p, 6, seed) + 0.5 * ridge - 0.225
 }
 
 /// The regions of a planet at two times.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WeatherMap {
     side: usize,
-    /// Each cell at the earlier and at the later time.
+    /// The [`Head`], then two rows for each cell: its region at the earlier and at
+    /// the later time, and where the air of both patterns was at each.
     cells: Arc<[[u32; 4]]>,
 }
 
 impl WeatherMap {
     /// Of the regions of all cells, in their order, at two times.
-    pub fn new(borders: &Borders, earlier: &[Region], later: &[Region]) -> Self {
-        let mixed = |regions: &[Region], parts: &[(u32, f32); 4]| {
-            let mut sum = [0.0; 4];
-            for (cell, part) in parts.iter().filter(|(_, part)| *part > 0.0) {
-                let region = regions[*cell as usize].numbers();
-                for (sum, value) in sum.iter_mut().zip(region) {
-                    *sum += part * value;
+    pub fn new(faces: &Faces, [earlier, later]: [&[Region]; 2], fine: Option<&Fine>) -> Self {
+        let count = 6 * (faces.side() + 2 * BORDER).pow(2);
+        let mut cells = Vec::with_capacity(Head::ROWS + 2 * count);
+        cells.extend(fine.map(Head::of).unwrap_or_default().rows());
+        let regions = faces.with_borders(|cell| {
+            let ([a, b, c, d], [e, f, g, h]) = (earlier[cell].numbers(), later[cell].numbers());
+            [a, b, c, d, e, f, g, h]
+        });
+        for [a, b, c, d, e, f, g, h] in regions {
+            let ([a, b], [c, d]) = (packed([a, b, c, d]), packed([e, f, g, h]));
+            cells.push([a, b, c, d]);
+            cells.push([0; 4]);
+        }
+        if let Some(fine) = fine {
+            for k in 0..2 {
+                let [earlier, later] = fine.stirred.map(|patterns| &patterns[k]);
+                // One that was made since the earlier time does not show there.
+                let was = [earlier, later][usize::from(earlier.made != later.made)];
+                let from = faces.with_borders(|cell| {
+                    let ([a, b, c], [d, e, f]) = (was.from[cell], later.from[cell]);
+                    [a, b, c, d, e, f]
+                });
+                for (cell, [a, b, c, d, e, f]) in from.enumerate() {
+                    let ([x, y], [z, w]) =
+                        (weather_sim::flat([a, b, c]), weather_sim::flat([d, e, f]));
+                    let at = &mut cells[Head::ROWS + 2 * cell + 1];
+                    [at[2 * k], at[2 * k + 1]] = packed([x, y, z, w]);
                 }
             }
-            packed(sum)
-        };
-        let cells = borders.of.iter().map(|parts| {
-            let ([a, b], [c, d]) = (mixed(earlier, parts), mixed(later, parts));
-            [a, b, c, d]
-        });
+        }
         Self {
-            side: borders.side,
-            cells: cells.collect(),
+            side: faces.side(),
+            cells: cells.into(),
         }
     }
 
@@ -140,38 +212,34 @@ impl WeatherMap {
     /// The region in a direction from the planet's centre, `later` of the way
     /// from the earlier time to the later one.
     pub fn at(&self, towards: DVec3, later: f32) -> Region {
-        let (face, u, v) = weather_sim::place(towards.to_array());
-        let wide = self.side + 2 * BORDER;
-        let curve = |t: f64| {
-            let at = (t + 1.0) * 0.5 * self.side as f64 + BORDER as f64 - 0.5;
-            let first = at.floor();
-            (first as usize - 1, through(at as f32 - first as f32))
-        };
-        let ((x, across), (y, down)) = (curve(u), curve(v));
-        let mut sum = [0.0; 4];
-        for (j, row) in down.iter().enumerate() {
-            for (i, column) in across.iter().enumerate() {
-                let [a, b, c, d] = self.cells[(face * wide + y + j) * wide + x + i];
-                let (earlier, now) = (unpacked([a, b]), unpacked([c, d]));
-                for (k, sum) in sum.iter_mut().enumerate() {
-                    *sum += row * column * (earlier[k] + (now[k] - earlier[k]) * later);
-                }
+        let mix = |a: f32, b: f32| a + (b - a) * later;
+        let told = between(self.side, towards.to_array(), |cell| {
+            let [a, b, c, d] = self.cells[Head::ROWS + 2 * cell];
+            let (earlier, now) = (unpacked([a, b]), unpacked([c, d]));
+            [0, 1, 2, 3].map(|k| mix(earlier[k], now[k]))
+        });
+        let mut region = Region::of(told);
+        region.anomaly = shown(region.anomaly);
+        let head = Head::read(&self.cells);
+        let fine = |k: usize| {
+            let shows = mix(head.shows[0][k], head.shows[1][k]);
+            if shows <= 0.0 {
+                return 0.0;
             }
-        }
-        Region::of(sum)
+            let from = between(self.side, towards.to_array(), |cell| {
+                let at = self.cells[Head::ROWS + 2 * cell + 1];
+                let [x, y, z, w] = unpacked([at[2 * k], at[2 * k + 1]]);
+                let (was, is) = (weather_sim::round([x, y]), weather_sim::round([z, w]));
+                [0, 1, 2].map(|k| mix(was[k], is[k]))
+            });
+            let from = Vec3::from_array(from).normalize_or(Vec3::Y);
+            shows * fine_at(from, head.waves, head.seeds[k])
+        };
+        let fine = fine(0) + fine(1);
+        region.anomaly += WEATHER_FINE * fine;
+        region.cirrus = (region.cirrus * (1.0 + WEATHER_STREAKS * fine)).clamp(0.0, 1.0);
+        region
     }
-}
-
-/// How much of each of four cells in a row there is `t` of the way from the
-/// second to the third: a smooth curve through all of them (Catmull-Rom).
-fn through(t: f32) -> [f32; 4] {
-    let (t2, t3) = (t * t, t * t * t);
-    [
-        -0.5 * t + t2 - 0.5 * t3,
-        1.0 - 2.5 * t2 + 1.5 * t3,
-        0.5 * t + 2.0 * t2 - 1.5 * t3,
-        -0.5 * t2 + 0.5 * t3,
-    ]
 }
 
 #[cfg(test)]
@@ -195,7 +263,7 @@ mod tests {
         let grid = weather_sim::Grid::new(SIDE, 1.0);
         let regions: Vec<_> = (0..grid.cells()).map(|c| smooth(grid.up(c))).collect();
         let none = vec![Region::default(); regions.len()];
-        let map = WeatherMap::new(&Borders::new(SIDE), &none, &regions);
+        let map = WeatherMap::new(&Faces::new(SIDE), [&none, &regions], None);
         for i in 0..4000 {
             let (z, a) = (
                 (f64::from(i) + 0.5) / 2000.0 - 1.0,
@@ -203,22 +271,27 @@ mod tests {
             );
             let s = (1.0 - z * z).sqrt();
             let up = DVec3::new(s * a.cos(), z, s * a.sin());
-            let (is, known) = (map.at(up, 1.0), smooth(up.to_array()));
+            let (is, mut known) = (map.at(up, 1.0), smooth(up.to_array()));
+            known.anomaly = shown(known.anomaly);
             let off = is.numbers().into_iter().zip(known.numbers());
             let off = off.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
             // A cell is 0.065 across: the field turns by 0.0005 in that.
             assert!(off < 0.003, "{off} at {up}: {is:?} {known:?}");
-            let half = map.at(up, 0.5).anomaly;
-            assert!((half - 0.5 * is.anomaly).abs() < 1e-3);
+            let half = map.at(up, 0.5).regime;
+            assert!((half - 0.5 * is.regime).abs() < 1e-3);
         }
     }
 
     #[test]
-    fn the_shaders_have_the_same_border() {
+    fn the_shaders_have_the_same_numbers() {
         let source = include_str!("shaders/cloud_planet_weather.wgsl");
         for own in [
             format!("const WEATHER_BORDER: u32 = {BORDER}u;"),
-            format!("const WEATHER_ANOMALY: f32 = {ANOMALY:.1};"),
+            format!("const WEATHER_HEAD: u32 = {}u;", Head::ROWS),
+            format!("const WEATHER_ANOMALY: f32 = {WEATHER_ANOMALY:.1};"),
+            format!("const WEATHER_MOST: f32 = {WEATHER_MOST};"),
+            format!("const WEATHER_FINE: f32 = {WEATHER_FINE};"),
+            format!("const WEATHER_STREAKS: f32 = {WEATHER_STREAKS};"),
         ] {
             assert!(source.contains(&own), "{own}");
         }

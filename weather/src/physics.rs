@@ -51,11 +51,68 @@ impl Stream {
         self.equator * near + self.belts * belts * (1.0 - near)
     }
 
+    /// How much higher than elsewhere the lower air's top is at a sine of the
+    /// latitude, m, where that height and the planet's turning hold the stream
+    /// up: the lower air is thick and cold on the side of a stream that the
+    /// turning pushes it to. Its mean over the planet is 0.
+    fn held(&self, planet: &Planet) -> [f64; HELD] {
+        let mut held = [0.0; HELD];
+        let step = 2.0 / (HELD - 1) as f64;
+        // By the sine, so each of them is as much of the planet as any other.
+        let rises = |k: usize| {
+            let sine = (-1.0 + (k as f64 - 0.5) * step).clamp(-1.0, 1.0);
+            let along = planet.radius / (1.0 - sine * sine).sqrt();
+            -2.0 * planet.turning * sine * self.at(sine) * along * step / planet.gravity_between()
+        };
+        for k in 1..HELD {
+            held[k] = held[k - 1] + rises(k);
+        }
+        let mean = held.iter().sum::<f64>() / HELD as f64;
+        held.map(|v| v - mean)
+    }
+
     /// The wind at `up`, along the circles of latitude.
     pub(crate) fn over(&self, planet: &Planet, up: V3) -> V3 {
         let sine = dot(planet.axis, up);
         let across = (1.0 - sine * sine).max(1.0e-4).sqrt();
         scale(cross(planet.axis, up), self.at(sine) / across)
+    }
+}
+
+/// Places from pole to pole where [`Stream::held`] is known.
+const HELD: usize = 257;
+
+/// How much higher the lower air's top is over each cell because of what streams
+/// below it.
+#[derive(Default)]
+pub(crate) struct Held {
+    of: Stream,
+    /// m. Empty where nothing streams.
+    pub cells: Vec<f64>,
+    /// Of the pressure that goes with it, how far apart its values are at each
+    /// side when they come from the two cells.
+    pub sides: Vec<f32>,
+}
+
+impl Held {
+    /// Up to date with what streams `below`.
+    pub(crate) fn follow(&mut self, below: Stream, grid: &Grid, planet: &Planet) {
+        if self.of == below {
+            return;
+        }
+        self.of = below;
+        let held = below.held(planet);
+        let height = |up: &V3| {
+            let at = (dot(planet.axis, *up).clamp(-1.0, 1.0) + 1.0) * 0.5 * (HELD - 1) as f64;
+            let first = (at as usize).min(HELD - 2);
+            held[first] + (held[first + 1] - held[first]) * (at - first as f64)
+        };
+        self.cells = grid.up.iter().map(height).collect();
+        self.sides = grid.apart(&self.cells, planet.gravity_between());
+    }
+
+    fn at(&self, cell: usize) -> f64 {
+        self.cells.get(cell).copied().unwrap_or(0.0)
     }
 }
 
@@ -227,8 +284,18 @@ impl Climate {
     }
 
     /// How high the lower air's top is pulled to in that `shade`, m.
-    pub(crate) fn top_at(&self, shade: f64) -> f64 {
+    fn top_at(&self, shade: f64) -> f64 {
         self.low_at_warmest + (self.low_at_coldest - self.low_at_warmest) * shade
+    }
+
+    /// How high it is pulled to in each direction of `ups`, m. That leaves both
+    /// layers some air.
+    pub(crate) fn tops(&self, planet: &Planet, ups: &[V3], held: &Held, tops: &mut Vec<f64>) {
+        tops.clear();
+        tops.extend(ups.iter().enumerate().map(|(cell, up)| {
+            let top = self.top_at(self.shade(planet, *up)) + held.at(cell);
+            top.clamp(THIN * planet.air, (1.0 - THIN) * planet.air)
+        }));
     }
 
     /// K that the lower air is colder than where it is warmest, when its top is
@@ -291,16 +358,16 @@ pub(crate) struct Moved {
     pub heat: f64,
 }
 
-/// `seconds` of it in one cell, `up` from the planet's centre.
+/// `seconds` of it in one cell, `up` from the planet's centre, where the lower
+/// air's top is pulled `towards` a height.
 pub(crate) fn step(
     planet: &Planet,
     climate: &Climate,
     ground: &Ground,
-    up: V3,
+    (up, towards): (V3, f64),
     air: &mut Air,
     seconds: f64,
 ) -> Moved {
-    let towards = climate.top_at(climate.shade(planet, up));
     let part = |time: f64| 1.0 - (-seconds / time).exp();
     let top = air.thick[0] + ground.in_the_way();
     rise(air, (top - towards) * part(climate.warming_days * DAY));
@@ -401,10 +468,7 @@ pub(crate) fn warm(
     air: &mut [Air],
 ) {
     for _ in 0..2 {
-        spread.clear();
-        spread.extend(grid.neighbours.iter().enumerate().map(|(cell, next)| {
-            0.5 * heat[cell] + 0.125 * next.iter().map(|next| heat[*next as usize]).sum::<f64>()
-        }));
+        grid.soften(heat, spread);
         std::mem::swap(heat, spread);
     }
     for (air, heat) in air.iter_mut().zip(heat) {

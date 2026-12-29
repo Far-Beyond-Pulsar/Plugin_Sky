@@ -209,7 +209,7 @@ impl World {
                 low_at_warmest: 40_000.0,
                 low_at_coldest: 40_000.0,
                 warming_days: 150.0,
-                ground_days: 40.0,
+                ground_days: 20.0,
                 aloft_days: 2000.0,
                 below: Stream {
                     equator: 110.0,
@@ -217,7 +217,7 @@ impl World {
                     belts: 35.0,
                     pairs: 3.5,
                 },
-                colder: 0.0016,
+                colder: 0.001,
                 // Ammonia, ammonium hydrosulphide and water, from the top.
                 substances: vec![
                     ice(4.0, 0.12, 1.4e6, 0.05, 45_000.0),

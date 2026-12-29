@@ -20,14 +20,14 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use editor_task_queue::{ServiceDescription, ServiceHandle, TaskContext, ThreadRole};
 use glam::{DVec3, Vec3};
-use helio_pass_sky::weather_map::{Borders, Region, WeatherMap};
+use helio_pass_sky::weather_map::{Faces, Fine, Region, WeatherMap, shown};
 use parking_lot::{Condvar, Mutex};
 use pulsar_class::replication::has_authority;
 use pulsar_component_lifecycle::SessionScope;
 use pulsar_scene_model::attachments;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::SystemContext;
-use weather_sim::{Ground, Source, Weather, World as Planet, around};
+use weather_sim::{Ground, Pattern, Source, Weather, World as Planet, around};
 
 use crate::{AtmosphereComponent, ClimateComponent, climate};
 
@@ -43,6 +43,8 @@ const FASTEST: f64 = 300.0;
 /// How much of an anomaly of 1 is in the share of the sky that is hidden
 /// (`CLOUD_WEATHER_CONTRAST` of the clouds).
 const CONTRAST: f64 = 2.0;
+/// Of a cell that is said to have no cloud, the share that may have one.
+const CLEAREST: f64 = 0.0025;
 
 /// What the weather of a sky is made from.
 #[derive(Clone, Debug, PartialEq)]
@@ -206,6 +208,8 @@ struct Moment {
     /// Seconds since it began.
     at: f64,
     regions: Vec<Region>,
+    /// What the wind did to the clouds' finer patterns.
+    patterns: [Pattern; 2],
     near: Vec<Near>,
     /// To begin there again ([`Weather::read`]).
     state: Arc<[u8]>,
@@ -215,24 +219,26 @@ impl Moment {
     fn of(weather: &Weather, room: f64) -> Self {
         let cells = 0..weather.grid.cells();
         let skies: Vec<_> = cells.clone().map(|cell| weather.sky(cell)).collect();
-        let area = |cell: usize| weather.grid.area(cell);
-        let whole: f64 = cells.clone().map(area).sum();
-        let hidden: f64 = cells.map(|cell| skies[cell].cover * area(cell)).sum();
-        // The sky's own cover is the mean of all of it.
-        let odds = |cover: f64| {
-            let cover = cover.clamp(0.02, 0.98);
-            (cover / (1.0 - cover)).ln()
+        let odds = |sky: &weather_sim::Sky| {
+            let cover = sky.cover.clamp(CLEAREST, 1.0 - CLEAREST);
+            (cover / (1.0 - cover)).ln() / CONTRAST
         };
-        let mean = odds(hidden / whole);
-        let region = |sky: &weather_sim::Sky| Region {
-            anomaly: (room * (odds(sky.cover) - mean) / CONTRAST) as f32,
+        let told: Vec<f64> = skies.iter().map(odds).collect();
+        let mut soft = Vec::new();
+        weather.grid.soften(&told, &mut soft);
+        let areas = cells.map(|cell| weather.grid.area(cell));
+        let odds: Vec<(f64, f64)> = soft.into_iter().zip(areas).collect();
+        let mean = middle(&odds);
+        let region = |(sky, (odds, _)): (&weather_sim::Sky, &(f64, f64))| Region {
+            anomaly: (room * (odds - mean)) as f32,
             regime: (0.5 + room * (sky.form - 0.5)) as f32,
             cirrus: (room * sky.high) as f32,
             open: (0.5 + room * (sky.open - 0.5)) as f32,
         };
         Self {
             at: weather.seconds,
-            regions: skies.iter().map(region).collect(),
+            regions: skies.iter().zip(&odds).map(region).collect(),
+            patterns: weather.patterns().clone(),
             near: skies
                 .iter()
                 .enumerate()
@@ -241,6 +247,25 @@ impl Moment {
             state: weather.write().into(),
         }
     }
+}
+
+/// What is as far from as much of the planet above it as below, as far as it
+/// [`shown`]: the sky's own cover is the mean of all of it. Each value has the
+/// area that it is of.
+fn middle(values: &[(f64, f64)]) -> f64 {
+    let ends = |(least, most): (f64, f64), (v, _): &(f64, f64)| (least.min(*v), most.max(*v));
+    let (mut least, mut most) = values.iter().fold((f64::MAX, f64::MIN), ends);
+    // To a thousandth of what there is.
+    for _ in 0..10 {
+        let half = 0.5 * (least + most);
+        let over = |(v, area): &(f64, f64)| f64::from(shown((v - half) as f32)) * area;
+        if values.iter().map(over).sum::<f64>() > 0.0 {
+            least = half;
+        } else {
+            most = half;
+        }
+    }
+    0.5 * (least + most)
 }
 
 /// The weather between two times.
@@ -349,7 +374,7 @@ struct Going {
 fn run(shared: &Shared, ctx: &TaskContext) {
     profiling::set_thread_name("Pulsar-Weather");
     ctx.set_phase("Simulating");
-    let borders = Borders::new(SIDE);
+    let faces = Faces::new(SIDE);
     let mut going: BTreeMap<u64, Going> = BTreeMap::new();
     loop {
         // The one with the least ready.
@@ -399,8 +424,15 @@ fn run(shared: &Shared, ctx: &TaskContext) {
         weather.climate = asked.planet.climate;
         weather.step(weather.longest_step());
         let from = std::mem::replace(last, Arc::new(Moment::of(weather, asked.room)));
+        let fine = Fine {
+            // From one low to the next there are two of them.
+            waves: (2.0 * weather.planet.radius / weather.climate.storm_size) as f32,
+            strength: asked.room as f32,
+            stirred: [&from.patterns, &last.patterns],
+        };
+        let regions = [&from.regions[..], &last.regions[..]];
         let span = Span {
-            map: WeatherMap::new(&borders, &from.regions, &last.regions),
+            map: WeatherMap::new(&faces, regions, Some(&fine)),
             from,
             to: last.clone(),
             lapse: weather.planet.lapse() as f32,
@@ -843,7 +875,7 @@ mod tests {
         before_save(&mut world, &mut session);
         let kept = world.get::<AtmosphereComponent>(sky).unwrap().clone();
         assert!(
-            kept.weather_kept.len() < 320_000,
+            kept.weather_kept.len() < 450_000,
             "{}",
             kept.weather_kept.len()
         );
