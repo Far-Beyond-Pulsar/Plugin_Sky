@@ -97,23 +97,27 @@ pub struct Point {
     pub noise: f32,
 }
 
+/// Paths a kernel follows from each of its points or rays in one frame: few
+/// enough that a graphics driver does not take the card for hung. Frames add up
+/// to as many as are asked for.
+pub const PATHS_A_FRAME: u32 = 16;
+
 /// Path traces skies, one after the other, on one device.
 pub struct CloudTruth {
     gpu: &'static Gpu,
     frames: Frames,
     points: wgpu::Buffer,
+    /// Frames of paths for each sky.
+    each: u32,
 }
 
 impl CloudTruth {
-    /// 64 times `groups` points a sky, `paths` paths from each. None without
-    /// a GPU.
+    /// 64 times `groups` points a sky, `paths` paths from each (a multiple of
+    /// [`PATHS_A_FRAME`]). None without a GPU.
     pub fn new(groups: u32, paths: u32) -> Option<Self> {
         let gpu = gpu()?;
-        let kernel = format!(
-            "const TRUTH_PATHS: u32 = {paths}u;\n{}\n{}",
-            include_str!("cloud_paths.wgsl"),
-            include_str!("cloud_truth.wgsl")
-        );
+        assert_eq!(paths % PATHS_A_FRAME, 0, "whole frames of paths");
+        let kernel = kernel(include_str!("cloud_truth.wgsl"));
         let traced = Quadrature::of(
             &gpu.device,
             None,
@@ -133,6 +137,7 @@ impl CloudTruth {
             gpu,
             frames,
             points,
+            each: paths / PATHS_A_FRAME,
         })
     }
 
@@ -143,9 +148,16 @@ impl CloudTruth {
         for _ in 0..2 {
             self.frames.frame(|_| ());
         }
+        // The paths begin anew: those frames' were of the sky before too.
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.clear_buffer(&self.points, 0, None);
+        self.gpu.queue.submit([encoder.finish()]);
+        for _ in 0..self.each {
+            self.frames.frame(|_| ());
+        }
         read(self.gpu, &self.points)
             .chunks(ROWS)
-            .filter(|rows| rows[10][2] >= 1.0)
+            .filter(|rows| rows[10][3] >= 1.0)
             .map(|rows| {
                 let flat = rows.as_flattened();
                 Point {
@@ -153,7 +165,7 @@ impl CloudTruth {
                     sky_inputs: std::array::from_fn(|k| flat[16 + k]),
                     light: std::array::from_fn(|from| rows[7 + from]),
                     once: [rows[10][0], rows[10][1]],
-                    noise: rows[10][2] - 1.0,
+                    noise: rows[10][2].abs(),
                 }
             })
             .collect()
@@ -163,16 +175,17 @@ impl CloudTruth {
 /// The clouds along 64 times `groups` of `rays` lit by the first sun alone,
 /// with no air about them: each two halves of its paths' radiance, and the
 /// clouds' opacity. A pass for a graph of the atmosphere's: every frame adds
-/// `paths` paths, few enough that a graphics driver does not take the card for
-/// hung.
-pub fn view_truth(gpu: &Gpu, rays: &wgpu::Buffer, groups: u32, paths: u32) -> Quadrature {
-    let kernel = format!(
-        "const TRUTH_PATHS: u32 = {paths}u;\n{}\n{}",
-        include_str!("cloud_paths.wgsl"),
-        include_str!("cloud_view.wgsl")
-    );
+/// [`PATHS_A_FRAME`] paths.
+pub fn view_truth(gpu: &Gpu, rays: &wgpu::Buffer, groups: u32) -> Quadrature {
+    let kernel = kernel(include_str!("cloud_view.wgsl"));
     let cells = u64::from(groups) * 64;
     Quadrature::of(&gpu.device, Some(rays), &kernel, &[], [1, groups], cells)
+}
+
+/// `entry` after the walk of light that it calls.
+fn kernel(entry: &str) -> String {
+    let paths = include_str!("cloud_paths.wgsl");
+    format!("const TRUTH_PATHS: u32 = {PATHS_A_FRAME}u;\n{paths}\n{entry}")
 }
 
 fn row(sky: &Sky) -> AtmosphereRow {
