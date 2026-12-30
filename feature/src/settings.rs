@@ -2,6 +2,7 @@
 //! the renderer's). What a sky looks like is its component's.
 
 use helio_settings::{choice, pick, toggle, Choice, Group, Resolved};
+use helio_settings::{following, quality_preset};
 
 const QUALITIES: &[Choice] = &[
     choice("low", "Low"),
@@ -16,7 +17,7 @@ pub static SKY: Group = Group {
     title: "Sky",
     description: "How finely the clouds are marched, and how the air in front of far land is applied",
     settings: &[
-        pick(
+        following(quality_preset!(Text: "low", "medium", "high", "ultra"), pick(
         "cloud_quality",
         "Cloud Quality",
         "Clouds",
@@ -25,7 +26,7 @@ pub static SKY: Group = Group {
         "Steps along each view ray through the clouds and along the sun through their shadow \
          map: Low about half of High, Ultra about half again. More resolve thinner shapes and \
          cost more",
-        ),
+        )),
         toggle(
             "clouds_in_sky_light",
             "Clouds In Sky Light",
