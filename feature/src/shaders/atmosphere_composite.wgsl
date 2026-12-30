@@ -649,9 +649,15 @@ fn emitter_disk_radiance(d: vec3<f32>) -> vec3<f32> {
 }
 
 // The single-draw composite (dst * alpha + src; grey transmittance).
+// Light as the scene colour holds it. (What only scales the scene colour, the
+// `fs_*attenuate` entries, has none.)
+fn scene_texel(light: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(helio_scene_color(light.rgb, cameras[0].view_info.z), light.a);
+}
+
 @fragment
 fn fs_composite(in: VertexOut) -> @location(0) vec4<f32> {
-    return composite(in);
+    return scene_texel(composite(in));
 }
 
 fn composite(in: VertexOut) -> vec4<f32> {
@@ -733,7 +739,7 @@ fn fs_attenuate(in: VertexOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_composite_add(in: VertexOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(composite(in).rgb, 0.0);
+    return scene_texel(vec4<f32>(composite(in).rgb, 0.0));
 }
 
 // Lightning, over the finished picture (blend `dst + src`): what it lights of the
@@ -796,7 +802,7 @@ fn fs_flash(in: FlashOut) -> @location(0) vec4<f32> {
     let arrives = in.flash.w * 1e-6 / (away * away + FLASH_WIDE * FLASH_WIDE);
     let leaves = arrives * FLASH_THROUGH * exp(-away / FLASH_REACH) / SKY_PI;
     let air = own_air(in.uv, pixel.direction, front).transmittance;
-    return vec4<f32>(leaves * clouds * FLASH_COLOUR * air, 0.0);
+    return scene_texel(vec4<f32>(leaves * clouds * FLASH_COLOUR * air, 0.0));
 }
 
 // A bolt: a crooked way from the cloud to the ground in so many pieces, and
@@ -918,7 +924,7 @@ fn fs_bolt(in: BoltOut) -> @location(0) vec4<f32> {
     let clear = 1.0 - clouds_in_front(uv, pixel.direction, in.away).a;
     let air = own_air(uv, pixel.direction, in.away).transmittance;
     let shown = hairline(abs(in.across), in.half_width, 1.0);
-    return vec4<f32>(in.radiance * shown * clear * FLASH_COLOUR * air, 0.0);
+    return scene_texel(vec4<f32>(in.radiance * shown * clear * FLASH_COLOUR * air, 0.0));
 }
 
 struct ShellOut {
@@ -992,7 +998,7 @@ fn shell(in: ShellOut, grey: bool) -> Scattering {
 @fragment
 fn fs_shell(in: ShellOut) -> @location(0) vec4<f32> {
     let air = shell(in, true);
-    return vec4<f32>(air.radiance, air.transmittance.x);
+    return scene_texel(vec4<f32>(air.radiance, air.transmittance.x));
 }
 
 @fragment
@@ -1002,5 +1008,5 @@ fn fs_shell_attenuate(in: ShellOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_shell_add(in: ShellOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(shell(in, false).radiance, 0.0);
+    return scene_texel(vec4<f32>(shell(in, false).radiance, 0.0));
 }
