@@ -12,7 +12,7 @@ use helio_pass_sky::clouds::{ATMOSPHERE_CLOUDS, ATMOSPHERE_CLOUD_DEPTH};
 use helio_pass_sky::{AtmosphereRow, CloudDeck, CloudLayer, CloudTracePass, PlanetWeather};
 
 mod common;
-use common::cloud_truth::view_truth;
+use common::cloud_truth::{view_truth, PATHS_A_FRAME};
 use common::quadrature::Quadrature;
 use common::{gpu, read, sun, white, Frames, Gpu, Noise, View};
 
@@ -275,24 +275,36 @@ fn clouds_are_as_thick_and_as_far_as_their_density_says() {
     .until(|| ran.load(Ordering::Acquire) > 0);
     let exact = read(gpu, &depth);
 
+    // How much each pixel's own ray hides, and that times how far its clouds are.
+    let exact: Vec<[f32; 2]> = exact
+        .chunks(rows as usize)
+        .map(|parts| {
+            let [depth, far] = [0, 2].map(|k| parts.iter().map(|part| part[k]).sum::<f32>());
+            let hides = 1.0 - (-depth).exp();
+            [hides, hides * far / depth.max(1e-9)]
+        })
+        .collect();
+    // The clouds are marched at half their pixels a side, so a pixel stands where those round it do,
+    // each by what it hides: beside a thicker cloud a thin edge is as far as that.
+    let around = |i: u32| {
+        let near = |at: u32| at.saturating_sub(1)..(at + 2).min(side);
+        let pixels = near(i / side).flat_map(|y| near(i % side).map(move |x| y * side + x));
+        let [hide, far] = pixels.fold([0.0; 2], |sum, k| {
+            [0, 1].map(|part| sum[part] + exact[k as usize][part])
+        });
+        far / hide
+    };
+
     let mut off = Vec::new();
-    for (i, (drawn, exact)) in drawn.iter().zip(exact.chunks(rows as usize)).enumerate() {
-        let [depth, far] = [0, 2].map(|k| exact.iter().map(|part| part[k]).sum::<f32>());
-        let through = (-depth).exp();
+    for (i, (drawn, [hides, _])) in drawn.iter().zip(&exact).enumerate() {
+        let through = 1.0 - hides;
         if !(0.02..0.98).contains(&through) {
             continue;
         }
         // What is nearer weighs more in where they are drawn.
-        let (stands, far) = (drawn[1][0], far / depth);
-        // It weighs as much as the cloud hides. A wisp that hides a few hundredths is
-        // one or two steps of the march, wherever in it they fall.
-        let weighs = (1.0 - through) * (stands / far - 1.0).abs();
+        let (stands, far) = (drawn[1][0], around(i as u32));
         assert!(
-            if through < 0.95 {
-                (0.8..1.1).contains(&(stands / far))
-            } else {
-                weighs < 0.005
-            },
+            (0.85..1.05).contains(&(stands / far)),
             "pixel {i}, {through} through: at {stands} km, not {far}"
         );
         if (0.1..0.9).contains(&through) {
@@ -463,13 +475,13 @@ fn off_the_paths(
 ) -> [f32; 2] {
     let side = view.side / 2;
     let suns = [sun];
-    let traced = view_truth(gpu, &ways(gpu, view, eye, 1e6), side * side / 64, 16);
+    let traced = view_truth(gpu, &ways(gpu, view, eye, 1e6), side * side / 64);
     let (light, ran) = (traced.depth.clone(), traced.ran.clone());
     let mut frames = Frames::seeing(gpu, row, eye, view, &suns, |graph| {
         graph.add_pass(Box::new(traced));
     });
     frames.until(|| ran.load(Ordering::Acquire) > 0);
-    for _ in 1..paths / 16 {
+    for _ in 1..paths / PATHS_A_FRAME {
         frames.frame(|_| ());
     }
     let traced = read(gpu, &light);

@@ -195,7 +195,9 @@ impl Quadrature {
         let depth = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Cloud quadrature"),
             size: cells * 16,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let mut io = Io::default();
