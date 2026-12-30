@@ -104,7 +104,7 @@ pub fn write_project_files(dir: &Path, layers: &Layers) -> Result<Vec<PathBuf>, 
         ("LICENSE-CC0-1.0.txt", LICENSE.as_bytes()),
     ];
     for (name, bytes) in files {
-        engine_fs::virtual_fs::write_file(&dir.join(name), bytes)
+        engine_fs::virtual_fs::save_file(&dir.join(name), bytes)
             .map_err(|e| format!("{name}: {e}"))?;
     }
     Ok([COMBINED_FILE, GALAXY_FILE, NEBULA_FILE]
