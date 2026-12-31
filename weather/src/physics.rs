@@ -88,6 +88,8 @@ const HELD: usize = 257;
 #[derive(Default)]
 pub(crate) struct Held {
     of: Stream,
+    /// The gravity between the two layers that holds them there.
+    under: f64,
     /// m. Empty where nothing streams.
     pub cells: Vec<f64>,
     /// The most of them, up or down.
@@ -100,10 +102,10 @@ pub(crate) struct Held {
 impl Held {
     /// Up to date with what streams `below`.
     pub(crate) fn follow(&mut self, below: Stream, grid: &Grid, planet: &Planet) {
-        if self.of == below {
+        if self.of == below && self.under == planet.gravity_between() {
             return;
         }
-        self.of = below;
+        (self.of, self.under) = (below, planet.gravity_between());
         let held = below.held(planet);
         let height = |up: &V3| {
             let at = (dot(planet.axis, *up).clamp(-1.0, 1.0) + 1.0) * 0.5 * (HELD - 1) as f64;

@@ -8,7 +8,9 @@ use crate::storms::{Dice, Storm};
 use crate::weather::{Air, Planet, Weather};
 
 /// The first byte: a later layout has another.
-const LAYOUT: u8 = 4;
+const LAYOUT: u8 = 5;
+/// The layout before the planet's drifting values were kept: still read.
+const UNDRIFTED: u8 = 4;
 /// The most cells along a side that are read.
 const FINEST: usize = 256;
 /// Numbers of a cell's air ([`numbers`]): those of its winds, and with all
@@ -129,6 +131,9 @@ impl Weather {
         out.extend((self.grid.side() as u16).to_le_bytes());
         out.extend(self.seconds.to_le_bytes());
         out.extend(self.dice.0.to_le_bytes());
+        for value in [self.planet.warmest, self.planet.warmer, self.planet.air] {
+            out.extend(value.to_le_bytes());
+        }
         out.extend((self.storms.len() as u16).to_le_bytes());
         for storm in &self.storms {
             let [x, y, z] = storm.at;
@@ -170,7 +175,7 @@ impl Weather {
     /// ground. None where `bytes` are no weather.
     pub fn read(
         bytes: &[u8],
-        planet: Planet,
+        mut planet: Planet,
         climate: Climate,
         ground: impl Fn(V3) -> Ground,
     ) -> Option<Self> {
@@ -181,11 +186,20 @@ impl Weather {
         let of_air = Self::each(&climate);
         let of_soil = [0, 3 * climate.carried().count()];
         let fits = of_soil.iter().any(|soil| each == of_air + soil);
-        if layout != LAYOUT || !fits || !(2..=FINEST).contains(&side) {
+        if !(layout == LAYOUT || layout == UNDRIFTED) || !fits || !(2..=FINEST).contains(&side) {
             return None;
         }
         let seconds = f64::from_le_bytes(bytes.take()?);
         let dice = Dice(u64::from_le_bytes(bytes.take()?));
+        if layout == LAYOUT {
+            // Where it had got to. It goes on towards what is asked for.
+            for value in [&mut planet.warmest, &mut planet.warmer, &mut planet.air] {
+                *value = f64::from_le_bytes(bytes.take()?);
+                if !(value.is_finite() && *value > 0.0) {
+                    return None;
+                }
+            }
+        }
         let mut storms = Vec::new();
         for _ in 0..u16::from_le_bytes(bytes.take()?) {
             let mut number = || bytes.number();
