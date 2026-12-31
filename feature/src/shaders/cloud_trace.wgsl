@@ -330,7 +330,9 @@ fn march_deck(
     let resolved = ceil(span / max(0.5 * t0 * pixel_angle, 1e-4));
     let wanted = max(min(ceil(span * max(c.inv_thickness * CLOUD_STEPS_PER_THICKNESS, finest)), resolved), per_cell);
     let fewest = clamp(resolved, CLOUD_FEWEST_STEPS, max(CLOUD_MIN_STEPS * share, CLOUD_FEWEST_STEPS));
-    let steps = clamp(wanted, fewest, CLOUD_MAX_STEPS);
+    // Beside the holes no more than that much of the way has without them.
+    let most = select(CLOUD_MAX_STEPS, max(CLOUD_MAX_STEPS * share, fewest), finest <= 0.0);
+    let steps = clamp(wanted, fewest, most);
     let dt = span / steps;
     // The sky's light on the deck, from its middle along the ray: above
     // (dimmed towards the base, under the cloud) and below (the ground's).
