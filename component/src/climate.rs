@@ -77,6 +77,11 @@ pub enum SubstanceSource {
 #[derive(PartialEq)]
 #[serde(default)]
 pub struct ClimateSubstance {
+    /// What a game asks for it by: `water`, `acid`. One without a name is
+    /// `substance` and its place in the list.
+    #[property]
+    #[serde(default)]
+    pub name: String,
     #[property]
     pub source: SubstanceSource,
     /// Days in which it fills dry air, in a wind of 10 m/s. For what rises.
@@ -149,6 +154,7 @@ impl ClimateSubstance {
             Source::Blown { over, lifts } => (SubstanceSource::Blown, 2.0, over, lifts),
         };
         Self {
+            name: substance.name.clone(),
             source,
             rises_in_days: rises as f32,
             lifts_over_m_s: over as f32,
@@ -173,6 +179,7 @@ impl ClimateSubstance {
     fn substance(&self) -> Substance {
         let m = |km: f32| f64::from(km) * 1000.0;
         Substance {
+            name: self.name.clone(),
             source: match self.source {
                 SubstanceSource::Rises => Source::Rises(self.rises_in_days.into()),
                 SubstanceSource::Blown => Source::Blown {
@@ -315,6 +322,10 @@ pub struct ClimateComponent {
     /// Which side that is, from the planet's centre.
     #[property(category = "Sun")]
     pub sun_side: [f32; 3],
+    /// The object, by name or id, that is the sun of this planet: its weather
+    /// has noon on the side that faces it. Empty is the level's sun.
+    #[property(category = "Sun")]
+    pub star: String,
     /// The latitude where the sun is overhead: 0 at the equinox, 23 in Earth's
     /// northern summer, -23 in its winter.
     #[property(min = -90.0, max = 90.0, step = 1.0, category = "Sun")]
@@ -436,6 +447,7 @@ impl ClimateComponent {
             gravity_m_s2: planet.gravity as f32,
             one_face: matches!(climate.sun, Sun::Stays(_)),
             sun_side,
+            star: String::new(),
             sun_latitude_deg: sun_latitude as f32,
             day_and_night_c: (climate.swings * DAY_AND_NIGHT) as f32,
             air_km: km(planet.air),
@@ -475,6 +487,7 @@ impl ClimateComponent {
             *self = Self {
                 enabled: self.enabled,
                 kind: self.kind,
+                star: std::mem::take(&mut self.star),
                 ..Self::of(&world)
             };
         }
@@ -638,7 +651,8 @@ mod tests {
         use pulsar_reflection::EngineClass;
         let all = ClimateComponent::default().get_properties();
         let mut numbers: Vec<_> = all.iter().map(|property| property.name).collect();
-        numbers.retain(|name| !["enabled", "kind"].contains(name));
+        // The star is not one of the numbers of a kind of planet.
+        numbers.retain(|name| !["enabled", "kind", "star"].contains(name));
         assert_eq!(numbers, CLIMATE_NUMBERS);
     }
 
