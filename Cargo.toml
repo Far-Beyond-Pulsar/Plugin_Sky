@@ -50,7 +50,7 @@ ui_level_editor = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The plugin's integration tests (`tests/`): the plugin as a game links it.
-pollster = "=0.4.0"
+pollster = { workspace = true }
 glam = { workspace = true }
 helio = { workspace = true }
 helio-core = { workspace = true }
@@ -61,7 +61,6 @@ serde_json = { workspace = true }
 # The level's wind, which carries the clouds (its root registers it).
 foliage_component = { workspace = true }
 foliage_plugin = { workspace = true }
-helio-foliage-api = { workspace = true }
 pulsar_reflection = { workspace = true }
 bytemuck = { workspace = true }
 wgpu = { workspace = true }
@@ -72,7 +71,7 @@ engine_state = { workspace = true }
 tempfile = { workspace = true }
 tracing = { workspace = true }
 image = { workspace = true, features = ["hdr"] }
-zip = { version = "9", default-features = false, features = ["deflate"] }
+zip = { workspace = true, features = ["deflate"] }
 # The render graph node tests (`tests/graph_node.rs`).
 helio-graph-asset = { workspace = true }
 helio-presets = { workspace = true }
