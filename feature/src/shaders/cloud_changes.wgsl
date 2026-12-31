@@ -21,9 +21,13 @@ struct CloudStateRow {
     sky: u32,
     // The word: when it was said, never 0. A change: 0.
     epoch: u32,
-    // A change: how much of a tower it is (`CloudChange`).
+    // A change: how much of a tower it is (`CloudChange`). Below 0 it is a hole
+    // at its own height (`HOLE` in `changes.rs`), below `HOLE` one that goes on
+    // to the next row's.
     tall: f32,
 }
+
+const HOLE: f32 = -1.0;
 
 @group(0) @binding(0) var<storage, read> rows: array<CloudStateRow>;
 @group(0) @binding(1) var<storage, read> plan: SkyPlan;
@@ -54,6 +58,7 @@ fn carried(drift: vec3<f32>, phase: f32) {
 @compute @workgroup_size(1)
 fn cloud_changes_resolve() {
     cloud_changes.count = 0u;
+    cloud_changes.holes = 0u;
     if plan.row == 0u { return; }
     let count = arrayLength(&rows);
     for (var i = 0u; i < count; i++) {
@@ -71,11 +76,25 @@ fn cloud_changes_resolve() {
     var found = 0u;
     var low = vec3<f32>(1e9);
     var high = vec3<f32>(-1e9);
-    for (var i = 0u; i < count && found < MOST_CLOUD_CHANGES; i++) {
+    var holes = 0u;
+    var holes_low = vec3<f32>(1e9);
+    var holes_high = vec3<f32>(-1e9);
+    var narrowest = 1e9;
+    for (var i = 0u; i < count && found + holes < MOST_CLOUD_CHANGES; i++) {
         let row = rows[i];
         if row.sky != plan.row || row.epoch != 0u || row.radius <= 0.0 { continue; }
         // The wind blows straight on and the layer is round.
-        let at = normalize(row.at + layers.cloud_since.xyz) * shell;
+        let place = row.at + layers.cloud_since.xyz;
+        if row.tall < 0.0 {
+            holes++;
+            cloud_changes.list[MOST_CLOUD_CHANGES - holes] = CloudChange(place, 1.0 / (row.radius * row.radius),
+                clamp(row.amount, -1.0, 0.0), select(0.0, 1.0, row.tall < HOLE));
+            holes_low = min(holes_low, place - row.radius);
+            holes_high = max(holes_high, place + row.radius);
+            narrowest = min(narrowest, row.radius);
+            continue;
+        }
+        let at = normalize(place) * shell;
         cloud_changes.list[found] = CloudChange(at, 1.0 / (row.radius * row.radius),
             clamp(row.amount, -1.0, 1.0), clamp(row.tall, 0.0, 1.0));
         low = min(low, at - row.radius);
@@ -85,4 +104,11 @@ fn cloud_changes_resolve() {
     let half = (high - low) * 0.5;
     cloud_changes.around = vec4<f32>((low + high) * 0.5, dot(half, half));
     cloud_changes.count = found;
+    if holes == 0u { return; }
+    // Nothing follows the last one.
+    cloud_changes.list[MOST_CLOUD_CHANGES - holes].tall = 0.0;
+    let holes_half = (holes_high - holes_low) * 0.5;
+    cloud_changes.holes_around = vec4<f32>((holes_low + holes_high) * 0.5, dot(holes_half, holes_half));
+    cloud_changes.narrowest = narrowest;
+    cloud_changes.holes = holes;
 }

@@ -317,10 +317,18 @@ struct CloudChange {
     tall: f32,
 }
 
+// The list has the changes of whole columns first and the holes from its end
+// backwards. A hole is round where it is, and not for all heights: `at` is its
+// middle, and `tall` is 1 where it goes on to the next hole as a tube.
 struct CloudChanges {
-    // A sphere round all of them: its middle and its radius squared.
+    // A sphere round all changes of columns: its middle and its radius squared.
     around: vec4<f32>,
+    // The same round all holes.
+    holes_around: vec4<f32>,
     count: u32,
+    holes: u32,
+    // The least radius of a hole (km).
+    narrowest: f32,
     list: array<CloudChange, MOST_CLOUD_CHANGES>,
 }
 

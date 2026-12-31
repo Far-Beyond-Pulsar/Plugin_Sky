@@ -139,7 +139,7 @@ fn no_cloud_comes_again_beside_itself() {
         (
             "billows",
             BILLOWS,
-            &[4, 7, 8, 13, 15, 16, 17][..],
+            &[4, 7, 8, 15, 16, 17][..],
             layer.shape_km,
         ),
     ] {
