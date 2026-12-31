@@ -50,7 +50,7 @@ ui_level_editor = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The plugin's integration tests (`tests/`): the plugin as a game links it.
-pollster = "=0.4.0"
+pollster = { workspace = true }
 glam = { workspace = true }
 helio = { workspace = true }
 helio-core = { workspace = true }
@@ -72,7 +72,7 @@ engine_state = { workspace = true }
 tempfile = { workspace = true }
 tracing = { workspace = true }
 image = { workspace = true, features = ["hdr"] }
-zip = { version = "9", default-features = false, features = ["deflate"] }
+zip = { workspace = true, features = ["deflate"] }
 # The render graph node tests (`tests/graph_node.rs`).
 helio-graph-asset = { workspace = true }
 helio-presets = { workspace = true }
