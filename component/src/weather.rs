@@ -209,6 +209,8 @@ struct Near {
     wind: Vec3,
     /// kg/m² an hour that fall as rain or snow. Dust that settles is no rain.
     wet: f32,
+    /// How much of that each substance of the climate brings.
+    falls: [f32; SUBSTANCES],
     /// How much of it storms bring, each a shower.
     showers: f32,
     /// Flashes of lightning an hour over each km².
@@ -242,8 +244,10 @@ impl Near {
             ..Self::default()
         };
         let (mut wet, mut showers, mut freezes) = (0.0, 0.0, 0.0);
-        for (substance, deck) in weather.climate.substances.iter().zip(&sky.decks) {
+        let substances = weather.climate.substances.iter().zip(&sky.decks);
+        for (at, (substance, deck)) in substances.enumerate() {
             if let Source::Rises(_) = substance.source {
+                near.falls[at] = deck.falls as f32;
                 wet += deck.falls;
                 showers += deck.falls * deck.showers;
                 freezes += deck.falls * substance.freezes;
@@ -275,6 +279,7 @@ impl Near {
             swings: self.swings * part,
             wind: self.wind * part,
             wet: self.wet * part,
+            falls: self.falls.map(|falls| falls * part),
             showers: self.showers * part,
             flashes: self.flashes * part,
             // What rains more has more to say on it.
@@ -303,6 +308,9 @@ impl Near {
             all.swings += near.swings;
             all.wind += near.wind;
             all.wet += near.wet;
+            for (all, near) in all.falls.iter_mut().zip(near.falls) {
+                *all += near;
+            }
             all.showers += near.showers;
             all.flashes += near.flashes;
             all.freezes += near.freezes;
@@ -477,6 +485,16 @@ impl Seen {
             .into_iter()
             .map(|(cell, part)| part * (at(from, cell) * (1.0 - later) + at(to, cell) * later))
             .sum()
+    }
+
+    /// How much of what falls towards `up` each substance of the climate
+    /// brings, in their order: shares that add to 1, or all 0 where the
+    /// weather has nothing falling.
+    pub fn shares(&self, up: DVec3) -> [f64; SUBSTANCES] {
+        let falls: [f64; SUBSTANCES] =
+            std::array::from_fn(|at| self.country(up, |near| near.falls[at]));
+        let all: f64 = falls.iter().sum();
+        falls.map(|falls| if all > 0.0 { falls / all } else { 0.0 })
     }
 
     /// What the clouds are made from ([`helio_pass_sky::weather::over`]).
@@ -1759,6 +1777,36 @@ mod tests {
             weather.asked.planet.planet.warmest
         };
         assert_eq!(warmest(&player, there), warmest(&server, sky));
+    }
+
+    #[test]
+    fn what_rains_is_told_by_its_substance() {
+        let ((mut world, sky), mut session) = (level(), scope(SessionKind::Editor));
+        let owner = attachments::owner_of(&world, sky).unwrap();
+        // Earth with an ocean of two things that rain alike.
+        let mut custom = ClimateComponent {
+            kind: crate::ClimateKind::Custom,
+            ..ClimateComponent::default()
+        };
+        let mut brine = custom.substances[0].clone();
+        brine.name = "brine".into();
+        custom.substances.push(brine);
+        custom.substances[0].name = String::new();
+        let climate = world.spawn();
+        world.insert(climate, attachments::ComponentOwner::new(owner, true));
+        world.insert(climate, custom);
+        world.insert(owner, attachments::ComponentAttachments(vec![sky, climate]));
+        until(&mut world, &mut session, 0.0, |world| is_there(world, sky));
+        let mut named = std::collections::BTreeSet::new();
+        for place in places() {
+            let all = clouds::rain(&world, place);
+            let each = clouds::rain_by_substance(&world, place);
+            let sum: f64 = each.iter().map(|(_, rain)| rain).sum();
+            assert!((sum - all).abs() <= 1e-6 * all, "{sum} of {all}");
+            named.extend(each.into_iter().map(|(name, _)| name));
+        }
+        let named: Vec<&str> = named.iter().map(String::as_str).collect();
+        assert_eq!(named, ["brine", "substance 1"]);
     }
 
     #[test]
