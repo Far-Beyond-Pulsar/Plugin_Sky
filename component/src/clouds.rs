@@ -704,10 +704,53 @@ fn towers_seen(sky: &Sky, clouds: &CloudsInPlay, eye: DVec3) -> Vec<Change> {
     towers
 }
 
+/// Whether a preview left clouds in play in a level that is edited.
+pub fn is_in_play(world: &World) -> bool {
+    world.query::<&CloudsInPlay>().next().is_some()
+}
+
+/// The seconds that the clouds go on by in a frame of `delta` seconds, with the
+/// skies that have clouds in play. None: they rest, as in a level that is
+/// edited without a preview, which has no clouds in play.
+fn frame_of(
+    world: &mut World,
+    scope: &pulsar_component_lifecycle::SessionScope,
+    delta: f64,
+) -> Option<f64> {
+    if scope.kind().is_playing() {
+        return Some(delta);
+    }
+    let preview = scope.resource::<pulsar_component_lifecycle::PreviewClock>();
+    let skies: Vec<_> = world
+        .query::<&AtmosphereComponent>()
+        .map(|(sky, of)| {
+            let has = world.get::<CloudsInPlay>(sky).is_some();
+            (sky, has, of.enabled && of.clouds_enabled)
+        })
+        .collect();
+    for (sky, has, clouded) in skies {
+        if preview.is_some() && clouded {
+            if !has {
+                let kept = world.get::<AtmosphereComponent>(sky).map(kept::begun);
+                world.insert(sky, kept.unwrap_or_default());
+            }
+        } else if has {
+            world.remove::<CloudsInPlay>(sky);
+            #[cfg(feature = "gpu")]
+            world.remove::<crate::CloudStateSource>(sky);
+        }
+    }
+    preview.map(|preview| delta * f64::from(preview.speed))
+}
+
 /// One frame: the clouds of every sky in play go on, on the game thread.
 pub fn step(ctx: &mut SystemContext<'_>) {
-    let eye = ctx.runtime.scope_mut();
-    let eye = eye.resource::<pulsar_world_registry::ViewPose>();
+    let delta = f64::from(ctx.delta_seconds);
+    let scope = ctx.runtime.scope_mut();
+    let Some(delta) = frame_of(ctx.world, scope, delta) else {
+        return;
+    };
+    let eye = scope.resource::<pulsar_world_registry::ViewPose>();
     let eye = eye.map(|eye| DVec3::from_array(eye.position));
     let world = &mut *ctx.world;
     let level = pulsar_air::wind(world);
@@ -722,7 +765,7 @@ pub fn step(ctx: &mut SystemContext<'_>) {
         let Some(mut clouds) = world.get_mut::<CloudsInPlay>(sky.instance) else {
             continue;
         };
-        clouds.go_on(&sky.row, wind, last, f64::from(ctx.delta_seconds));
+        clouds.go_on(&sky.row, wind, last, delta);
         // Storms grow and go, and new ones come.
         let storms = sky.weather.is_some() && eye.is_some();
         let fades = storms || last > 0.0 && !clouds.changes.is_empty();
