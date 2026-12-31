@@ -6,3 +6,6 @@ description = "The weather of a planet: winds, storms, clouds and rain, on a coa
 publish = false
 
 [dependencies]
+
+[lints]
+workspace = true

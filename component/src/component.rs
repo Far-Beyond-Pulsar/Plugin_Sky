@@ -19,10 +19,11 @@ use pulsar_reflection::{
 use serde::{Deserialize, Serialize};
 
 /// Where the atmosphere's planet is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable, Default)]
 pub enum AtmospherePlacement {
     /// Flat ground at the world's origin: the planet's centre is straight
     /// below it, `planet_radius_km` down.
+    #[default]
     GroundAtOrigin,
     /// A planet centred on the owner's position.
     PlanetAtOwner,
@@ -32,43 +33,27 @@ pub enum AtmospherePlacement {
     OpenSpace,
 }
 
-impl Default for AtmospherePlacement {
-    fn default() -> Self {
-        Self::GroundAtOrigin
-    }
-}
-
 /// What light that bounces, and reflections, find below the horizon where the
 /// level has nothing: past its edge and through its holes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable, Default)]
 pub enum BelowHorizon {
     /// The planet's ground in the sun, of the ground's albedo.
+    #[default]
     SunlitGround,
     /// Nothing: no light comes from there.
     Black,
 }
 
-impl Default for BelowHorizon {
-    fn default() -> Self {
-        Self::SunlitGround
-    }
-}
-
 /// How a shooting star is drawn. Both cross the same paths at the same
 /// irregular times.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable, Default)]
 pub enum ShootingStarStyle {
     /// A bright meteor, far brighter than the stars, with a thin train.
+    #[default]
     Meteor,
     /// One of the night's stars, drawn exactly as the others, with an
     /// optional flare, train and afterglow.
     Star,
-}
-
-impl Default for ShootingStarStyle {
-    fn default() -> Self {
-        Self::Meteor
-    }
 }
 
 /// A deck of clouds beside the sky's own: another substance, that condenses at

@@ -356,7 +356,7 @@ impl AtmosphereRow {
 
     /// The cloud layer this row describes, if it draws one.
     pub fn clouds(&self) -> Option<CloudLayer> {
-        (self.clouds_enabled != 0).then(|| CloudLayer {
+        (self.clouds_enabled != 0).then_some(CloudLayer {
             bottom_km: self.cloud_bottom,
             top_km: self.cloud_top,
             coverage: self.cloud_coverage,
@@ -477,21 +477,16 @@ pub struct CloudLayer {
 /// How a [`CloudLayer`]'s clouds are drawn, from the same weather and
 /// density: their trace, shadow, the sun's visibility and the fog's shafts
 /// all read the one density, so every representation shades alike.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum CloudRepresentation {
     /// Smooth volumes: billows eroded into wisps.
+    #[default]
     Volumetric,
     /// Blocky clouds of cubic cells `cell_m` metres on a side (on a lattice
     /// fixed to the planet), each filled where the smooth density at its
     /// centre reaches `fill` (0..1) and empty elsewhere. Cells too small to
     /// see at a distance blend back into the smooth density's cover.
     Voxels { cell_m: f32, fill: f32 },
-}
-
-impl Default for CloudRepresentation {
-    fn default() -> Self {
-        Self::Volumetric
-    }
 }
 
 /// The weather's scales larger than the cumulus groups, over the whole

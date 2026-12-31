@@ -167,7 +167,7 @@ pub fn decode(code: u32) -> Result<SkyImage, String> {
 
 // Helio-layer feature crate (below Pulsar, so no `engine_fs`): the sky
 // component registers a real file path, and this polls it for hot reload.
-#[allow(clippy::disallowed_methods)]
+#[expect(clippy::disallowed_methods)]
 fn modified(code: u32) -> Option<SystemTime> {
     std::fs::metadata(file_path(code)?).ok()?.modified().ok()
 }
@@ -253,7 +253,7 @@ impl SkyTextureCache {
         if self.pending.as_ref().is_some_and(|p| p.code != code) {
             self.pending = None;
         }
-        if self.frames % RELOAD_CHECK_FRAMES == 0 {
+        if self.frames.is_multiple_of(RELOAD_CHECK_FRAMES) {
             if let Some(loaded) = &self.loaded {
                 if loaded.code == code && loaded.modified != modified(code) {
                     self.loaded = None;
@@ -264,7 +264,7 @@ impl SkyTextureCache {
         if self.loaded.as_ref().is_some_and(|l| l.code == code) {
             return &self.loaded.as_ref().expect("checked").view;
         }
-        if self.frames % 600 == 0 {
+        if self.frames.is_multiple_of(600) {
             tracing::info!(
                 "sky texture {code:#x}: not resident yet (decoding: {}, failed: {})",
                 self.pending.is_some(),

@@ -21,7 +21,7 @@ rust-i18n = { workspace = true }
 # this crate extracts it and writes the files. Never in a game build.
 engine_fs = { workspace = true }
 image = { workspace = true, features = ["hdr"] }
-zip = { version = "9", default-features = false, features = ["deflate"] }
+zip = { workspace = true, features = ["deflate"] }
 
 [lints]
 workspace = true
