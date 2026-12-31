@@ -74,8 +74,9 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     // What the clouds leave of the sun, over the ground `GROUND_KM` around.
     let eye = sky_frame.eye.xyz;
     let reach = normalize(eye + vec3<f32>(d.x, 0.0, d.z) * GROUND_KM);
-    let under_clouds = sun_transmittance_high((reach * sky_frame.params.bottom_radius - eye) * 1000.0);
-    out[id.x * 6u] = vec4<f32>(drawn, under_clouds);
+    let under_clouds = sun_transmittance_at((reach * sky_frame.params.bottom_radius - eye) * 1000.0);
+    // Clouds take the same of every colour.
+    out[id.x * 6u] = vec4<f32>(drawn, under_clouds.g);
     out[id.x * 6u + 1u] = vec4<f32>(sky_radiance_eval(vec3<f32>(0.0), d), 0.0);
     let roughness = array<f32, 4>(0.0, 0.35, 0.6, 1.0);
     for (var i = 0u; i < 4u; i++) {
