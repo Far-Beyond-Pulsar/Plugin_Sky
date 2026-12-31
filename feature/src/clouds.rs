@@ -392,7 +392,7 @@ pub(crate) fn compute_pipeline_with(
         immediate_size: 0,
     });
     helio_core::shader::create_compute_pipeline_deferred(
-        &device,
+        device,
         wgpu::ComputePipelineDescriptor {
             label: Some(entry_point),
             layout: Some(&pipeline_layout),
