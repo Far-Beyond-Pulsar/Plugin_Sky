@@ -17,6 +17,9 @@ pub struct FlashRow {
     pub ground: [f32; 3],
     /// The shape of its bolt follows from it.
     pub seed: u32,
+    /// The colour of its light (linear).
+    pub colour: [f32; 3],
+    pub _pad: u32,
 }
 
 /// The flashes of a sky at one moment.
@@ -30,8 +33,8 @@ mod tests {
 
     #[test]
     fn the_shader_has_the_same_row() {
-        assert_eq!(std::mem::size_of::<FlashRow>(), 32);
+        assert_eq!(std::mem::size_of::<FlashRow>(), 48);
         let source = include_str!("shaders/atmosphere_composite.wgsl");
-        assert!(source.contains("const FLASH_WORDS: u32 = 2u;"));
+        assert!(source.contains("const FLASH_WORDS: u32 = 3u;"));
     }
 }

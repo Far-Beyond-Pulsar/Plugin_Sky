@@ -418,6 +418,8 @@ fn lightning_reaches_the_sky() {
         ground: [1.5, 6360.0, 3.5],
         // As a float it is no number.
         seed,
+        colour: [0.75, 0.84, 1.0],
+        _pad: 0,
     };
     // Between two strokes the second gives none.
     (flashes.0[0], flashes.0[1]) = (flash(5.0e5, 0x7fc0_1234), flash(0.0, 7));

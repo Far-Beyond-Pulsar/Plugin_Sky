@@ -1019,3 +1019,22 @@ fn air_that_grows_deeper_goes_on() {
             .all(|air| air.thick.iter().all(|t| *t > 0.0))
     );
 }
+
+#[test]
+fn a_substance_has_as_many_flashes_as_its_lightning_says() {
+    let flashes = |amount: f64| {
+        let mut climate = Climate::default();
+        climate.substances[0].lightning.amount = amount;
+        let mut weather = Weather::new(12, Planet::earth(), climate, 2, a_continent);
+        let seconds = weather.longest_step();
+        while weather.seconds < 5.0 * 86_400.0 {
+            weather.day = Some(at_noon_turned(&weather));
+            weather.step(seconds);
+        }
+        whole(&weather, |cell| weather.sky(cell).flashes)
+    };
+    let water = flashes(1.0);
+    assert!(water > 0.0);
+    assert!((flashes(0.5) / water - 0.5).abs() < 1e-9);
+    assert_eq!(flashes(0.0), 0.0);
+}

@@ -31,7 +31,7 @@ pub use grid::{Grid, around, cell_at, direction, place};
 pub use kept::{flat, round};
 pub use land::Land;
 pub use physics::{
-    Amounts, Climate, Deck, Drops, Ground, SUBSTANCES, Source, Stream, Substance, Sun,
+    Amounts, Climate, Deck, Drops, Ground, Lightning, SUBSTANCES, Source, Stream, Substance, Sun,
 };
 pub use sky::{Clouds, Sky};
 pub use soil::{Lies, Soil};
