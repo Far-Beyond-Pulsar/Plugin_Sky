@@ -90,10 +90,8 @@ pub fn shown(anomaly: f32) -> f32 {
 
 /// The finer patterns of the clouds at two times.
 pub struct Fine<'a> {
-    /// How many of the largest there are in the planet's radius.
-    pub waves: f32,
-    /// 0 none of them, 1 as on a large planet.
-    pub strength: f32,
+    /// How much of them there is at each time: 0 none, 1 as on a large planet.
+    pub strength: [f32; 2],
     pub stirred: [&'a [Pattern; 2]; 2],
 }
 
@@ -101,7 +99,8 @@ pub struct Fine<'a> {
 /// it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Head {
-    waves: f32,
+    /// How many of the largest of both patterns there are in the planet's radius.
+    waves: [f32; 2],
     seeds: [u32; 2],
     /// Of both patterns, at the earlier and at the later time.
     shows: [[f32; 2]; 2],
@@ -125,10 +124,10 @@ impl Head {
             });
             // Two that both show half are as strong as one.
             let both = shows[0].hypot(shows[1]).max(1.0e-3);
-            shows.map(|shows| fine.strength * shows / both)
+            shows.map(|shows| fine.strength[time] * shows / both)
         });
         Self {
-            waves: fine.waves,
+            waves: [0, 1].map(|k| later[k].waves),
             // The octaves of one have seeds of their own from it on.
             seeds: [0, 1].map(|k| later[k].made.wrapping_mul(1013)),
             shows,
@@ -137,8 +136,9 @@ impl Head {
 
     fn rows(self) -> [[u32; 4]; Self::ROWS] {
         let [[a, b], [c, d]] = self.shows;
+        let [a_waves, b_waves] = self.waves.map(f32::to_bits);
         [
-            [self.waves.to_bits(), self.seeds[0], self.seeds[1], 0],
+            [a_waves, self.seeds[0], self.seeds[1], b_waves],
             [a, b, c, d].map(f32::to_bits),
         ]
     }
@@ -146,7 +146,7 @@ impl Head {
     fn read(rows: &[[u32; 4]]) -> Self {
         let [a, b, c, d] = rows[1].map(f32::from_bits);
         Self {
-            waves: f32::from_bits(rows[0][0]),
+            waves: [rows[0][0], rows[0][3]].map(f32::from_bits),
             seeds: [rows[0][1], rows[0][2]],
             shows: [[a, b], [c, d]],
         }
@@ -228,15 +228,19 @@ impl WeatherMap {
                 [0, 1, 2].map(|k| mix(was[k], is[k]))
             });
             let from = Vec3::from_array(from).normalize_or(Vec3::Y);
-            shows[k] * pattern_at(from, head.waves, head.seeds[k])
+            shows[k] * pattern_at(from, head.waves[k], head.seeds[k])
         };
         let fine = fine(0) + fine(1);
         region.cirrus = (region.cirrus * (1.0 + WEATHER_STREAKS * fine)).clamp(0.0, 1.0);
+        // Between both, as the one that shows more has them.
+        let parts = shows.map(|shows| shows * shows);
+        let waves = (parts[0] * head.waves[0] + parts[1] * head.waves[1])
+            / (parts[0] + parts[1]).max(1.0e-6);
         let shows = shows[0].hypot(shows[1]);
         let pattern = weather::Pattern {
             value: fine / shows.max(1.0e-3),
             shows,
-            long: radius / head.waves.max(1.0e-3),
+            long: radius / waves.max(1.0e-3),
         };
         (region, pattern)
     }
