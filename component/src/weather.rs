@@ -316,6 +316,8 @@ impl Near {
 
 /// The weather at one time.
 struct Moment {
+    /// How much of the clouds' finer patterns there is.
+    room: f32,
     /// Seconds since it began.
     at: f64,
     regions: Vec<Region>,
@@ -354,6 +356,7 @@ impl Moment {
             }
         };
         Self {
+            room: room as f32,
             at: weather.seconds,
             regions: skies.iter().enumerate().map(region).collect(),
             patterns: weather.patterns().clone(),
@@ -683,9 +686,7 @@ fn run(shared: &Shared, ctx: &TaskContext) {
         weather.step(weather.longest_step());
         let from = std::mem::replace(last, Arc::new(Moment::of(weather, asked.room, asked.decks)));
         let fine = Fine {
-            // From one low to the next there are two of them.
-            waves: (2.0 * weather.planet.radius / weather.climate.storm_size) as f32,
-            strength: asked.room as f32,
+            strength: [from.room, last.room],
             stirred: [&from.patterns, &last.patterns],
         };
         let regions = [&from.regions[..], &last.regions[..]];
@@ -1434,6 +1435,70 @@ mod tests {
         assert!(off(&edited, &covers(&world)) < 0.001);
         until(&mut world, &mut game, 0.0, |world| is_there(world, sky));
         assert!(off(&edited, &covers(&world)) < 0.01);
+    }
+
+    /// The climate of a game that runs changes, and its weather goes over into the new one: from
+    /// frame to frame nothing changes faster than it does by itself.
+    #[test]
+    fn another_climate_comes_without_a_jump() {
+        let ((mut world, sky), mut session) = (level(), scope(SessionKind::Headless));
+        let ((mut same, sky_same), mut other) = (level(), scope(SessionKind::Headless));
+        until(&mut world, &mut session, 0.0, |world| is_there(world, sky));
+        until(&mut same, &mut other, 0.0, |world| {
+            is_there(world, sky_same)
+        });
+        // What is shown: clouds, rain (mm an hour), wind (m/s) and warmth (K).
+        let shown = |world: &World| -> Vec<[f32; 4]> {
+            let mut near = Vec::new();
+            clouds::weather_at(world, &places(), &mut near);
+            let near = near.into_iter().map(|near| near.expect("weather"));
+            near.map(|n| {
+                let falls = (n.rain + n.snow) * 3.6e6;
+                [n.cover, falls, n.wind.length(), n.warmth]
+            })
+            .collect()
+        };
+        // The most that a frame of 20 seconds changed at any place, over `hours`.
+        let most = |world: &mut World, session: &mut SessionScope, sky, hours: f64| {
+            let (mut most, mut was) = ([0.0f32; 4], shown(world));
+            let ends = now(world, sky) + hours * 3600.0;
+            while now(world, sky) < ends {
+                let before = now(world, sky);
+                until(world, session, 0.02, |world| now(world, sky) > before);
+                let is = shown(world);
+                for (is, was) in is.iter().zip(&was) {
+                    for (most, (is, was)) in most.iter_mut().zip(is.iter().zip(was)) {
+                        *most = most.max((is - was).abs());
+                    }
+                }
+                was = is;
+            }
+            most
+        };
+        let before = most(&mut world, &mut session, sky, 3.0);
+        let then = now(&world, sky);
+        until(&mut same, &mut other, 0.05, |world| {
+            now(world, sky_same) > then
+        });
+        {
+            let mut sky = world.get_mut::<AtmosphereComponent>(sky).unwrap();
+            sky.cloud_storminess = 0.0;
+            sky.cloud_circulation = 0.0;
+            sky.cloud_synoptic_km *= 0.6;
+        }
+        let changed = most(&mut world, &mut session, sky, 1.0);
+        assert!(is_there(&world, sky), "it did not begin again");
+        let after = most(&mut same, &mut other, sky_same, 1.0);
+        let mut by_itself: [f32; 4] = std::array::from_fn(|i| before[i].max(after[i]));
+        // Few places have a storm in that time. The heaviest there is comes and goes
+        // by this much rain in 20 seconds (`storms`).
+        by_itself[1] = by_itself[1].max(1.6);
+        println!("{changed:?} a frame, {by_itself:?} by itself");
+        for (changed, by_itself) in changed.iter().zip(by_itself) {
+            assert!(*changed < 2.0 * by_itself, "{changed} after {by_itself}");
+        }
+        let off = off(&covers(&world), &covers(&same));
+        assert!(off > 0.01, "{off}: another climate has other weather");
     }
 
     /// Without clouds nothing rains, but the wind blows, it is warmer at one place

@@ -8,7 +8,9 @@ use crate::storms::{Dice, Storm};
 use crate::weather::{Air, Planet, Weather};
 
 /// The first byte: a later layout has another.
-const LAYOUT: u8 = 4;
+const LAYOUT: u8 = 5;
+/// The one before, whose patterns do not tell their waves.
+const WITHOUT_WAVES: u8 = 4;
 /// The most cells along a side that are read.
 const FINEST: usize = 256;
 /// Numbers of a cell's air ([`numbers`]): those of its winds, and with all
@@ -159,6 +161,7 @@ impl Weather {
         for pattern in &self.stirred.patterns {
             out.extend(pattern.made.to_le_bytes());
             out.extend(pattern.age.to_le_bytes());
+            out.extend(pattern.waves.to_le_bytes());
             for number in pattern.from.iter().flat_map(|from| flat(*from)) {
                 out.extend(((number * 32_767.0).round() as i16).to_le_bytes());
             }
@@ -181,7 +184,12 @@ impl Weather {
         let of_air = Self::each(&climate);
         let of_soil = [0, 3 * climate.carried().count()];
         let fits = of_soil.iter().any(|soil| each == of_air + soil);
-        if layout != LAYOUT || !fits || !(2..=FINEST).contains(&side) {
+        let told_waves = match layout {
+            LAYOUT => true,
+            WITHOUT_WAVES => false,
+            _ => return None,
+        };
+        if !fits || !(2..=FINEST).contains(&side) {
             return None;
         }
         let seconds = f64::from_le_bytes(bytes.take()?);
@@ -198,7 +206,7 @@ impl Weather {
             });
         }
         let count = 6 * side * side;
-        let patterns = 2 * (8 + 4 * count);
+        let patterns = 2 * (8 + 4 * usize::from(told_waves) + 4 * count);
         if bytes.0.len() != each * (8 + 2 * count) + patterns || !seconds.is_finite() {
             return None;
         }
@@ -227,6 +235,9 @@ impl Weather {
         for pattern in &mut weather.stirred.patterns {
             pattern.made = u32::from_le_bytes(bytes.take()?);
             pattern.age = (bytes.number()? as f32).clamp(0.0, 1.0);
+            if told_waves {
+                pattern.waves = (bytes.number()? as f32).max(0.0);
+            }
             for from in &mut pattern.from {
                 let mut number = || Some(f32::from(i16::from_le_bytes(bytes.take()?)) / 32_767.0);
                 *from = round([number()?, number()?]);

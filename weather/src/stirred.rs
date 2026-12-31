@@ -25,15 +25,24 @@ pub struct Pattern {
     pub made: u32,
     /// Of the time that it lasts, how much is over: 0 to 1.
     pub age: f32,
+    /// How many of its longest waves there are in the planet's radius: as the
+    /// climate had it when the pattern was made. One that is to be seen keeps
+    /// them when the climate changes, as others would be another pattern.
+    pub waves: f32,
     /// Where the air of each cell was when it was made: a direction from the
     /// planet's centre.
     pub from: Vec<[f32; 3]>,
 }
 
 impl Pattern {
-    fn new(made: u32, age: f32, middles: &[V3]) -> Self {
+    fn new(made: u32, age: f32, waves: f32, middles: &[V3]) -> Self {
         let from = middles.iter().map(|up| up.map(|v| v as f32)).collect();
-        Self { made, age, from }
+        Self {
+            made,
+            age,
+            waves,
+            from,
+        }
     }
 
     /// How much of it there is to see: none when it begins and when it ends.
@@ -51,13 +60,13 @@ pub(crate) struct Stirred {
 }
 
 impl Stirred {
-    /// For faces of `side` x `side` cells.
-    pub fn new(side: usize, seed: u64) -> Self {
+    /// For faces of `side` x `side` cells, with patterns of so many `waves`.
+    pub fn new(side: usize, seed: u64, waves: f32) -> Self {
         let faces = Faces::new(side);
         let middles: Vec<V3> = faces.middles().collect();
         // One has the even numbers from here, and the other the odd ones.
         let first = (Dice(seed).roll() * f64::from(u32::MAX)) as u32;
-        let new = |made, age| Pattern::new(made, age, &middles);
+        let new = |made, age| Pattern::new(made, age, waves, &middles);
         Self {
             patterns: [new(first, 0.0), new(first.wrapping_add(1), 0.5)],
             faces,
@@ -67,14 +76,20 @@ impl Stirred {
     }
 
     /// `seconds` later in the `wind` of each cell (m/s), on a planet where
-    /// storms last some `days`.
-    pub fn step(&mut self, radius: f64, days: f64, seconds: f64, wind: impl Fn(usize) -> V3) {
+    /// storms last some `days`, and a new pattern has so many `waves`.
+    pub fn step(
+        &mut self,
+        radius: f64,
+        (days, waves): (f64, f32),
+        seconds: f64,
+        wind: impl Fn(usize) -> V3,
+    ) {
         let lasts = days.clamp(LASTS[0], LASTS[1]) * DAY;
         for pattern in &mut self.patterns {
             pattern.age += (seconds / lasts) as f32;
             if pattern.age >= 1.0 {
                 let over = pattern.age.fract();
-                *pattern = Pattern::new(pattern.made.wrapping_add(2), over, &self.middles);
+                *pattern = Pattern::new(pattern.made.wrapping_add(2), over, waves, &self.middles);
             }
         }
         // The air comes from upwind, and what it was made of there with it.
@@ -91,7 +106,7 @@ impl Stirred {
         let faces = other.faces.with_borders(|cell| other.both(cell));
         self.begun.extend(faces);
         for (own, other) in self.patterns.iter_mut().zip(&other.patterns) {
-            (own.made, own.age) = (other.made, other.age);
+            (own.made, own.age, own.waves) = (other.made, other.age, other.waves);
         }
         let side = other.faces.side();
         for cell in 0..self.middles.len() {
@@ -137,13 +152,15 @@ mod tests {
     /// all edges of the faces and without wearing it down.
     #[test]
     fn a_pattern_goes_with_the_air() {
-        let mut stirred = Stirred::new(24, 1);
+        let mut stirred = Stirred::new(24, 1, 1.0);
         // Half round in steps of a 25th of a cell, about no axis of the cube.
         let axis = unit([0.3, 1.0, -0.4]);
         let turns = std::f64::consts::PI / 1200.0;
         let ups = stirred.middles.clone();
         for _ in 0..1200 {
-            stirred.step(1.0, 1.0, 1.0, |cell| scale(cross(axis, ups[cell]), turns));
+            stirred.step(1.0, (1.0, 1.0), 1.0, |cell| {
+                scale(cross(axis, ups[cell]), turns)
+            });
         }
         let [pattern, _] = &stirred.patterns;
         let mut worst: f64 = 0.0;
@@ -160,7 +177,7 @@ mod tests {
 
     #[test]
     fn a_new_pattern_comes_while_the_other_one_shows() {
-        let mut stirred = Stirred::new(4, 1);
+        let mut stirred = Stirred::new(4, 1, 1.0);
         let mut made = stirred
             .patterns
             .each_ref()
@@ -168,7 +185,7 @@ mod tests {
             .to_vec();
         for _ in 0..1000 {
             let before = stirred.patterns.clone();
-            stirred.step(1.0, 1.0, 600.0, |_| [0.0; 3]);
+            stirred.step(1.0, (1.0, 2.0), 600.0, |_| [0.0; 3]);
             let [a, b] = &stirred.patterns;
             assert!((a.shows() + b.shows() - 1.0).abs() < 0.01);
             for (was, is) in before.iter().zip(&stirred.patterns) {
@@ -177,6 +194,9 @@ mod tests {
                     assert!(was.shows() < 0.02 && is.shows() < 0.02);
                     assert!(!made.contains(&is.made));
                     made.push(is.made);
+                    assert_eq!(is.waves, 2.0, "as the climate has them now");
+                } else {
+                    assert_eq!(is.waves, was.waves, "one that shows keeps its own");
                 }
             }
         }

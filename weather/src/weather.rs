@@ -145,6 +145,12 @@ pub struct Weather {
     begun: Vec<Air>,
 }
 
+/// How many of the largest patterns of the clouds that are finer than a cell
+/// there are in the planet's radius: from one low to the next there are two.
+pub(crate) fn waves(planet: &Planet, climate: &Climate) -> f32 {
+    (2.0 * planet.radius / climate.storm_size) as f32
+}
+
 impl Weather {
     /// Air as the climate has it, as still as what lies below, over the `ground` in each direction from
     /// the planet's centre. A little uneven, as `seed` says: weather begins with
@@ -183,7 +189,7 @@ impl Weather {
         let cells = grid.cells();
         let mut weather = Self {
             soil: vec![Soil::default(); cells],
-            stirred: Stirred::new(side, seed),
+            stirred: Stirred::new(side, seed, waves(&planet, &climate)),
             planet,
             climate,
             air,
@@ -321,9 +327,11 @@ impl Weather {
             &mut self.air,
         );
         let (radius, days) = (self.planet.radius, self.climate.storm_days);
+        let waves = waves(&self.planet, &self.climate);
         // Clouds are in the lower air.
-        self.stirred
-            .step(radius, days, seconds, |cell| self.air[cell].wind(0));
+        self.stirred.step(radius, (days, waves), seconds, |cell| {
+            self.air[cell].wind(0)
+        });
     }
 
     /// How the wind has stirred the patterns of the clouds that are finer than a
