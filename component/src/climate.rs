@@ -288,7 +288,16 @@ pub const CLIMATE_NUMBERS: &[&str] = &[
 ];
 
 /// The climate of the sky on the same object.
-#[engine_class(category = "Rendering", clone, debug, serialize, deserialize)]
+///
+/// Saved data is version 2: version 1 had no `star`.
+#[engine_class(
+    version = 2,
+    category = "Rendering",
+    clone,
+    debug,
+    serialize,
+    deserialize
+)]
 #[category("Climate", category_color = "#A9B8C8")]
 #[category("Planet", category_color = "#8F8F8F")]
 #[category("Sun", category_color = "#E6C68D")]
@@ -325,6 +334,7 @@ pub struct ClimateComponent {
     /// The object, by name or id, that is the sun of this planet: its weather
     /// has noon on the side that faces it. Empty is the level's sun.
     #[property(category = "Sun")]
+    #[added(in = 2)]
     pub star: String,
     /// The latitude where the sun is overhead: 0 at the equinox, 23 in Earth's
     /// northern summer, -23 in its winter.
@@ -644,6 +654,25 @@ mod tests {
         for wrong in ["Custom", "Moon"] {
             assert!(ClimateComponent::begin_from(&mut level, sky, wrong.into()).is_err());
         }
+    }
+
+    #[test]
+    fn a_climate_saved_before_stars_loads() {
+        use pulsar_world_registry::schema::Versioned;
+        let desert = ClimateKind::Desert;
+        let mut saved = ClimateComponent {
+            kind: desert,
+            ..ClimateComponent::default()
+        };
+        saved.take_numbers();
+        let mut data = serde_json::to_value(&saved).unwrap();
+        data.as_object_mut().unwrap().remove("star");
+        assert_eq!(ClimateComponent::SCHEMA.upgrade(&mut data), Ok(Some(1)));
+        let loaded: ClimateComponent = serde_json::from_value(data).unwrap();
+        assert_eq!(loaded.kind, desert);
+        assert_eq!(loaded.warmest_c, saved.warmest_c);
+        assert_eq!(loaded.substances, saved.substances);
+        assert_eq!(loaded.star, "");
     }
 
     #[test]
