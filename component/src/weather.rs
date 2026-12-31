@@ -17,7 +17,7 @@ mod online;
 pub use kept::before_save;
 pub use online::{hear, news};
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -29,6 +29,8 @@ use parking_lot::{Condvar, Mutex};
 use pulsar_class::replication::has_authority;
 use pulsar_component_lifecycle::SessionScope;
 use pulsar_scene_model::attachments;
+use pulsar_scene_model::hierarchy_transform::world_transform_of;
+use pulsar_scene_model::object_ref::NamedObject;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::SystemContext;
 use weather_sim::{
@@ -733,12 +735,29 @@ fn run(shared: &Shared, ctx: &TaskContext) {
     }
 }
 
+/// The direction from the `middle` of the planet of `sky` to the star that its
+/// climate names. None without one.
+fn sun_of(
+    world: &World,
+    sky: Entity,
+    middle: Option<DVec3>,
+    star: &mut NamedObject,
+    seconds: f32,
+) -> Option<[f64; 3]> {
+    let name = &climate::beside(world, sky)?.star;
+    let object = star.find(world, name, seconds)?;
+    let place = DVec3::from_array(world_transform_of(world, object)?.position);
+    (place - middle?).try_normalize().map(|to| to.to_array())
+}
+
 /// The weather of a session's skies. Its `Drop` joins the thread.
 struct Service {
     shared: Arc<Shared>,
     thread: Option<ServiceHandle<()>>,
     /// What is under the skies.
     planets: Planets,
+    /// The stars that their climates name, by sky.
+    stars: HashMap<Entity, NamedObject>,
 }
 
 impl Service {
@@ -760,6 +779,7 @@ impl Service {
         Self {
             shared,
             thread,
+            stars: HashMap::new(),
             planets: Planets::default(),
         }
     }
@@ -929,7 +949,10 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
     }
     profiling::profile_scope!("Weather::Frame");
     let Service {
-        shared, planets, ..
+        shared,
+        planets,
+        stars,
+        ..
     } = scope.get_or_insert_with(Service::start);
     let shared = shared.clone();
     planets.look(world);
@@ -951,15 +974,19 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
         return;
     }
     let follows = plays && !has_authority(world);
-    let sun = pulsar_air::sun::toward(world).map(|sun| sun.as_dvec3().to_array());
+    let level_sun = pulsar_air::sun::toward(world).map(|sun| sun.as_dvec3().to_array());
+    stars.retain(|of, _| asked.iter().any(|(sky, _)| sky == of));
     for (sky, (mut asked, speed)) in asked {
-        let below = world
+        let around = world
             .get::<AtmosphereComponent>(sky)
             .map(|of| of.to_row())
-            .and_then(|row| Some((clouds::middle(world, sky, &row)?, row.bottom_radius)))
-            .map_or(Below::Nothing, |(middle, radius)| {
-                planets.under(middle, f64::from(radius) * 1000.0)
-            });
+            .and_then(|row| Some((clouds::middle(world, sky, &row)?, row.bottom_radius)));
+        let below = around.map_or(Below::Nothing, |(middle, radius)| {
+            planets.under(middle, f64::from(radius) * 1000.0)
+        });
+        let star = stars.entry(sky).or_default();
+        let middle = around.map(|(middle, _)| middle);
+        let sun = sun_of(world, sky, middle, star, seconds as f32).or(level_sun);
         let comes = matches!(below, Below::Coming);
         if let Below::Planet(under) = below {
             asked.under = Some(under);
@@ -1777,6 +1804,33 @@ mod tests {
             weather.asked.planet.planet.warmest
         };
         assert_eq!(warmest(&player, there), warmest(&server, sky));
+    }
+
+    #[test]
+    fn a_planet_has_noon_towards_its_star() {
+        use pulsar_scene_model::{Name, Transform};
+
+        let (mut world, sky) = level();
+        let owner = attachments::owner_of(&world, sky).unwrap();
+        let climate = world.spawn();
+        let named = ClimateComponent {
+            star: "Sun".into(),
+            ..ClimateComponent::default()
+        };
+        world.insert(climate, attachments::ComponentOwner::new(owner, true));
+        world.insert(climate, named);
+        world.insert(owner, attachments::ComponentAttachments(vec![sky, climate]));
+        let mut star = NamedObject::default();
+        let mut toward =
+            |world: &World, x: f64| sun_of(world, sky, Some(DVec3::X * x), &mut star, 1.0);
+        // No object has the name, so the level's sun tells the hour.
+        assert_eq!(toward(&world, 100.0), None);
+        let object = world.spawn();
+        world.insert(object, Name("Sun".into()));
+        world.insert(object, Transform::default());
+        // Planets on opposite sides of it.
+        assert_eq!(toward(&world, 100.0), Some([-1.0, 0.0, 0.0]));
+        assert_eq!(toward(&world, -100.0), Some([1.0, 0.0, 0.0]));
     }
 
     #[test]
