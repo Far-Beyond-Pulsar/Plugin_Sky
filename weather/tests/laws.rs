@@ -942,3 +942,80 @@ fn showers_bring_most_of_the_rain_of_the_tropics() {
     assert!((0.5..0.7).contains(&tropics), "{said}");
     assert!(far < 0.8 * tropics, "{said}");
 }
+
+/// A season, or a star that gets brighter: the planet cools by 20 degrees over
+/// ten days and the weather that there is goes on into snow.
+#[test]
+fn a_planet_that_cools_keeps_its_weather() {
+    let mut weather = Weather::new(10, Planet::earth(), Climate::default(), 9, a_continent);
+    let seconds = weather.longest_step();
+    while weather.seconds < 10.0 * 86_400.0 {
+        weather.step(seconds);
+    }
+    let mut steady = Weather::read(
+        &weather.write(),
+        Planet::earth(),
+        Climate::default(),
+        a_continent,
+    )
+    .expect("what was written");
+    let begun = weather.seconds;
+    while weather.seconds < begun + 10.0 * 86_400.0 {
+        let so_far = (weather.seconds - begun) / (10.0 * 86_400.0);
+        let asked = Planet {
+            warmest: 300.0 - 20.0 * so_far.min(1.0),
+            ..Planet::earth()
+        };
+        let (storms, air) = (weather.storms.len(), weather.air.clone());
+        weather.drift_towards(&asked, seconds);
+        // It only shifts what the weather is pulled to.
+        assert_eq!((weather.storms.len(), &weather.air), (storms, &air));
+        weather.step(seconds);
+        steady.step(seconds);
+    }
+    assert!(!weather.storms.is_empty());
+    let cooled = 300.0 - weather.planet.warmest;
+    assert!(cooled > 3.0 && cooled < 20.0, "{cooled}");
+    let frozen = |w: &Weather| {
+        whole(w, |cell| f64::from(u8::from(w.sky(cell).warmth < 273.15))) / whole(w, |_| 1.0)
+    };
+    assert!(frozen(&weather) > frozen(&steady));
+    // Where it has got to is kept with it.
+    let again = Weather::read(
+        &weather.write(),
+        Planet::earth(),
+        Climate::default(),
+        a_continent,
+    )
+    .expect("what was written");
+    assert_eq!(again.planet.warmest, weather.planet.warmest);
+}
+
+/// The air of a planet grows deeper without the air under it or its winds
+/// being lost.
+#[test]
+fn air_that_grows_deeper_goes_on() {
+    let mut weather = Weather::new(8, Planet::earth(), Climate::default(), 5, a_continent);
+    let asked = Planet {
+        air: 14_000.0,
+        warmer: 60.0,
+        ..Planet::earth()
+    };
+    let seconds = weather.longest_step();
+    let lower: Vec<f64> = weather.air.iter().map(|air| air.thick[0]).collect();
+    weather.drift_towards(&asked, seconds);
+    for (air, lower) in weather.air.iter().zip(lower) {
+        assert!((air.thick[0] - lower).abs() < 1.0);
+    }
+    while weather.seconds < 200.0 * 86_400.0 && weather.planet != asked {
+        weather.drift_towards(&asked, seconds);
+        weather.step(seconds);
+    }
+    assert_eq!(weather.planet, asked);
+    assert!(
+        weather
+            .air
+            .iter()
+            .all(|air| air.thick.iter().all(|t| *t > 0.0))
+    );
+}

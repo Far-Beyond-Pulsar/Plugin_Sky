@@ -8,9 +8,11 @@ use crate::storms::{Dice, Storm};
 use crate::weather::{Air, Planet, Weather};
 
 /// The first byte: a later layout has another.
-const LAYOUT: u8 = 5;
-/// The one before, whose patterns do not tell their waves.
-const WITHOUT_WAVES: u8 = 4;
+const LAYOUT: u8 = 6;
+/// The layout before the patterns told their waves: still read.
+const WITHOUT_WAVES: u8 = 5;
+/// The layout before the planet's drifting values were kept: still read.
+const UNDRIFTED: u8 = 4;
 /// The most cells along a side that are read.
 const FINEST: usize = 256;
 /// Numbers of a cell's air ([`numbers`]): those of its winds, and with all
@@ -131,6 +133,9 @@ impl Weather {
         out.extend((self.grid.side() as u16).to_le_bytes());
         out.extend(self.seconds.to_le_bytes());
         out.extend(self.dice.0.to_le_bytes());
+        for value in [self.planet.warmest, self.planet.warmer, self.planet.air] {
+            out.extend(value.to_le_bytes());
+        }
         out.extend((self.storms.len() as u16).to_le_bytes());
         for storm in &self.storms {
             let [x, y, z] = storm.at;
@@ -173,7 +178,7 @@ impl Weather {
     /// ground. None where `bytes` are no weather.
     pub fn read(
         bytes: &[u8],
-        planet: Planet,
+        mut planet: Planet,
         climate: Climate,
         ground: impl Fn(V3) -> Ground,
     ) -> Option<Self> {
@@ -184,16 +189,21 @@ impl Weather {
         let of_air = Self::each(&climate);
         let of_soil = [0, 3 * climate.carried().count()];
         let fits = of_soil.iter().any(|soil| each == of_air + soil);
-        let told_waves = match layout {
-            LAYOUT => true,
-            WITHOUT_WAVES => false,
-            _ => return None,
-        };
-        if !fits || !(2..=FINEST).contains(&side) {
+        if !(UNDRIFTED..=LAYOUT).contains(&layout) || !fits || !(2..=FINEST).contains(&side) {
             return None;
         }
         let seconds = f64::from_le_bytes(bytes.take()?);
         let dice = Dice(u64::from_le_bytes(bytes.take()?));
+        let told_waves = layout > WITHOUT_WAVES;
+        if layout > UNDRIFTED {
+            // Where it had got to. It goes on towards what is asked for.
+            for value in [&mut planet.warmest, &mut planet.warmer, &mut planet.air] {
+                *value = f64::from_le_bytes(bytes.take()?);
+                if !(value.is_finite() && *value > 0.0) {
+                    return None;
+                }
+            }
+        }
         let mut storms = Vec::new();
         for _ in 0..u16::from_le_bytes(bytes.take()?) {
             let mut number = || bytes.number();
@@ -305,5 +315,34 @@ mod tests {
             let off = again.iter().zip(towards).map(|(a, b)| (a - b).abs());
             assert!(off.fold(0.0, f32::max) < 1.0e-6, "{towards:?} {again:?}");
         }
+    }
+
+    /// Saves of the layouts before go on as they were.
+    #[test]
+    fn older_layouts_are_read() {
+        let ground = |_: V3| Ground::SEA;
+        let mut weather = Weather::new(6, Planet::earth(), Climate::default(), 3, ground);
+        weather.step(weather.longest_step());
+        let bytes = weather.write();
+        // Each of the two patterns has its waves after its number and its age.
+        let pattern = 12 + 4 * weather.grid.cells();
+        let first = bytes.len() - 2 * pattern;
+        let mut without_waves = bytes.clone();
+        for at in [first + pattern, first] {
+            without_waves.drain(at + 8..at + 12);
+        }
+        without_waves[0] = WITHOUT_WAVES;
+        // The drifting values come after the clock and the dice.
+        let mut undrifted = without_waves.clone();
+        undrifted.drain(20..44);
+        undrifted[0] = UNDRIFTED;
+        let read = |bytes: &[u8]| Weather::read(bytes, Planet::earth(), Climate::default(), ground);
+        for old in [without_waves, undrifted] {
+            let again = read(&old).expect("it is weather");
+            assert!(again.write() == bytes, "layout {}", old[0]);
+        }
+        let mut later = bytes.clone();
+        later[0] = LAYOUT + 1;
+        assert!(read(&later).is_none());
     }
 }

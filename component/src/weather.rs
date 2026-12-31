@@ -135,9 +135,18 @@ impl Asked {
         Day::new(&self.planet.planet, &self.planet.climate, sun?)
     }
 
-    /// Whether weather of `other` can go on as this one's.
+    /// Whether weather of `other` can go on as this one's. How warm the planet
+    /// is and how deep its air may differ: it drifts there
+    /// ([`Weather::drift_towards`]).
     fn goes_on(&self, other: &Self) -> bool {
-        self.planet.planet == other.planet.planet
+        let ours = &self.planet.planet;
+        let drifted = weather_sim::Planet {
+            warmest: ours.warmest,
+            warmer: ours.warmer,
+            air: ours.air,
+            ..other.planet.planet.clone()
+        };
+        *ours == drifted
             && self.planet.climate.substances.len() == other.planet.climate.substances.len()
             && self.seed == other.seed
     }
@@ -683,7 +692,9 @@ fn run(shared: &Shared, ctx: &TaskContext) {
         }
         weather.climate = asked.planet.climate;
         weather.day = day;
-        weather.step(weather.longest_step());
+        let seconds = weather.longest_step();
+        weather.drift_towards(&asked.planet.planet, seconds);
+        weather.step(seconds);
         let from = std::mem::replace(last, Arc::new(Moment::of(weather, asked.room, asked.decks)));
         let fine = Fine {
             strength: [from.room, last.room],
@@ -967,6 +978,10 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
             world.insert(sky, weather);
             continue;
         };
+        if follows && let Some([warmest, warmer, air]) = ours.online.balance {
+            let planet = &mut asked.planet.planet;
+            (planet.warmest, planet.warmer, planet.air) = (warmest, warmer, air);
+        }
         let day = asked.day(sun);
         if comes {
             // What was there goes on until it is.
@@ -1662,6 +1677,30 @@ mod tests {
     }
 
     #[test]
+    fn a_planet_that_warms_during_play_keeps_its_weather() {
+        let (mut world, sky) = level();
+        let mut session = scope(SessionKind::Standalone);
+        let owner = attachments::owner_of(&world, sky).unwrap();
+        let mut custom = ClimateComponent::default();
+        custom.kind = crate::ClimateKind::Custom;
+        let climate = world.spawn();
+        world.insert(climate, attachments::ComponentOwner::new(owner, true));
+        world.insert(climate, custom);
+        world.insert(owner, attachments::ComponentAttachments(vec![sky, climate]));
+        until(&mut world, &mut session, 0.02, |world| {
+            now(world, sky) > 0.0
+        });
+        let before = now(&world, sky);
+        world
+            .get_mut::<ClimateComponent>(climate)
+            .unwrap()
+            .warmest_c += 20.0;
+        go_on(&mut world, &mut session, 0.02);
+        assert!(now(&world, sky) >= before, "it began anew");
+        assert!(is_there(&world, sky));
+    }
+
+    #[test]
     fn a_saved_game_goes_on_with_its_weather() {
         let ((mut world, sky), mut session) = (level(), scope(SessionKind::Headless));
         until(&mut world, &mut session, 0.05, |world| {
@@ -1740,6 +1779,51 @@ mod tests {
         for wrong in [&told[1].1[..12], &[7; 17], &[]] {
             assert!(hear(&mut player, 0, wrong).is_err());
         }
+    }
+
+    #[test]
+    fn a_player_drifts_to_the_servers_warmth() {
+        // A sky that both know, with a climate that only the server changed.
+        let shared = |warmer_by: f32| {
+            let (mut world, sky) = level();
+            let meta = attachments::ComponentMeta {
+                id: attachments::ComponentInstanceId::new(),
+                class_name: crate::ATMOSPHERE_CLASS.into(),
+                parent: None,
+                class_slot: None,
+            };
+            world.insert(sky, meta);
+            let owner = attachments::owner_of(&world, sky).unwrap();
+            let mut custom = ClimateComponent {
+                kind: crate::ClimateKind::Custom,
+                ..ClimateComponent::default()
+            };
+            custom.warmest_c += warmer_by;
+            let climate = world.spawn();
+            world.insert(climate, attachments::ComponentOwner::new(owner, true));
+            world.insert(climate, custom);
+            world.insert(owner, attachments::ComponentAttachments(vec![sky, climate]));
+            world.insert(owner, pulsar_scene_model::StableId("Sky".into()));
+            (world, sky)
+        };
+        let ((mut server, sky), mut session) = (shared(20.0), scope(SessionKind::Headless));
+        until(&mut server, &mut session, 0.05, |world| {
+            now(world, sky) > 0.0
+        });
+        let ((mut player, there), mut other) = (shared(0.0), scope(SessionKind::Standalone));
+        pulsar_class::replication::mirror_server(&mut player, 1);
+        until(&mut player, &mut other, 0.0, |world| is_there(world, there));
+        let mut told = Vec::new();
+        news(&server, true, &mut |key, piece| told.push((key, piece)));
+        for (key, piece) in &told {
+            assert_eq!(hear(&mut player, *key, piece), Ok(true));
+        }
+        go_on(&mut player, &mut other, 0.0);
+        let warmest = |world: &World, sky| {
+            let weather = world.get::<WeatherInPlay>(sky).unwrap();
+            weather.asked.planet.planet.warmest
+        };
+        assert_eq!(warmest(&player, there), warmest(&server, sky));
     }
 
     #[test]
