@@ -12,7 +12,7 @@ use pulsar_scene_model::attachments;
 use pulsar_scenedb::{Entity, World as Level};
 use serde::{Deserialize, Serialize};
 use weather_sim::{
-    Climate, Deck, Ground, Planet, SUBSTANCES, Source, Stream, Substance, Sun, World,
+    Climate, Deck, Drops as Look, Ground, Planet, SUBSTANCES, Source, Stream, Substance, Sun, World,
 };
 
 /// The class's name.
@@ -77,6 +77,11 @@ pub enum SubstanceSource {
 #[derive(PartialEq)]
 #[serde(default)]
 pub struct ClimateSubstance {
+    /// What a game asks for it by: `water`, `acid`. One without a name is
+    /// `substance` and its place in the list.
+    #[property]
+    #[serde(default)]
+    pub name: String,
     #[property]
     pub source: SubstanceSource,
     /// Days in which it fills dry air, in a wind of 10 m/s. For what rises.
@@ -130,6 +135,15 @@ pub struct ClimateSubstance {
     pub heap_km: f32,
     #[property(min = 0.0, max = 1000.0, step = 0.1)]
     pub tower_km: f32,
+    /// The colour of the drops of its rain (linear), how many times as large
+    /// as water's they are, and how many times as fast they fall in the same
+    /// gravity.
+    #[property]
+    pub drop_colour: [f32; 3],
+    #[property(min = 0.1, max = 10.0, step = 0.1)]
+    pub drop_size: f32,
+    #[property(min = 0.05, max = 10.0, step = 0.05)]
+    pub fall_speed: f32,
 }
 
 /// 0 degrees Celsius.
@@ -149,6 +163,7 @@ impl ClimateSubstance {
             Source::Blown { over, lifts } => (SubstanceSource::Blown, 2.0, over, lifts),
         };
         Self {
+            name: substance.name.clone(),
             source,
             rises_in_days: rises as f32,
             lifts_over_m_s: over as f32,
@@ -167,12 +182,16 @@ impl ClimateSubstance {
             sheet_km: km(deck.sheet),
             heap_km: km(deck.heap),
             tower_km: km(deck.tower),
+            drop_colour: substance.drops.colour.map(|v| v as f32),
+            drop_size: substance.drops.size as f32,
+            fall_speed: substance.drops.speed as f32,
         }
     }
 
     fn substance(&self) -> Substance {
         let m = |km: f32| f64::from(km) * 1000.0;
         Substance {
+            name: self.name.clone(),
             source: match self.source {
                 SubstanceSource::Rises => Source::Rises(self.rises_in_days.into()),
                 SubstanceSource::Blown => Source::Blown {
@@ -195,6 +214,11 @@ impl ClimateSubstance {
                 sheet: m(self.sheet_km),
                 heap: m(self.heap_km),
                 tower: m(self.tower_km),
+            },
+            drops: Look {
+                colour: self.drop_colour.map(f64::from),
+                size: self.drop_size.into(),
+                speed: self.fall_speed.into(),
             },
         }
     }
@@ -281,7 +305,16 @@ pub const CLIMATE_NUMBERS: &[&str] = &[
 ];
 
 /// The climate of the sky on the same object.
-#[engine_class(category = "Rendering", clone, debug, serialize, deserialize)]
+///
+/// Saved data is version 2: version 1 had no `star`.
+#[engine_class(
+    version = 2,
+    category = "Rendering",
+    clone,
+    debug,
+    serialize,
+    deserialize
+)]
 #[category("Climate", category_color = "#A9B8C8")]
 #[category("Planet", category_color = "#8F8F8F")]
 #[category("Sun", category_color = "#E6C68D")]
@@ -315,6 +348,11 @@ pub struct ClimateComponent {
     /// Which side that is, from the planet's centre.
     #[property(category = "Sun")]
     pub sun_side: [f32; 3],
+    /// The object, by name or id, that is the sun of this planet: its weather
+    /// has noon on the side that faces it. Empty is the level's sun.
+    #[property(category = "Sun")]
+    #[added(in = 2)]
+    pub star: String,
     /// The latitude where the sun is overhead: 0 at the equinox, 23 in Earth's
     /// northern summer, -23 in its winter.
     #[property(min = -90.0, max = 90.0, step = 1.0, category = "Sun")]
@@ -436,6 +474,7 @@ impl ClimateComponent {
             gravity_m_s2: planet.gravity as f32,
             one_face: matches!(climate.sun, Sun::Stays(_)),
             sun_side,
+            star: String::new(),
             sun_latitude_deg: sun_latitude as f32,
             day_and_night_c: (climate.swings * DAY_AND_NIGHT) as f32,
             air_km: km(planet.air),
@@ -475,6 +514,7 @@ impl ClimateComponent {
             *self = Self {
                 enabled: self.enabled,
                 kind: self.kind,
+                star: std::mem::take(&mut self.star),
                 ..Self::of(&world)
             };
         }
@@ -634,11 +674,31 @@ mod tests {
     }
 
     #[test]
+    fn a_climate_saved_before_stars_loads() {
+        use pulsar_world_registry::schema::Versioned;
+        let desert = ClimateKind::Desert;
+        let mut saved = ClimateComponent {
+            kind: desert,
+            ..ClimateComponent::default()
+        };
+        saved.take_numbers();
+        let mut data = serde_json::to_value(&saved).unwrap();
+        data.as_object_mut().unwrap().remove("star");
+        assert_eq!(ClimateComponent::SCHEMA.upgrade(&mut data), Ok(Some(1)));
+        let loaded: ClimateComponent = serde_json::from_value(data).unwrap();
+        assert_eq!(loaded.kind, desert);
+        assert_eq!(loaded.warmest_c, saved.warmest_c);
+        assert_eq!(loaded.substances, saved.substances);
+        assert_eq!(loaded.star, "");
+    }
+
+    #[test]
     fn every_number_is_listed() {
         use pulsar_reflection::EngineClass;
         let all = ClimateComponent::default().get_properties();
         let mut numbers: Vec<_> = all.iter().map(|property| property.name).collect();
-        numbers.retain(|name| !["enabled", "kind"].contains(name));
+        // The star is not one of the numbers of a kind of planet.
+        numbers.retain(|name| !["enabled", "kind", "star"].contains(name));
         assert_eq!(numbers, CLIMATE_NUMBERS);
     }
 

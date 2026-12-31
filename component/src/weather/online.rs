@@ -11,7 +11,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use pulsar_class::replication::{MAX_PIECE, has_authority};
 use pulsar_scene_model::attachments;
-use pulsar_scenedb::{Entity, World};
+use pulsar_scenedb::World;
 
 use super::{DAY, WeatherInPlay};
 
@@ -32,6 +32,10 @@ pub(super) struct Online {
     told: Mutex<Told>,
     /// Where the server's game is, once it said so.
     clock: Option<f64>,
+    /// What the server's weather drifts towards: its warmest (K), how much
+    /// warmer above (K) and how deep its air (m). The server's count, so a
+    /// player whose climate differs goes where the server goes.
+    pub balance: Option<[f64; 3]>,
     /// The parts of the server's weather that are here, and of which time.
     parts: Vec<Option<Box<[u8]>>>,
     of: f64,
@@ -39,8 +43,9 @@ pub(super) struct Online {
 
 #[derive(Default)]
 struct Told {
-    /// This machine's `age` at the last word on the time.
-    clock: Option<f64>,
+    /// This machine's `age` at the last word on the time, and the balance
+    /// that it told.
+    clock: Option<(f64, [f64; 3])>,
     /// When the weather was as it was told last.
     state: Option<f64>,
 }
@@ -64,9 +69,17 @@ pub fn news(world: &World, anew: bool, say: &mut dyn FnMut(u64, Vec<u8>)) {
             *told = Told::default();
         }
         let age = weather.online.age;
-        if told.clock.is_none_or(|at| age - at >= CLOCK_EVERY) {
-            told.clock = Some(age);
-            let head = [sky.to_le_bytes(), weather.now.to_le_bytes()].concat();
+        let planet = &weather.asked.planet.planet;
+        let balance = [planet.warmest, planet.warmer, planet.air];
+        if told
+            .clock
+            .is_none_or(|(at, was)| age - at >= CLOCK_EVERY || was != balance)
+        {
+            told.clock = Some((age, balance));
+            let mut head = [sky.to_le_bytes(), weather.now.to_le_bytes()].concat();
+            // Part 0 of 0: no part of the state.
+            head.extend([0, 0]);
+            head.extend(balance.iter().flat_map(|value| value.to_le_bytes()));
             say(key_of(sky, 0), head);
         }
         let from = &shown.from;
@@ -101,8 +114,17 @@ pub fn hear(world: &mut World, _key: u64, piece: &[u8]) -> Result<bool, String> 
         return Err(wrong());
     }
     // One of its parts, or where it is.
+    let mut balance = [0.0; 3];
     let part = match rest {
-        [] => None,
+        [0, 0, values @ ..] if values.len() == 24 => {
+            for (value, bytes) in balance.iter_mut().zip(values.chunks_exact(8)) {
+                *value = f64::from_le_bytes(bytes.try_into().map_err(|_| wrong())?);
+                if !(value.is_finite() && *value > 0.0) {
+                    return Err(wrong());
+                }
+            }
+            None
+        }
         [number, count, part @ ..] => {
             let (number, count) = (usize::from(*number), usize::from(*count));
             if number == 0 || number > count || count > MOST_PARTS {
@@ -122,6 +144,7 @@ pub fn hear(world: &mut World, _key: u64, piece: &[u8]) -> Result<bool, String> 
     let online = &mut weather.online;
     let Some((number, count, part)) = part else {
         online.clock = Some(at);
+        online.balance = Some(balance);
         return Ok(true);
     };
     if online.of != at || online.parts.len() != count {

@@ -28,6 +28,17 @@ fn clouds() -> CloudLayer {
 /// `clouds` over the planet's unlit ground, in `view` from `eye` (metres), come
 /// to by `flown` a frame.
 fn seen(clouds: CloudLayer, view: View, eye: Vec3, flown: Vec3) -> Vec<[f32; 4]> {
+    seen_turning(clouds, view, eye, flown, 0.0)
+}
+
+/// [`seen`] by an eye that turned up by `turned` radians a frame.
+fn seen_turning(
+    clouds: CloudLayer,
+    view: View,
+    eye: Vec3,
+    flown: Vec3,
+    turned: f32,
+) -> Vec<[f32; 4]> {
     let gpu = gpu().expect("checked by the caller");
     let row = AtmosphereRow::earth().with_clouds(clouds);
     let suns = [sun(35.0, 30.0, [20.0; 3])];
@@ -46,6 +57,7 @@ fn seen(clouds: CloudLayer, view: View, eye: Vec3, flown: Vec3) -> Vec<[f32; 4]>
     }
     for left in (0..FLOWN).rev() {
         frames.move_to(eye - flown * left as f32);
+        frames.turn_to(view.pitch - turned * left as f32);
         frames.frame(|_| ());
     }
     frames.picture()
@@ -75,6 +87,46 @@ fn clouds_stay_whole_while_the_eye_flies() {
         // 0.09 at most as it is; 0.30 coming down with last frame's distances
         // taken for this frame's.
         assert!(off < 0.15, "{flown} m a frame: off by {off}");
+    }
+}
+
+/// A fast turn leaves no trail of what was seen before it: neither where the sky
+/// comes into view, nor where a cloud was a frame ago.
+#[test]
+fn clouds_leave_no_trail_while_the_eye_turns() {
+    if gpu().is_none() {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    }
+    let view = View {
+        side: 192,
+        fov_y: 0.8,
+        pitch: -0.7,
+    };
+    let eye = Vec3::Y * 40_000.0;
+    let still = seen(clouds(), view, eye, Vec3::ZERO);
+    let bright: f32 = still.iter().map(|pixel| pixel[1]).sum();
+    let highest = still.iter().fold(0.0_f32, |a, b| a.max(b[1]));
+    // At 60 frames a second a turn of 90, 180 and 360 degrees a second, and one
+    // that flies on meanwhile.
+    for (turned, flown) in [
+        (0.026, Vec3::ZERO),
+        (0.105, Vec3::ZERO),
+        (0.052, Vec3::X * 1000.0),
+    ] {
+        let picture = seen_turning(clouds(), view, eye, flown, turned);
+        let pairs = || picture.iter().zip(&still).enumerate();
+        let off = pairs().map(|(_, (a, b))| (a[1] - b[1]).abs()).sum::<f32>() / bright;
+        // The rows that came into view last have the fewest frames behind them.
+        let trail = pairs()
+            .filter(|(_, (a, b))| a[1] - b[1] > 0.3 * highest)
+            .count();
+        println!("{turned} a frame, {flown} m: off by {off}, {trail} pixels trail");
+        assert!(off < 0.05, "{turned} a frame, {flown} m: off by {off}");
+        assert!(
+            trail * 200 < picture.len(),
+            "{turned} a frame: {trail} pixels"
+        );
     }
 }
 

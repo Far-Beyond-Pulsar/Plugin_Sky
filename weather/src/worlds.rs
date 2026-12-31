@@ -2,7 +2,7 @@
 //! where the model has only one layer for what is many, what makes that layer
 //! behave alike.
 
-use crate::physics::{Climate, Deck, Ground, Source, Stream, Substance, Sun};
+use crate::physics::{Climate, Deck, Drops, Ground, Source, Stream, Substance, Sun};
 use crate::weather::Planet;
 
 /// A planet, its weather and what is under it where nobody says otherwise.
@@ -101,6 +101,7 @@ impl World {
                 swings: 1.0,
                 colder: 0.0009,
                 substances: vec![Substance {
+                    name: "methane".into(),
                     source: Source::Rises(20.0),
                     holds: 80.0,
                     each_degree: 0.11,
@@ -117,6 +118,13 @@ impl World {
                         sheet: 1000.0,
                         heap: 5000.0,
                         tower: 15_000.0,
+                    },
+                    // Titan's thick air and weak pull let large drops down
+                    // slowly (Lorenz 1993).
+                    drops: Drops {
+                        colour: [0.8, 0.9, 1.0],
+                        size: 1.8,
+                        speed: 0.45,
                     },
                 }],
                 storm_size: 2.5e6,
@@ -162,6 +170,7 @@ impl World {
                 swings: 0.0,
                 colder: 0.0015,
                 substances: vec![Substance {
+                    name: "acid".into(),
                     source: Source::Rises(0.5),
                     holds: 0.3,
                     // It is made all over the top of the clouds, by light, and not
@@ -181,6 +190,10 @@ impl World {
                         heap: 6000.0,
                         tower: 0.0,
                     },
+                    drops: Drops {
+                        colour: [1.0, 0.82, 0.3],
+                        ..Drops::WATER
+                    },
                 }],
                 storm_size: 6.0e6,
                 storm_push: 1.0e-4,
@@ -193,28 +206,39 @@ impl World {
 
     /// No surface: belts, zones and storms that last, as on Jupiter.
     pub fn gas_giant() -> Self {
-        let ice =
-            |holds: f64, each_degree: f64, heat: f64, hides: f64, in_belts: f64, base: f64| {
-                Substance {
-                    source: Source::Rises(6.0),
-                    holds,
-                    each_degree,
-                    heat,
-                    clouds_from: 0.6,
-                    falling_hours: 20.0,
-                    stays_below: hides,
-                    freezes: 1000.0,
-                    hides,
-                    in_belts,
-                    deck: Deck {
-                        base,
-                        dry: 5000.0,
-                        sheet: 4000.0,
-                        heap: 8000.0,
-                        tower: 20_000.0,
-                    },
-                }
-            };
+        let ice = |name: &str,
+                   holds: f64,
+                   each_degree: f64,
+                   heat: f64,
+                   hides: f64,
+                   in_belts: f64,
+                   base: f64,
+                   colour: [f64; 3]| {
+            Substance {
+                name: name.into(),
+                source: Source::Rises(6.0),
+                holds,
+                each_degree,
+                heat,
+                clouds_from: 0.6,
+                falling_hours: 20.0,
+                stays_below: hides,
+                freezes: 1000.0,
+                hides,
+                in_belts,
+                deck: Deck {
+                    base,
+                    dry: 5000.0,
+                    sheet: 4000.0,
+                    heap: 8000.0,
+                    tower: 20_000.0,
+                },
+                drops: Drops {
+                    colour,
+                    ..Drops::WATER
+                },
+            }
+        };
         Self {
             planet: Planet {
                 radius: 7.149e7,
@@ -244,9 +268,27 @@ impl World {
                 colder: 0.001,
                 // Ammonia, ammonium hydrosulphide and water, from the top.
                 substances: vec![
-                    ice(4.0, 0.12, 1.4e6, 0.05, -0.6, 45_000.0),
-                    ice(6.0, 0.08, 1.6e6, 0.1, 0.0, 20_000.0),
-                    ice(60.0, 0.065, 2.5e6, 0.5, 0.6, 0.0),
+                    ice(
+                        "ammonia",
+                        4.0,
+                        0.12,
+                        1.4e6,
+                        0.05,
+                        -0.6,
+                        45_000.0,
+                        [0.95, 0.95, 0.85],
+                    ),
+                    ice(
+                        "ammonium hydrosulphide",
+                        6.0,
+                        0.08,
+                        1.6e6,
+                        0.1,
+                        0.0,
+                        20_000.0,
+                        [1.0, 0.8, 0.55],
+                    ),
+                    ice("water", 60.0, 0.065, 2.5e6, 0.5, 0.6, 0.0, [1.0; 3]),
                 ],
                 storm_size: 1.4e7,
                 storm_push: 1.2e-4,

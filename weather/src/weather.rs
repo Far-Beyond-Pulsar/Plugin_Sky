@@ -7,6 +7,7 @@ use crate::soil::Soil;
 use crate::stirred::{Pattern, Stirred};
 use crate::storms::{self, Dice, Storm};
 
+const DAY: f64 = 86_400.0;
 /// Of a cell, how far waves with the wind behind them may go in one part of a
 /// step.
 const MOST_CROSSED: f64 = 0.9;
@@ -145,6 +146,12 @@ pub struct Weather {
     begun: Vec<Air>,
 }
 
+/// How many of the largest patterns of the clouds that are finer than a cell
+/// there are in the planet's radius: from one low to the next there are two.
+pub(crate) fn waves(planet: &Planet, climate: &Climate) -> f32 {
+    (2.0 * planet.radius / climate.storm_size) as f32
+}
+
 impl Weather {
     /// Air as the climate has it, as still as what lies below, over the `ground` in each direction from
     /// the planet's centre. A little uneven, as `seed` says: weather begins with
@@ -183,7 +190,7 @@ impl Weather {
         let cells = grid.cells();
         let mut weather = Self {
             soil: vec![Soil::default(); cells],
-            stirred: Stirred::new(side, seed),
+            stirred: Stirred::new(side, seed, waves(&planet, &climate)),
             planet,
             climate,
             air,
@@ -209,6 +216,40 @@ impl Weather {
             weather.soil[cell] = weather.soil_before(cell);
         }
         weather
+    }
+
+    /// Brings what only shifts the balance of the weather, how warm the planet
+    /// is, how much warmer its upper air and how deep its air, `seconds` of
+    /// the way to that of `to`, at the pace that the air warms
+    /// ([`Climate::warming_days`]). The winds, clouds and storms go on. What
+    /// else differs in `to` is left: it makes another weather.
+    pub fn drift_towards(&mut self, to: &Planet, seconds: f64) {
+        let part = 1.0 - (-seconds / (self.climate.warming_days * DAY)).exp();
+        let toward = |now: f64, to: f64| {
+            let next = now + (to - now) * part;
+            if (to - next).abs() <= 1.0e-6 * to.abs() {
+                to
+            } else {
+                next
+            }
+        };
+        self.planet.warmest = toward(self.planet.warmest, to.warmest);
+        self.planet.warmer = toward(self.planet.warmer, to.warmer);
+        let air = toward(self.planet.air, to.air);
+        if air == self.planet.air {
+            return;
+        }
+        self.planet.air = air;
+        // The upper air takes what is more or less, as far as it can.
+        let least = physics::THIN * air;
+        for (cell, ground) in self.air.iter_mut().zip(&self.heights) {
+            let low = cell.thick[0].min((air - ground - least).max(least));
+            let high = (air - ground - low).max(least);
+            for (layer, thick) in [low, high].into_iter().enumerate() {
+                cell.flow[layer] = scale(cell.flow[layer], thick / cell.thick[layer]);
+                cell.thick[layer] = thick;
+            }
+        }
     }
 
     /// The thinnest that a layer is on its own, m.
@@ -321,9 +362,11 @@ impl Weather {
             &mut self.air,
         );
         let (radius, days) = (self.planet.radius, self.climate.storm_days);
+        let waves = waves(&self.planet, &self.climate);
         // Clouds are in the lower air.
-        self.stirred
-            .step(radius, days, seconds, |cell| self.air[cell].wind(0));
+        self.stirred.step(radius, (days, waves), seconds, |cell| {
+            self.air[cell].wind(0)
+        });
     }
 
     /// How the wind has stirred the patterns of the clouds that are finer than a

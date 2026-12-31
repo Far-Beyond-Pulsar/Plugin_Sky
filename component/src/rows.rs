@@ -47,7 +47,8 @@ pub struct AtmosphereSourceRow {
     #[gpu]
     pub night: [f32; 16],
     /// The aerial perspective density less one, its start distance in km,
-    /// whether the clouds keep their own wind (a `u32`), then padding.
+    /// whether the clouds keep their own wind and the space it is in (`u32`s;
+    /// the join writes the space).
     #[gpu]
     pub air: [f32; 4],
     /// The sun (a `u32`: `row + 1`, `0` = brightest), then how the night sky

@@ -222,6 +222,8 @@ fn storage(gpu: &Gpu, label: &str, bytes: &[u8]) -> wgpu::Buffer {
 struct Eye {
     at_km: Vec3,
     axes: Mat3,
+    /// The coordinate-space slot it is in; none: it sees them all.
+    space: Option<u32>,
 }
 
 impl Eye {
@@ -235,6 +237,14 @@ impl Eye {
         Self {
             at_km,
             axes: Mat3::from_cols(right, right.cross(forward), -forward),
+            space: None,
+        }
+    }
+
+    fn in_space(self, slot: u32) -> Self {
+        Self {
+            space: Some(slot),
+            ..self
         }
     }
 }
@@ -262,6 +272,18 @@ fn frame_of(
     sun: Vec3,
     ground_km: Option<f64>,
 ) -> Vec<Vec3> {
+    flight(gpu, rows, &[eye], sun, ground_km).remove(0)
+}
+
+/// [`frame_of`] from the first of `eyes`, then one frame from each of the
+/// others, as a camera that never stands still gets them.
+fn flight(
+    gpu: &Gpu,
+    rows: &[AtmosphereRow],
+    eyes: &[Eye],
+    sun: Vec3,
+    ground_km: Option<f64>,
+) -> Vec<Vec<Vec3>> {
     let row = rows[0];
     let mut lights = DirectionalLights::zeroed();
     lights.lights[0] = DirectionalLight {
@@ -271,14 +293,18 @@ fn frame_of(
     };
     lights.lights[0].set_light_row(None);
     lights.count = [1, 0, 0, 0];
-    let mut camera = GpuCameraUniforms::zeroed();
-    camera.view = Mat4::from_mat3(eye.axes.transpose()).to_cols_array();
-    let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(FOV, 1.0, 0.1);
-    camera.proj = proj.to_cols_array();
-    let view_proj = proj * Mat4::from_cols_array(&camera.view);
-    camera.view_proj = view_proj.to_cols_array();
-    camera.inv_view_proj = view_proj.inverse().to_cols_array();
-    camera.position_near = (eye.at_km * 1000.0).extend(0.1).to_array();
+    let camera_at = |eye: Eye| {
+        let mut camera = GpuCameraUniforms::zeroed();
+        camera.view = Mat4::from_mat3(eye.axes.transpose()).to_cols_array();
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(FOV, 1.0, 0.1);
+        camera.proj = proj.to_cols_array();
+        let view_proj = proj * Mat4::from_cols_array(&camera.view);
+        camera.view_proj = view_proj.to_cols_array();
+        camera.inv_view_proj = view_proj.inverse().to_cols_array();
+        camera.position_near = (eye.at_km * 1000.0).extend(0.1).to_array();
+        camera.with_coordinate_space(eye.space)
+    };
+    let camera = camera_at(eyes[0]);
 
     let atmospheres = storage(gpu, "atmospheres", bytemuck::cast_slice(rows));
     let directional = storage(gpu, "directional", bytemuck::bytes_of(&lights));
@@ -330,7 +356,8 @@ fn frame_of(
     )
     .create_view(&Default::default());
     if let Some(radius) = ground_km {
-        draw_ground(gpu, &depth, eye, radius);
+        assert_eq!(eyes.len(), 1, "the ground is drawn once");
+        draw_ground(gpu, &depth, eyes[0], radius);
     }
 
     sky_texture::set_requested(0, Some(row.sky_texture_source));
@@ -338,7 +365,12 @@ fn frame_of(
         Some(_) => gpu.cloudy.borrow_mut(),
         None => gpu.graph.borrow_mut(),
     };
-    let mut draw = || {
+    let mut draw = |eye: Option<&Eye>| {
+        if let Some(eye) = eye {
+            input.camera_data = camera_at(*eye);
+            let cameras = [input.camera_data; 2];
+            input.camera = storage(gpu, "cameras", bytemuck::cast_slice(&cameras));
+        }
         if let Some(column) = graph.host(SCENE_COLOR) {
             graph.set_view(column, &color_view);
         }
@@ -363,7 +395,7 @@ fn frame_of(
             })
     };
     let start = std::time::Instant::now();
-    let mut last = draw();
+    let mut last = draw(None);
     let mut still = 0;
     let hold = if ground_km.is_some() { 24 } else { 8 };
     while still < hold {
@@ -372,7 +404,7 @@ fn frame_of(
             "the picture never settled"
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
-        let next = draw();
+        let next = draw(None);
         still = if (ground_km.is_some() || next == last) && ready(&next) {
             still + 1
         } else {
@@ -380,8 +412,10 @@ fn frame_of(
         };
         last = next;
     }
+    let mut pictures = vec![last];
+    pictures.extend(eyes[1..].iter().map(|eye| draw(Some(eye))));
     sky_texture::set_requested(0, None);
-    last
+    pictures
 }
 
 /// The depth of a ball of `radius` km around the world's origin, as `eye`
@@ -767,6 +801,7 @@ fn a_turned_sky_carries_its_stars_its_shooting_stars_and_its_panorama() {
                 let back = Eye {
                     at_km: at,
                     axes: world_from_sky.transpose() * look.axes,
+                    space: None,
                 };
                 let expected = picture(gpu, row, back, sun);
                 let light = mean(&expected);
@@ -1077,5 +1112,163 @@ fn clouds_from_high_up_cover_every_pixel() {
             comb < 0.004,
             "{up_km} km up: {comb} from one row to the next"
         );
+    }
+}
+
+/// A view has the sky of the space it is in and no other's: not the air of the
+/// world from inside a portal's space, nor the other way round. One that sees
+/// every space has both.
+#[test]
+fn a_view_has_the_sky_of_its_space() {
+    let Some(guard) = gpu() else { return };
+    let gpu = guard.as_ref().unwrap();
+    let eye = Eye::looking(Vec3::new(0.0, 0.0, 200.0), Vec3::Z);
+    let sun = Vec3::new(1.0, 0.4, -0.3);
+    let mut home = neighbour(Vec3::new(-20.0, 8.0, 340.0), 14.0, 12.0);
+    home.rayleigh_scattering = AtmosphereRow::earth().rayleigh_scattering;
+    let other = AtmosphereRow {
+        space: 3,
+        ..neighbour(Vec3::new(20.0, -6.0, 330.0), 12.0, 9.0)
+    };
+    let world = picture(gpu, home, eye, sun);
+    let portal = picture(gpu, other, eye, sun);
+    assert!(mean(&world) > 0.01 && mean(&portal) > 0.01, "both in view");
+    for rows in [[home, other], [other, home]] {
+        for (slot, alone) in [(0, &world), (3, &portal)] {
+            let seen = picture_of(gpu, &rows, eye.in_space(slot), sun);
+            let (worst, mean) = apart(alone, &seen);
+            assert!(worst < 0.002, "space {slot}: {worst} apart, mean {mean}");
+        }
+        let both = picture_of(gpu, &rows, eye, sun);
+        assert!(apart(&world, &both).0 > 0.05 && apart(&portal, &both).0 > 0.05);
+    }
+}
+
+/// A camera below the planet's ground, in a valley or a cave, sees the sky it
+/// would see from the ground over it: the same light up and under the horizon,
+/// and no sun or stars through the ground.
+#[test]
+fn a_camera_below_the_ground_sees_the_sky_of_the_ground() {
+    let Some(guard) = gpu() else { return };
+    let gpu = guard.as_ref().unwrap();
+    let row = stars(AtmosphereRow::earth());
+    let low = |degrees: f32| {
+        let e = degrees.to_radians();
+        Vec3::new(e.cos(), e.sin(), 0.0)
+    };
+    let mut faults = Vec::new();
+    // By day, at dusk with the sun in view, and at night with the sun under
+    // the ground in the middle of the picture.
+    for (sun, look) in [
+        (HIGH_SUN, Vec3::X),
+        (HIGH_SUN, Vec3::Y),
+        (HIGH_SUN, low(-60.0)),
+        (low(3.0), low(3.0)),
+        (low(-12.0), low(-12.0)),
+        (low(-12.0), Vec3::Y),
+    ] {
+        let on_it = picture(gpu, row, Eye::looking(Vec3::ZERO, look), sun);
+        for depth_km in [0.02, 0.4, 4.0, 11.0] {
+            let below = picture(gpu, row, Eye::looking(Vec3::Y * -depth_km, look), sun);
+            let (worst, mean) = apart(&on_it, &below);
+            // The light at the horizon changes with every metre of height at
+            // dusk, and the planet's radius in floats has steps of half a metre.
+            let off = on_it
+                .iter()
+                .zip(&below)
+                .filter(|(a, b)| {
+                    let allowed = 0.03 * a.max_element() + 0.01 * mean;
+                    !b.is_finite() || (**a - **b).abs().max_element() > allowed
+                })
+                .count();
+            println!("{depth_km} km below, sun {sun}, towards {look}: worst {worst}, mean {mean}, {off} pixels off");
+            if off > SIDE as usize {
+                faults.push((depth_km, sun, look, off));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "not the ground's sky: {faults:?}");
+}
+
+/// How much two pictures differ, on average over the pixels.
+fn moved(a: &[Vec3], b: &[Vec3]) -> f32 {
+    let differences = a.iter().zip(b).map(|(a, b)| (*a - *b).abs().max_element());
+    differences.sum::<f32>() / a.len() as f32
+}
+
+/// From orbit down to the ground the sky never jumps, and no frame of the way
+/// shows an earlier one's sky: not where the eye comes into the air, nor
+/// anywhere else. It is the sky of the planet that is flown to, wherever it
+/// stands in the world and however it is turned, with another one near.
+#[test]
+fn a_flight_from_orbit_to_the_ground_shows_the_planets_own_sky_without_a_jump() {
+    let Some(guard) = gpu() else { return };
+    let gpu = guard.as_ref().unwrap();
+    const EARTH_KM: f64 = 6360.0;
+    const ORBIT_KM: f64 = 400.0;
+    const STEPS: u32 = 96;
+    let mut earth = AtmosphereRow::earth().around_planet([0.0; 3], EARTH_KM * 1e3);
+    earth.night_sky_enabled = 0;
+    let air_km = f64::from(earth.top_radius - earth.bottom_radius);
+    let height = |step: u32| ORBIT_KM * (0.02 / ORBIT_KM).powf(f64::from(step) / f64::from(STEPS));
+    assert!(height(1) > air_km && height(STEPS) < 0.03);
+    // The horizon stays in the middle of the picture, the sun to the right.
+    let eye = |turn: Mat3, centre_km: Vec3, height: f64| {
+        let dip = (EARTH_KM / (EARTH_KM + height)).acos() as f32;
+        let mut eye = Eye::looking(
+            turn * Vec3::Y * (EARTH_KM + height) as f32 + centre_km,
+            Vec3::new(0.0, -dip.sin(), -dip.cos()),
+        );
+        eye.axes = turn * eye.axes;
+        eye
+    };
+    let sun = Vec3::new(0.8, 0.5, -0.6);
+    let fly = |rows: &[AtmosphereRow], turn: Mat3, centre_km: Vec3| {
+        let eyes: Vec<_> = (0..=STEPS)
+            .map(|step| eye(turn, centre_km, height(step)))
+            .collect();
+        flight(gpu, rows, &eyes, turn * sun, None)
+    };
+    let shown = fly(&[earth], Mat3::IDENTITY, Vec3::ZERO);
+    assert!(mean(&shown[STEPS as usize]) > 0.5, "the ground has a day");
+    let moves: Vec<f32> = shown
+        .windows(2)
+        .map(|two| moved(&two[0], &two[1]))
+        .collect();
+    for (step, near) in moves.windows(3).enumerate() {
+        assert!(
+            near[1] < 1.2 * near[0].max(near[2]) + 5e-4,
+            "at {} km the picture moves by {near:?}",
+            height(step as u32 + 1)
+        );
+    }
+    // A step of a metre into the air: marched above it, from the maps below.
+    let eyes = [0.0005, -0.0005].map(|up| eye(Mat3::IDENTITY, Vec3::ZERO, air_km + up));
+    let edge = flight(gpu, &[earth], &eyes, sun, None);
+    let step = moved(&edge[0], &edge[1]);
+    assert!(step < 0.003, "{step} apart at the top of the air");
+    for step in (0..=STEPS).step_by(16) {
+        let at = eye(Mat3::IDENTITY, Vec3::ZERO, height(step));
+        let (worst, _) = apart(&picture(gpu, earth, at, sun), &shown[step as usize]);
+        assert!(
+            worst < 0.002,
+            "{} km up, {worst} from the sky there",
+            height(step)
+        );
+    }
+    let turn = Mat3::from_axis_angle(Vec3::new(0.3, -0.5, 0.8).normalize(), 2.0);
+    let centre = Vec3::new(3000.0, -9000.0, 5000.0);
+    let elsewhere =
+        AtmosphereRow { ..earth }.around_planet((centre * 1000.0).to_array(), EARTH_KM * 1e3);
+    let other = neighbour(
+        turn * Vec3::new(2000.0, 9000.0, 14000.0) + centre,
+        3390.0,
+        60.0,
+    );
+    let there = fly(&[elsewhere, other], turn, centre);
+    for (step, (here, there)) in shown.iter().zip(&there).enumerate() {
+        let (worst, _) = apart(here, there);
+        // The eye is a few metres off there: a kilometre has few bits left.
+        assert!(worst < 0.03, "{} km up, {worst} apart", height(step as u32));
     }
 }

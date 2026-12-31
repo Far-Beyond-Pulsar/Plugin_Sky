@@ -254,14 +254,18 @@ fn the_weather_that_a_game_simulates_is_drawn() {
                 .collect()
         };
         [
-            (0, 0.4 + 0.1 * turned as f32, from(turned)),
-            (made, 0.1, from(0.0)),
+            (0, 0.4 + 0.1 * turned as f32, 4.0, from(turned)),
+            (made, 0.1, 6.0, from(0.0)),
         ]
-        .map(|(made, age, from)| weather_sim::Pattern { made, age, from })
+        .map(|(made, age, waves, from)| weather_sim::Pattern {
+            made,
+            age,
+            waves,
+            from,
+        })
     };
     let fine = Fine {
-        waves: 4.0,
-        strength: 0.8,
+        strength: [0.8, 0.7],
         stirred: [&patterns(1, 1.0), &patterns(3, 1.02)],
     };
     let regions = [&regions(0.0)[..], &regions(5.0)];

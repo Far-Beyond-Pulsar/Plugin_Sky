@@ -141,7 +141,7 @@ pub fn same_sky(a: &AtmosphereComponent, b: &AtmosphereComponent) -> bool {
 }
 
 #[pulsar_scenedb::component_methods]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 impl AtmosphereComponent {
     /// Sit on the ground of the object it is on: `sphere` (else flat) of
     /// `planet_radius_m`, with `air` (`Custom`, `None`, `Thin`,

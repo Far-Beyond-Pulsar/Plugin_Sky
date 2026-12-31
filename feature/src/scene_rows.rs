@@ -6,9 +6,12 @@ use crate::flashes::{FlashRow, Flashes};
 use helio_scene_join::{BufferKey, Placement, RowJoin, RowJoinKeys, RowTable};
 
 /// An atmosphere centred on its owner (`rows_atmospheres.wgsl`): reads the owner's
-/// transform without writing positions (the pass rebases the centre).
+/// transform without writing positions (the pass rebases the centre), and the
+/// space it is in, so that a view of another one leaves the sky out.
 const ATMOSPHERE_PLACEMENT: Placement =
-    Placement::new("atmospheres", include_str!("rows_atmospheres.wgsl")).reads_owner();
+    Placement::new("atmospheres", include_str!("rows_atmospheres.wgsl"))
+        .reads_owner()
+        .spaced();
 
 /// Words of the atmosphere row ([`crate::AtmosphereRow`]).
 const ATMOSPHERE_WORDS: u32 = (std::mem::size_of::<crate::AtmosphereRow>() / 4) as u32;
@@ -69,4 +72,17 @@ pub fn scene_rows(
             .packed(SKIES * crate::flashes::MOST as u32),
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The word the placement writes the space to is the row's.
+    #[test]
+    fn the_placement_writes_the_rows_space() {
+        let word = std::mem::offset_of!(crate::AtmosphereRow, space) / 4;
+        let word = format!("const SPACE_WORD: u32 = {word}u;");
+        assert!(ATMOSPHERE_PLACEMENT.wgsl.contains(&word), "{word}");
+    }
 }

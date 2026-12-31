@@ -35,6 +35,8 @@ struct Join {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     join: Box<dyn SceneDerivation>,
+    /// The coordinate-space slot every object is in, as the scene join says it.
+    space: u32,
 }
 
 impl Join {
@@ -65,6 +67,23 @@ impl Join {
                 epoch: mirror.generations().epoch(),
                 row_bytes: 4,
                 content_generation: 0,
+            },
+        );
+        let spaces = wgpu::util::DeviceExt::create_buffer_init(
+            &*self.device,
+            &wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&[self.space; 256]),
+                usage: wgpu::BufferUsages::STORAGE,
+            },
+        );
+        inputs.insert(
+            helio_scene_join::OBJECT_SPACE_KEY,
+            BufferHandle {
+                buffer: spaces,
+                epoch: 0,
+                row_bytes: 4,
+                content_generation: u64::from(self.space) + 1,
             },
         );
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -176,6 +195,7 @@ fn atmospheres_follow_their_owner_and_their_enabled_state() {
 
     engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
     let mut join = Join {
+        space: 0,
         join: engine_backend::scene::environment_join(&device),
         device,
         queue,
@@ -190,6 +210,17 @@ fn atmospheres_follow_their_owner_and_their_enabled_state() {
     let row: AtmosphereRow = join.row(&out, "atmospheres", ground);
     assert_eq!(row.enabled, 1, "ground air placed");
     assert_eq!(row.center, [0.0; 3], "the ground is at the world origin");
+
+    // The space its owner is in, also when that alone changes.
+    assert_eq!(row.space, 0, "the world's");
+    for space in [3, 1] {
+        join.space = space;
+        let out = join.run(&mut scene);
+        for instance in [planet, ground] {
+            let row: AtmosphereRow = join.row(&out, "atmospheres", instance);
+            assert_eq!((row.space, row.enabled), (space, 1));
+        }
+    }
 
     // The air is not a visual of its owner: hiding the owner keeps it.
     scene
@@ -262,6 +293,7 @@ fn the_levels_wind_carries_the_clouds() {
 
     engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
     let mut join = Join {
+        space: 0,
         join: engine_backend::scene::environment_join(&device),
         device,
         queue,
@@ -313,6 +345,7 @@ fn what_the_game_says_of_its_clouds_reaches_the_sky() {
     });
     engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
     let mut join = Join {
+        space: 0,
         join: engine_backend::scene::environment_join(&device),
         device,
         queue,
@@ -367,6 +400,7 @@ fn lightning_reaches_the_sky() {
     let sky = pulsar_world_registry::attach_value(&mut scene.world, object, sky).unwrap();
     engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
     let mut join = Join {
+        space: 0,
         join: engine_backend::scene::environment_join(&device),
         device,
         queue,
@@ -413,6 +447,7 @@ fn a_skys_simulated_weather_reaches_it() {
     });
     engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
     let mut join = Join {
+        space: 0,
         join: engine_backend::scene::environment_join(&device),
         device,
         queue,

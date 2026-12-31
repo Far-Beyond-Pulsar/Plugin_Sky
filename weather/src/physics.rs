@@ -88,6 +88,8 @@ const HELD: usize = 257;
 #[derive(Default)]
 pub(crate) struct Held {
     of: Stream,
+    /// The gravity between the two layers that holds them there.
+    under: f64,
     /// m. Empty where nothing streams.
     pub cells: Vec<f64>,
     /// The most of them, up or down.
@@ -100,10 +102,10 @@ pub(crate) struct Held {
 impl Held {
     /// Up to date with what streams `below`.
     pub(crate) fn follow(&mut self, below: Stream, grid: &Grid, planet: &Planet) {
-        if self.of == below {
+        if self.of == below && self.under == planet.gravity_between() {
             return;
         }
-        self.of = below;
+        (self.of, self.under) = (below, planet.gravity_between());
         let held = below.held(planet);
         let height = |up: &V3| {
             let at = (dot(planet.axis, *up).clamp(-1.0, 1.0) + 1.0) * 0.5 * (HELD - 1) as f64;
@@ -140,6 +142,9 @@ pub enum Source {
 /// What the air carries that makes clouds: water, methane, ammonia, dust.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Substance {
+    /// What a game calls it: `water`, `methane`, `dust`. Empty for one that
+    /// nobody named. The weather does not read it.
+    pub name: String,
     pub source: Source,
     /// The most vapour that the lower air holds where it is warmest, kg/m² (mm
     /// of water). 0 for what is no vapour, like dust.
@@ -163,6 +168,26 @@ pub struct Substance {
     /// other way round, 0 it rises everywhere.
     pub in_belts: f64,
     pub deck: Deck,
+    /// How its rain looks. The weather does not read it.
+    pub drops: Drops,
+}
+
+/// How the drops of a substance look beside those of water.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drops {
+    /// Linear.
+    pub colour: [f64; 3],
+    /// How many times as large, and as fast in the same gravity.
+    pub size: f64,
+    pub speed: f64,
+}
+
+impl Drops {
+    pub const WATER: Self = Self {
+        colour: [1.0; 3],
+        size: 1.0,
+        speed: 1.0,
+    };
 }
 
 /// How high the clouds of a substance are, m.
@@ -194,6 +219,7 @@ impl Substance {
     /// Water as on Earth.
     pub fn water() -> Self {
         Self {
+            name: "water".into(),
             source: Source::Rises(1.4),
             holds: 50.0,
             each_degree: 0.065,
@@ -211,12 +237,14 @@ impl Substance {
                 heap: 1700.0,
                 tower: 7000.0,
             },
+            drops: Drops::WATER,
         }
     }
 
     /// Dust of a dry planet.
     pub fn dust() -> Self {
         Self {
+            name: "dust".into(),
             source: Source::Blown {
                 over: 12.0,
                 lifts: 1.5e-3,
@@ -237,6 +265,7 @@ impl Substance {
                 heap: 1500.0,
                 tower: 0.0,
             },
+            drops: Drops::WATER,
         }
     }
 

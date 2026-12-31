@@ -16,10 +16,12 @@ use sky_component::{
 /// begins.
 const WEATHER: System = System::new("pulsar.sky.weather", weather::step)
     .after(&[COMPONENTS])
-    .while_editing(weather::is_coming);
+    .while_editing(weather::is_at_work);
 /// Carries the clouds on, after the scripts changed them.
-const CLOUDS: System =
-    System::new("pulsar.sky.clouds", clouds::step).after(&[COMPONENTS, "pulsar.sky.weather"]);
+/// In a level that is edited they go on only by the preview clock.
+const CLOUDS: System = System::new("pulsar.sky.clouds", clouds::step)
+    .after(&[COMPONENTS, "pulsar.sky.weather"])
+    .while_editing(clouds::is_in_play);
 
 /// Shows the lightning of the weather and tells of it, in the clouds as they are
 /// now.
