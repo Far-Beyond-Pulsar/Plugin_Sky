@@ -571,6 +571,8 @@ impl Seen {
             soaked: near.soaked,
             lies: near.lies,
             runs: self.runs,
+            // Who knows the substances says how they look.
+            drops: Default::default(),
         }
     }
 }
