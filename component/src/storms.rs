@@ -33,6 +33,9 @@ const SHOWER: f64 = 9_000.0;
 const HEAVY: f64 = 20.0;
 /// mm an hour that a country has under storms side by side.
 const FULL: f64 = HEAVY * whole_km2(SHOWER) / EACH_KM2;
+/// A storm is all there where the country's rain is this share over what it takes,
+/// and not yet where it is so much under it.
+const EDGE: f64 = 0.25;
 /// How far its cloud reaches, m.
 const TOWER: f64 = 12_000.0;
 
@@ -65,8 +68,8 @@ pub(crate) struct Storm {
     pub number: i64,
     /// From the planet's centre.
     pub up: DVec3,
-    /// It is there where the weather has more than this of what storms side by
-    /// side would, 0 to 1.
+    /// It is there where the weather has about more than this of what storms side by
+    /// side would, 0 to 1 ([`EDGE`]).
     chance: f64,
     /// How strong it is now, where 1 is the mean of all.
     strong: f64,
@@ -76,10 +79,20 @@ impl Storm {
     /// How strong it is where the country round it has so many times what storms
     /// side by side would: most such storms are not there where that is little.
     pub fn of(&self, country: f64) -> f64 {
-        if self.chance >= country {
+        // It grows as the country's rain does, and does not stand there at once.
+        let most = country * (1.0 + EDGE);
+        if self.chance >= most {
             return 0.0;
         }
-        self.strong * country.max(1.0)
+        let there = ((most - self.chance) / (2.0 * EDGE * country)).min(1.0);
+        // The mean of `there` over all chances, so that the country has its rain.
+        let past = (most - 1.0).max(0.0);
+        let mean = if country * (1.0 - EDGE) < 1.0 {
+            country - past * past / (4.0 * EDGE * country)
+        } else {
+            1.0
+        };
+        self.strong * there * country / mean
     }
 }
 
@@ -292,6 +305,32 @@ mod tests {
             println!("{country} mm/h: {share} dry, {most} at most");
             assert!(country > 0.2 || share > 0.8, "{share} dry");
             assert!(most > 25.0, "{most} at most");
+        }
+    }
+
+    /// A storm comes as the country's rain grows, and never stands there at once.
+    #[test]
+    fn a_storm_grows_with_the_rain_of_its_country() {
+        let storm = |chance| Storm {
+            cube: I64Vec3::ZERO,
+            number: 0,
+            up: DVec3::Y,
+            chance,
+            strong: 1.0,
+        };
+        let countries = || (0..4_000).map(|i| f64::from(i) * 0.001);
+        for chance in [0.05, 0.3, 0.7, 0.99] {
+            let strong: Vec<f64> = countries().map(|c| storm(chance).of(c)).collect();
+            for (at, two) in strong.windows(2).enumerate() {
+                let grows = 0.001 * (1.5 + (1.0 + EDGE).powi(2) / (2.0 * EDGE * chance));
+                assert!((two[1] - two[0]).abs() < grows, "{chance} at {at}: {two:?}");
+            }
+        }
+        // All chances together give the country its rain.
+        for country in [0.1, 0.5, 0.79, 0.9, 1.0, 1.2, 1.32, 1.34, 3.0] {
+            let all = (0..10_000).map(|i| storm((f64::from(i) + 0.5) * 1.0e-4).of(country));
+            let mean = all.sum::<f64>() * 1.0e-4;
+            assert!((mean / country - 1.0).abs() < 1.0e-3, "{mean} of {country}");
         }
     }
 

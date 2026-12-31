@@ -472,6 +472,12 @@ impl Frames {
         self.place(eye, [0.0; 2]);
     }
 
+    /// Turns the eye to look up by `pitch` radians for the next frame.
+    pub fn turn_to(&mut self, pitch: f32) {
+        self.view.pitch = pitch;
+        self.shake([0.0; 2]);
+    }
+
     /// Moves the next frame's picture by `jitter` pixels (y down), as the
     /// frame's own jitter does.
     pub fn shake(&mut self, jitter: [f32; 2]) {

@@ -97,7 +97,8 @@ are 10% to 22% off. Rain, what a game takes from the clouds and the weather it a
 Clouds have no favourite size: their variance falls with the wave number as k^(-5/3), from storms to single heaps. So
 `patterned` in `cloud_planet_weather.wgsl` lays a pattern between the weather's systems and the mesoscale's cells, and
 takes its strength from that law and the two sizes, not from a setting. What it gives one place it takes from another:
-a region keeps the mean cover that the weather gave it. `feature/tests/cloud_weather_gpu.rs` holds what a game knows of
+a region keeps the mean cover that the weather gave it. Each pattern keeps the size it was made with, so when a game
+changes its climate the clouds go over into the new sizes without a jump. `feature/tests/cloud_weather_gpu.rs` holds what a game knows of
 it to what is drawn.
 
 ## Storms and lightning
@@ -107,7 +108,7 @@ The simulated weather says how much of a country's rain falls as showers and how
 of the clouds. Nothing is kept or sent, so all players and the server have the same ones.
 
 - **The rain**: a shower under each, and the rest of the country's rain under all its clouds. The country's mean stays what
-  the weather has.
+  the weather has. A storm grows as that rain does: it does not stand there at once.
 - **The cloud**: a tower for each, a row among the clouds' changes (`CloudStateRow::tall`), which fills the sky up to the
   layer's top. The game finds the same one (`helio_pass_sky::changes::raised`).
 
