@@ -77,6 +77,11 @@ pub enum SubstanceSource {
 #[derive(PartialEq)]
 #[serde(default)]
 pub struct ClimateSubstance {
+    /// What a game asks for it by: `water`, `acid`. One without a name is
+    /// `substance` and its place in the list.
+    #[property]
+    #[serde(default)]
+    pub name: String,
     #[property]
     pub source: SubstanceSource,
     /// Days in which it fills dry air, in a wind of 10 m/s. For what rises.
@@ -149,6 +154,7 @@ impl ClimateSubstance {
             Source::Blown { over, lifts } => (SubstanceSource::Blown, 2.0, over, lifts),
         };
         Self {
+            name: substance.name.clone(),
             source,
             rises_in_days: rises as f32,
             lifts_over_m_s: over as f32,
@@ -173,6 +179,7 @@ impl ClimateSubstance {
     fn substance(&self) -> Substance {
         let m = |km: f32| f64::from(km) * 1000.0;
         Substance {
+            name: self.name.clone(),
             source: match self.source {
                 SubstanceSource::Rises => Source::Rises(self.rises_in_days.into()),
                 SubstanceSource::Blown => Source::Blown {
