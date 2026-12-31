@@ -27,6 +27,7 @@ use helio_pass_sky::weather_map::{Faces, Fine, Region, WeatherMap, shown};
 use helio_pass_sky::{AtmosphereRow, MORE_DECKS};
 use parking_lot::{Condvar, Mutex};
 use pulsar_class::replication::has_authority;
+use pulsar_component_lifecycle::PreviewClock;
 use pulsar_component_lifecycle::SessionScope;
 use pulsar_scene_model::attachments;
 use pulsar_scene_model::hierarchy_transform::world_transform_of;
@@ -933,9 +934,20 @@ pub fn step(ctx: &mut SystemContext<'_>) {
     go_on(ctx.world, scope, f64::from(ctx.delta_seconds));
 }
 
-fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
+/// Whether the weather has work in a level that is edited: its first is not
+/// ready, or it has run by the preview clock and is to go back once that stops.
+pub fn is_at_work(world: &World) -> bool {
+    let mut skies = world.query::<&WeatherInPlay>();
+    skies.any(|(_, weather)| weather.waits || weather.plays)
+}
+
+fn go_on(world: &mut World, scope: &mut SessionScope, frame: f64) {
     let plays = scope.kind().is_playing();
-    let seconds = if plays { seconds } else { 0.0 };
+    // In a level that is edited it goes on while somebody previews it.
+    let preview = scope.resource::<PreviewClock>().filter(|_| !plays);
+    let runs = plays || preview.is_some();
+    let speed_up = preview.map_or(1.0, |preview| f64::from(preview.speed));
+    let seconds = if runs { frame * speed_up } else { 0.0 };
     let had: Vec<Entity> = world
         .query::<&WeatherInPlay>()
         .map(|(sky, _)| sky)
@@ -1009,7 +1021,7 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
                 asked: asked.clone(),
                 day: asked.day(sun),
                 speed,
-                plays,
+                plays: runs,
                 now: 0.0,
                 wanted: kept.as_ref().map_or(0.0, |kept| kept.now),
                 runs: 0.0,
@@ -1037,10 +1049,15 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
         };
         weather.day = match (day, &weather.day) {
             // In the editor it is set, and does not go.
-            (Some(day), Some(was)) if plays => Some(day.after(was)),
+            (Some(day), Some(was)) if runs => Some(day.after(was)),
             (day, _) => day,
         };
         weather.wait(comes && weather.is_new);
+        if weather.plays && !runs {
+            // The preview stopped: back to what a game begins with.
+            weather.begin(asked.clone(), None);
+            (weather.wanted, weather.now) = (0.0, 0.0);
+        }
         if weather.asked != asked {
             let same_planet = match (&weather.asked.under, &asked.under) {
                 (Some(was), Some(is)) => is.is_ground_of(was),
@@ -1048,7 +1065,7 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
             };
             if weather.is_new && !same_planet && weather.asked.goes_on(&asked) {
                 weather.begin_over(asked);
-            } else if plays && weather.asked.goes_on(&asked) {
+            } else if runs && weather.asked.goes_on(&asked) {
                 if let Some(inbox) = shared.skies.lock().get_mut(&sky.bits()) {
                     inbox.asked = asked.clone();
                 }
@@ -1061,13 +1078,13 @@ fn go_on(world: &mut World, scope: &mut SessionScope, seconds: f64) {
         if follows {
             weather.follow();
         }
-        (weather.speed, weather.plays) = (speed, plays);
+        (weather.speed, weather.plays) = (speed, runs);
         weather.online.age += seconds;
         let was = weather.now;
         let other = weather.go_on(seconds * speed, follows);
         let went = (weather.now - was).max(0.0);
         weather.runs = if seconds > 0.0 {
-            (went / seconds) as f32
+            (went / frame) as f32
         } else {
             0.0
         };
@@ -1869,6 +1886,27 @@ mod tests {
             weather.asked.planet.planet.warmest
         };
         assert_eq!(warmest(&player, there), warmest(&server, sky));
+    }
+
+    #[test]
+    fn a_previewed_weather_runs_and_goes_back() {
+        let ((mut world, sky), mut editor) = (level(), scope(SessionKind::Editor));
+        until(&mut world, &mut editor, 0.05, |world| is_there(world, sky));
+        go_on(&mut world, &mut editor, 0.05);
+        assert_eq!(now(&world, sky), 0.0);
+        assert!(!is_at_work(&world));
+
+        editor.insert_resource(PreviewClock { speed: 60.0 });
+        until(&mut world, &mut editor, 0.05, |world| {
+            now(world, sky) > 3000.0
+        });
+        assert!(is_at_work(&world));
+
+        editor.remove_resource::<PreviewClock>();
+        until(&mut world, &mut editor, 0.05, |world| {
+            is_there(world, sky) && !is_at_work(world)
+        });
+        assert_eq!(now(&world, sky), 0.0);
     }
 
     #[test]
