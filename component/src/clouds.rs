@@ -28,6 +28,7 @@ use pulsar_scenedb::{Entity, World, component_methods};
 use pulsar_world_registry::SystemContext;
 
 use crate::AtmosphereComponent;
+use crate::climate::{self, ClimateComponent};
 use crate::storms::Storms;
 use crate::weather::{Seen, WeatherInPlay};
 
@@ -409,6 +410,38 @@ pub fn rain(world: &World, place: DVec3) -> f64 {
     sky.rain * past.clamp(0.0, 1.0)
 }
 
+/// What rains on a place, each substance that does by its name, in metres a
+/// second. A sky without a simulated weather rains `water`. A substance
+/// without a name is `substance` and its place in the climate's list.
+pub fn rain_by_substance(world: &World, place: DVec3) -> Vec<(String, f64)> {
+    let all = rain(world, place);
+    if all <= 0.0 {
+        return Vec::new();
+    }
+    let Some(sky) = Sky::over(world, place) else {
+        return Vec::new();
+    };
+    let Some(weather) = &sky.weather else {
+        return vec![("water".into(), all)];
+    };
+    let shares = weather.shares(sky.point(place).normalize());
+    let climate = climate::beside(world, sky.instance)
+        .map_or_else(weather_sim::World::earth, ClimateComponent::world)
+        .climate;
+    let falls = climate.substances.iter().zip(shares).enumerate();
+    falls
+        .filter(|(_, (_, share))| *share > 0.0)
+        .map(|(at, (substance, share))| {
+            let name = if substance.name.is_empty() {
+                format!("substance {}", at + 1)
+            } else {
+                substance.name.clone()
+            };
+            (name, all * share)
+        })
+        .collect()
+}
+
 /// The simulated weather at each of `places`, for `pulsar_air`.
 pub fn weather_at(world: &World, places: &[DVec3], into: &mut Vec<Option<Weather>>) {
     let skies: Vec<_> = Sky::all(world).collect();
@@ -634,6 +667,33 @@ impl AtmosphereComponent {
     fn rain_at(world: &World, entity: Entity, point: Vec3) -> Result<f64, String> {
         asked(world, entity, point)?;
         Ok(rain(world, point.as_dvec3()) * 3600.0 * 1000.0)
+    }
+
+    /// How much of the substance called `substance` rains on `point` now, in
+    /// millimetres an hour: `water`, `methane`, `acid`, or what the climate
+    /// calls one of its own.
+    #[world_method(pure, category = "Clouds")]
+    fn rain_of(
+        world: &World,
+        entity: Entity,
+        point: Vec3,
+        substance: String,
+    ) -> Result<f64, String> {
+        asked(world, entity, point)?;
+        let falls = rain_by_substance(world, point.as_dvec3());
+        let of = falls
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(&substance));
+        Ok(of.map(|(_, rain)| rain).sum::<f64>() * 3600.0 * 1000.0)
+    }
+
+    /// The name of what rains most on `point` now. Empty where nothing rains.
+    #[world_method(pure, category = "Clouds")]
+    fn falling(world: &World, entity: Entity, point: Vec3) -> Result<String, String> {
+        asked(world, entity, point)?;
+        let falls = rain_by_substance(world, point.as_dvec3());
+        let most = falls.into_iter().max_by(|a, b| a.1.total_cmp(&b.1));
+        Ok(most.map_or_else(String::new, |(name, _)| name))
     }
 
     /// Takes up to `litres` out of the clouds `radius` metres around the place

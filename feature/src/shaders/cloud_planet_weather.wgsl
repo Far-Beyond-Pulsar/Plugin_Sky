@@ -418,11 +418,13 @@ fn told_weather(cells: vec2<u32>, face: u32, uv: vec2<f32>) -> Region {
     let head = weather_cells[cells.x];
     let shown = bitcast<vec4<f32>>(weather_cells[cells.x + 1u]);
     let shows = mix(shown.xy, shown.zw, later);
-    let waves = bitcast<f32>(head.x);
+    let waves = bitcast<vec2<f32>>(head.xw);
+    let parts = shows * shows;
+    let mean_waves = dot(parts, waves) / max(parts.x + parts.y, 1e-6);
     // Two patterns, one coming as the other goes. One wind stirs all decks.
-    var pattern = Pattern(0.0, length(shows), frame.params.bottom_radius / max(waves, 1e-3));
-    if shows.x > 0.0 { pattern.value += shows.x * pattern_at(normalize(origin_a), waves, head.y); }
-    if shows.y > 0.0 { pattern.value += shows.y * pattern_at(normalize(origin_b), waves, head.z); }
+    var pattern = Pattern(0.0, length(shows), frame.params.bottom_radius / max(mean_waves, 1e-3));
+    if shows.x > 0.0 { pattern.value += shows.x * pattern_at(normalize(origin_a), waves.x, head.y); }
+    if shows.y > 0.0 { pattern.value += shows.y * pattern_at(normalize(origin_b), waves.y, head.z); }
     let cirrus = clamp(clamp(sum.amounts.w, 0.0, 1.0) * (1.0 + WEATHER_STREAKS * pattern.value), 0.0, 1.0);
     pattern.value /= max(pattern.shows, 1e-3);
     let anomalies = WEATHER_MOST * tanh(sum.amounts.xyz * WEATHER_ANOMALY / WEATHER_MOST);

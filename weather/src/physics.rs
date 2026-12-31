@@ -142,6 +142,9 @@ pub enum Source {
 /// What the air carries that makes clouds: water, methane, ammonia, dust.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Substance {
+    /// What a game calls it: `water`, `methane`, `dust`. Empty for one that
+    /// nobody named. The weather does not read it.
+    pub name: String,
     pub source: Source,
     /// The most vapour that the lower air holds where it is warmest, kg/m² (mm
     /// of water). 0 for what is no vapour, like dust.
@@ -196,6 +199,7 @@ impl Substance {
     /// Water as on Earth.
     pub fn water() -> Self {
         Self {
+            name: "water".into(),
             source: Source::Rises(1.4),
             holds: 50.0,
             each_degree: 0.065,
@@ -219,6 +223,7 @@ impl Substance {
     /// Dust of a dry planet.
     pub fn dust() -> Self {
         Self {
+            name: "dust".into(),
             source: Source::Blown {
                 over: 12.0,
                 lifts: 1.5e-3,

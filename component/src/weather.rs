@@ -17,7 +17,7 @@ mod online;
 pub use kept::before_save;
 pub use online::{hear, news};
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -30,6 +30,8 @@ use pulsar_class::replication::has_authority;
 use pulsar_component_lifecycle::PreviewClock;
 use pulsar_component_lifecycle::SessionScope;
 use pulsar_scene_model::attachments;
+use pulsar_scene_model::hierarchy_transform::world_transform_of;
+use pulsar_scene_model::object_ref::NamedObject;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::SystemContext;
 use weather_sim::{
@@ -210,6 +212,8 @@ struct Near {
     wind: Vec3,
     /// kg/m² an hour that fall as rain or snow. Dust that settles is no rain.
     wet: f32,
+    /// How much of that each substance of the climate brings.
+    falls: [f32; SUBSTANCES],
     /// How much of it storms bring, each a shower.
     showers: f32,
     /// Flashes of lightning an hour over each km².
@@ -243,8 +247,10 @@ impl Near {
             ..Self::default()
         };
         let (mut wet, mut showers, mut freezes) = (0.0, 0.0, 0.0);
-        for (substance, deck) in weather.climate.substances.iter().zip(&sky.decks) {
+        let substances = weather.climate.substances.iter().zip(&sky.decks);
+        for (at, (substance, deck)) in substances.enumerate() {
             if let Source::Rises(_) = substance.source {
+                near.falls[at] = deck.falls as f32;
                 wet += deck.falls;
                 showers += deck.falls * deck.showers;
                 freezes += deck.falls * substance.freezes;
@@ -276,6 +282,7 @@ impl Near {
             swings: self.swings * part,
             wind: self.wind * part,
             wet: self.wet * part,
+            falls: self.falls.map(|falls| falls * part),
             showers: self.showers * part,
             flashes: self.flashes * part,
             // What rains more has more to say on it.
@@ -304,6 +311,9 @@ impl Near {
             all.swings += near.swings;
             all.wind += near.wind;
             all.wet += near.wet;
+            for (all, near) in all.falls.iter_mut().zip(near.falls) {
+                *all += near;
+            }
             all.showers += near.showers;
             all.flashes += near.flashes;
             all.freezes += near.freezes;
@@ -326,6 +336,8 @@ impl Near {
 
 /// The weather at one time.
 struct Moment {
+    /// How much of the clouds' finer patterns there is.
+    room: f32,
     /// Seconds since it began.
     at: f64,
     regions: Vec<Region>,
@@ -364,6 +376,7 @@ impl Moment {
             }
         };
         Self {
+            room: room as f32,
             at: weather.seconds,
             regions: skies.iter().enumerate().map(region).collect(),
             patterns: weather.patterns().clone(),
@@ -478,6 +491,16 @@ impl Seen {
             .into_iter()
             .map(|(cell, part)| part * (at(from, cell) * (1.0 - later) + at(to, cell) * later))
             .sum()
+    }
+
+    /// How much of what falls towards `up` each substance of the climate
+    /// brings, in their order: shares that add to 1, or all 0 where the
+    /// weather has nothing falling.
+    pub fn shares(&self, up: DVec3) -> [f64; SUBSTANCES] {
+        let falls: [f64; SUBSTANCES] =
+            std::array::from_fn(|at| self.country(up, |near| near.falls[at]));
+        let all: f64 = falls.iter().sum();
+        falls.map(|falls| if all > 0.0 { falls / all } else { 0.0 })
     }
 
     /// What the clouds are made from ([`helio_pass_sky::weather::over`]).
@@ -695,9 +718,7 @@ fn run(shared: &Shared, ctx: &TaskContext) {
         weather.step(seconds);
         let from = std::mem::replace(last, Arc::new(Moment::of(weather, asked.room, asked.decks)));
         let fine = Fine {
-            // From one low to the next there are two of them.
-            waves: (2.0 * weather.planet.radius / weather.climate.storm_size) as f32,
-            strength: asked.room as f32,
+            strength: [from.room, last.room],
             stirred: [&from.patterns, &last.patterns],
         };
         let regions = [&from.regions[..], &last.regions[..]];
@@ -716,12 +737,29 @@ fn run(shared: &Shared, ctx: &TaskContext) {
     }
 }
 
+/// The direction from the `middle` of the planet of `sky` to the star that its
+/// climate names. None without one.
+fn sun_of(
+    world: &World,
+    sky: Entity,
+    middle: Option<DVec3>,
+    star: &mut NamedObject,
+    seconds: f32,
+) -> Option<[f64; 3]> {
+    let name = &climate::beside(world, sky)?.star;
+    let object = star.find(world, name, seconds)?;
+    let place = DVec3::from_array(world_transform_of(world, object)?.position);
+    (place - middle?).try_normalize().map(|to| to.to_array())
+}
+
 /// The weather of a session's skies. Its `Drop` joins the thread.
 struct Service {
     shared: Arc<Shared>,
     thread: Option<ServiceHandle<()>>,
     /// What is under the skies.
     planets: Planets,
+    /// The stars that their climates name, by sky.
+    stars: HashMap<Entity, NamedObject>,
 }
 
 impl Service {
@@ -743,6 +781,7 @@ impl Service {
         Self {
             shared,
             thread,
+            stars: HashMap::new(),
             planets: Planets::default(),
         }
     }
@@ -923,7 +962,10 @@ fn go_on(world: &mut World, scope: &mut SessionScope, frame: f64) {
     }
     profiling::profile_scope!("Weather::Frame");
     let Service {
-        shared, planets, ..
+        shared,
+        planets,
+        stars,
+        ..
     } = scope.get_or_insert_with(Service::start);
     let shared = shared.clone();
     planets.look(world);
@@ -945,15 +987,19 @@ fn go_on(world: &mut World, scope: &mut SessionScope, frame: f64) {
         return;
     }
     let follows = plays && !has_authority(world);
-    let sun = pulsar_air::sun::toward(world).map(|sun| sun.as_dvec3().to_array());
+    let level_sun = pulsar_air::sun::toward(world).map(|sun| sun.as_dvec3().to_array());
+    stars.retain(|of, _| asked.iter().any(|(sky, _)| sky == of));
     for (sky, (mut asked, speed)) in asked {
-        let below = world
+        let around = world
             .get::<AtmosphereComponent>(sky)
             .map(|of| of.to_row())
-            .and_then(|row| Some((clouds::middle(world, sky, &row)?, row.bottom_radius)))
-            .map_or(Below::Nothing, |(middle, radius)| {
-                planets.under(middle, f64::from(radius) * 1000.0)
-            });
+            .and_then(|row| Some((clouds::middle(world, sky, &row)?, row.bottom_radius)));
+        let below = around.map_or(Below::Nothing, |(middle, radius)| {
+            planets.under(middle, f64::from(radius) * 1000.0)
+        });
+        let star = stars.entry(sky).or_default();
+        let middle = around.map(|(middle, _)| middle);
+        let sun = sun_of(world, sky, middle, star, seconds as f32).or(level_sun);
         let comes = matches!(below, Below::Coming);
         if let Below::Planet(under) = below {
             asked.under = Some(under);
@@ -1468,6 +1514,70 @@ mod tests {
         assert!(off(&edited, &covers(&world)) < 0.01);
     }
 
+    /// The climate of a game that runs changes, and its weather goes over into the new one: from
+    /// frame to frame nothing changes faster than it does by itself.
+    #[test]
+    fn another_climate_comes_without_a_jump() {
+        let ((mut world, sky), mut session) = (level(), scope(SessionKind::Headless));
+        let ((mut same, sky_same), mut other) = (level(), scope(SessionKind::Headless));
+        until(&mut world, &mut session, 0.0, |world| is_there(world, sky));
+        until(&mut same, &mut other, 0.0, |world| {
+            is_there(world, sky_same)
+        });
+        // What is shown: clouds, rain (mm an hour), wind (m/s) and warmth (K).
+        let shown = |world: &World| -> Vec<[f32; 4]> {
+            let mut near = Vec::new();
+            clouds::weather_at(world, &places(), &mut near);
+            let near = near.into_iter().map(|near| near.expect("weather"));
+            near.map(|n| {
+                let falls = (n.rain + n.snow) * 3.6e6;
+                [n.cover, falls, n.wind.length(), n.warmth]
+            })
+            .collect()
+        };
+        // The most that a frame of 20 seconds changed at any place, over `hours`.
+        let most = |world: &mut World, session: &mut SessionScope, sky, hours: f64| {
+            let (mut most, mut was) = ([0.0f32; 4], shown(world));
+            let ends = now(world, sky) + hours * 3600.0;
+            while now(world, sky) < ends {
+                let before = now(world, sky);
+                until(world, session, 0.02, |world| now(world, sky) > before);
+                let is = shown(world);
+                for (is, was) in is.iter().zip(&was) {
+                    for (most, (is, was)) in most.iter_mut().zip(is.iter().zip(was)) {
+                        *most = most.max((is - was).abs());
+                    }
+                }
+                was = is;
+            }
+            most
+        };
+        let before = most(&mut world, &mut session, sky, 3.0);
+        let then = now(&world, sky);
+        until(&mut same, &mut other, 0.05, |world| {
+            now(world, sky_same) > then
+        });
+        {
+            let mut sky = world.get_mut::<AtmosphereComponent>(sky).unwrap();
+            sky.cloud_storminess = 0.0;
+            sky.cloud_circulation = 0.0;
+            sky.cloud_synoptic_km *= 0.6;
+        }
+        let changed = most(&mut world, &mut session, sky, 1.0);
+        assert!(is_there(&world, sky), "it did not begin again");
+        let after = most(&mut same, &mut other, sky_same, 1.0);
+        let mut by_itself: [f32; 4] = std::array::from_fn(|i| before[i].max(after[i]));
+        // Few places have a storm in that time. The heaviest there is comes and goes
+        // by this much rain in 20 seconds (`storms`).
+        by_itself[1] = by_itself[1].max(1.6);
+        println!("{changed:?} a frame, {by_itself:?} by itself");
+        for (changed, by_itself) in changed.iter().zip(by_itself) {
+            assert!(*changed < 2.0 * by_itself, "{changed} after {by_itself}");
+        }
+        let off = off(&covers(&world), &covers(&same));
+        assert!(off > 0.01, "{off}: another climate has other weather");
+    }
+
     /// Without clouds nothing rains, but the wind blows, it is warmer at one place
     /// than at another, and what the wind lifts is in the air.
     #[test]
@@ -1797,6 +1907,63 @@ mod tests {
             is_there(world, sky) && !is_at_work(world)
         });
         assert_eq!(now(&world, sky), 0.0);
+    }
+
+    #[test]
+    fn a_planet_has_noon_towards_its_star() {
+        use pulsar_scene_model::{Name, Transform};
+
+        let (mut world, sky) = level();
+        let owner = attachments::owner_of(&world, sky).unwrap();
+        let climate = world.spawn();
+        let named = ClimateComponent {
+            star: "Sun".into(),
+            ..ClimateComponent::default()
+        };
+        world.insert(climate, attachments::ComponentOwner::new(owner, true));
+        world.insert(climate, named);
+        world.insert(owner, attachments::ComponentAttachments(vec![sky, climate]));
+        let mut star = NamedObject::default();
+        let mut toward =
+            |world: &World, x: f64| sun_of(world, sky, Some(DVec3::X * x), &mut star, 1.0);
+        // No object has the name, so the level's sun tells the hour.
+        assert_eq!(toward(&world, 100.0), None);
+        let object = world.spawn();
+        world.insert(object, Name("Sun".into()));
+        world.insert(object, Transform::default());
+        // Planets on opposite sides of it.
+        assert_eq!(toward(&world, 100.0), Some([-1.0, 0.0, 0.0]));
+        assert_eq!(toward(&world, -100.0), Some([1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn what_rains_is_told_by_its_substance() {
+        let ((mut world, sky), mut session) = (level(), scope(SessionKind::Editor));
+        let owner = attachments::owner_of(&world, sky).unwrap();
+        // Earth with an ocean of two things that rain alike.
+        let mut custom = ClimateComponent {
+            kind: crate::ClimateKind::Custom,
+            ..ClimateComponent::default()
+        };
+        let mut brine = custom.substances[0].clone();
+        brine.name = "brine".into();
+        custom.substances.push(brine);
+        custom.substances[0].name = String::new();
+        let climate = world.spawn();
+        world.insert(climate, attachments::ComponentOwner::new(owner, true));
+        world.insert(climate, custom);
+        world.insert(owner, attachments::ComponentAttachments(vec![sky, climate]));
+        until(&mut world, &mut session, 0.0, |world| is_there(world, sky));
+        let mut named = std::collections::BTreeSet::new();
+        for place in places() {
+            let all = clouds::rain(&world, place);
+            let each = clouds::rain_by_substance(&world, place);
+            let sum: f64 = each.iter().map(|(_, rain)| rain).sum();
+            assert!((sum - all).abs() <= 1e-6 * all, "{sum} of {all}");
+            named.extend(each.into_iter().map(|(name, _)| name));
+        }
+        let named: Vec<&str> = named.iter().map(String::as_str).collect();
+        assert_eq!(named, ["brine", "substance 1"]);
     }
 
     #[test]
