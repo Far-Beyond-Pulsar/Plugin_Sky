@@ -140,13 +140,13 @@ fn own_air(uv: vec2<f32>, d: vec3<f32>, limit: f32) -> Scattering {
         out.transmittance = vec3<f32>(aerial.a);
         return out;
     }
-    let r = length(eye);
+    let r = length(sky_eye(frame.params, eye));
     let angles = sky_view_direction_angles(frame, d);
     out.radiance = textureSampleLevel(sky_view_lut, lut_sampler,
         sky_view_uv(frame.params, r, angles.x, angles.y), 0.0).rgb;
     out.transmittance = vec3<f32>(0.0);
-    if ray_sphere(eye, d, frame.params.bottom_radius).x < 0.0 {
-        out.transmittance = transmittance(r, dot(eye / r, d));
+    if !sky_meets_ground(frame.params.bottom_radius, eye, d) {
+        out.transmittance = transmittance(r, dot(normalize(eye), d));
     }
     return out;
 }
@@ -675,7 +675,7 @@ fn composite(in: VertexOut) -> vec4<f32> {
     let eye = frame.eye.xyz;
     let altitude = (length(eye) - frame.params.bottom_radius) / max(frame.params.top_radius - frame.params.bottom_radius, 1e-3);
     let darkness = max(layers.night.x, smoothstep(0.15, 0.45, altitude));
-    if ray_sphere(eye, d, frame.params.bottom_radius).x < 0.0 {
+    if !sky_meets_ground(frame.params.bottom_radius, eye, d) {
         // Backdrop panorama under the air, the emitter disks and the stars.
         let through = air.transmittance;
         let dims = textureDimensions(depth_texture);
@@ -973,7 +973,7 @@ fn shell(in: ShellOut, grey: bool) -> Scattering {
     var own = march_air(medium, eye.w, shell_transmittance_lut, shell_multi_scattering_lut, eye.xyz, d, pixel.distance);
     if grey { own.transmittance = vec3<f32>(dot(own.transmittance, vec3<f32>(1.0 / 3.0))); }
     let to_ground = pixel.distance >= NO_GEOMETRY;
-    let near = sky_segment(frame.params, frame.eye.xyz, d, to_ground);
+    let near = sky_segment(frame.params, sky_eye(frame.params, frame.eye.xyz), d, to_ground);
     let far = sky_segment(medium, eye.xyz, d, to_ground);
     if near.y <= near.x || near.x > far.x { return own; }
     let uv = in.position.xy / vec2<f32>(textureDimensions(depth_texture));

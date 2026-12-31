@@ -163,7 +163,9 @@ pub struct AtmosphereRow {
     /// Non-zero: the clouds keep `cloud_wind`. Zero: the level's wind, where
     /// there is one, carries them.
     pub cloud_own_wind: u32,
-    pub aerial_pad2: f32,
+    /// The coordinate-space slot it is in, 0 the world: a view that is in
+    /// another space has not this sky (`helio_camera_sees_space`).
+    pub space: u32,
     /// One-based scene light-list row (`row + 1`) of the directional light
     /// this atmosphere uses as its sky/cloud sun (`0` = brightest default).
     pub sun_light: u32,

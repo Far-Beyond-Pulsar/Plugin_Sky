@@ -222,6 +222,8 @@ fn storage(gpu: &Gpu, label: &str, bytes: &[u8]) -> wgpu::Buffer {
 struct Eye {
     at_km: Vec3,
     axes: Mat3,
+    /// The coordinate-space slot it is in; none: it sees them all.
+    space: Option<u32>,
 }
 
 impl Eye {
@@ -235,6 +237,14 @@ impl Eye {
         Self {
             at_km,
             axes: Mat3::from_cols(right, right.cross(forward), -forward),
+            space: None,
+        }
+    }
+
+    fn in_space(self, slot: u32) -> Self {
+        Self {
+            space: Some(slot),
+            ..self
         }
     }
 }
@@ -279,6 +289,7 @@ fn frame_of(
     camera.view_proj = view_proj.to_cols_array();
     camera.inv_view_proj = view_proj.inverse().to_cols_array();
     camera.position_near = (eye.at_km * 1000.0).extend(0.1).to_array();
+    let camera = camera.with_coordinate_space(eye.space);
 
     let atmospheres = storage(gpu, "atmospheres", bytemuck::cast_slice(rows));
     let directional = storage(gpu, "directional", bytemuck::bytes_of(&lights));
@@ -1078,4 +1089,78 @@ fn clouds_from_high_up_cover_every_pixel() {
             "{up_km} km up: {comb} from one row to the next"
         );
     }
+}
+
+/// A view has the sky of the space it is in and no other's: not the air of the
+/// world from inside a portal's space, nor the other way round. One that sees
+/// every space has both.
+#[test]
+fn a_view_has_the_sky_of_its_space() {
+    let Some(guard) = gpu() else { return };
+    let gpu = guard.as_ref().unwrap();
+    let eye = Eye::looking(Vec3::new(0.0, 0.0, 200.0), Vec3::Z);
+    let sun = Vec3::new(1.0, 0.4, -0.3);
+    let mut home = neighbour(Vec3::new(-20.0, 8.0, 340.0), 14.0, 12.0);
+    home.rayleigh_scattering = AtmosphereRow::earth().rayleigh_scattering;
+    let other = AtmosphereRow {
+        space: 3,
+        ..neighbour(Vec3::new(20.0, -6.0, 330.0), 12.0, 9.0)
+    };
+    let world = picture(gpu, home, eye, sun);
+    let portal = picture(gpu, other, eye, sun);
+    assert!(mean(&world) > 0.01 && mean(&portal) > 0.01, "both in view");
+    for rows in [[home, other], [other, home]] {
+        for (slot, alone) in [(0, &world), (3, &portal)] {
+            let seen = picture_of(gpu, &rows, eye.in_space(slot), sun);
+            let (worst, mean) = apart(alone, &seen);
+            assert!(worst < 0.002, "space {slot}: {worst} apart, mean {mean}");
+        }
+        let both = picture_of(gpu, &rows, eye, sun);
+        assert!(apart(&world, &both).0 > 0.05 && apart(&portal, &both).0 > 0.05);
+    }
+}
+
+/// A camera below the planet's ground, in a valley or a cave, sees the sky it
+/// would see from the ground over it: the same light up and under the horizon,
+/// and no sun or stars through the ground.
+#[test]
+fn a_camera_below_the_ground_sees_the_sky_of_the_ground() {
+    let Some(guard) = gpu() else { return };
+    let gpu = guard.as_ref().unwrap();
+    let row = stars(AtmosphereRow::earth());
+    let low = |degrees: f32| {
+        let e = degrees.to_radians();
+        Vec3::new(e.cos(), e.sin(), 0.0)
+    };
+    let mut faults = Vec::new();
+    // By day, at dusk with the sun in view, and at night with the sun under
+    // the ground in the middle of the picture.
+    for (sun, look) in [
+        (HIGH_SUN, Vec3::X),
+        (HIGH_SUN, Vec3::Y),
+        (HIGH_SUN, low(-60.0)),
+        (low(3.0), low(3.0)),
+        (low(-12.0), low(-12.0)),
+        (low(-12.0), Vec3::Y),
+    ] {
+        let on_it = picture(gpu, row, Eye::looking(Vec3::Y * 0.004, look), sun);
+        for depth_km in [0.02, 0.4, 4.0, 11.0] {
+            let below = picture(gpu, row, Eye::looking(Vec3::Y * -depth_km, look), sun);
+            let (worst, mean) = apart(&on_it, &below);
+            // Of a pixel at the horizon, which moves by the eye's metres.
+            let off = on_it
+                .iter()
+                .zip(&below)
+                .filter(|(a, b)| {
+                    !b.is_finite()
+                        || (**a - **b).abs().max_element() > 0.03 * a.max_element().max(0.02)
+                })
+                .count();
+            println!("{depth_km} km below, sun {sun}, towards {look}: worst {worst}, mean {mean}, {off} pixels off");
+            if off > 2 * SIDE as usize {
+                faults.push((depth_km, sun, look, off));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "not the ground's sky: {faults:?}");
 }

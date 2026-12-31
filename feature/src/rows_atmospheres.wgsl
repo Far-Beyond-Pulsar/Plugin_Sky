@@ -1,6 +1,8 @@
 // Atmosphere rows' placement (`helio_scene_join::Placement`): a planet placed
-// at its owner is centred on the owner's position.
+// at its owner is centred on the owner's position. Every one says which
+// coordinate space its owner is in.
 const PLACEMENT_CENTER: u32 = 1u;
+const SPACE_WORD: u32 = 115u; // `AtmosphereRow::space`
 
 // Planet centres are world anchors (an atmosphere row's `center`), which the
 // pass rebases: the owner's world position is added to the row's own centre
@@ -13,4 +15,5 @@ fn placement_write(row: u32, output: u32) {
         rows_out[output + 1u] = bitcast<u32>(bitcast<f32>(sources[source + 1u]) + center.y);
         rows_out[output + 2u] = bitcast<u32>(bitcast<f32>(sources[source + 2u]) + center.z);
     }
+    rows_out[output + SPACE_WORD] = owner_space(row);
 }

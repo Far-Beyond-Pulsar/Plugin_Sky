@@ -56,6 +56,7 @@ fn medium_extinction(x: vec3<f32>) -> f32 {
 fn shell_met(ray: SceneRay, inner: f32, outer: f32, end: f32, most: f32, seed: u32) -> f32 {
     let far = ray_sphere(ray.origin, ray.dir, outer);
     if far.y <= 0.0 { return -1.0; }
+    if length(ray.origin) <= clouds.planet_radius && dot(ray.origin, ray.dir) < 0.0 { return -1.0; }
     let ground = ray_sphere(ray.origin, ray.dir, clouds.planet_radius);
     let stop = min(min(far.y, end), select(end, ground.x, ground.x > 0.0));
     let start = max(far.x, 0.0);

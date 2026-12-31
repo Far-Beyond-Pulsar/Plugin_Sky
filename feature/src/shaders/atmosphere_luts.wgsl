@@ -75,8 +75,11 @@ var<workgroup> chosen: array<u32, SKY_AIRS>;
 // The first row that brings a night sky.
 var<workgroup> first_night: atomic<u32>;
 
+// An atmosphere the view is to have: one of a space it is not in it has not,
+// nor its night sky.
 fn row_is_enabled(i: u32) -> bool {
     return atmospheres[i].medium.enabled != 0u
+        && helio_camera_sees_space(cameras[0], atmospheres[i].layers.space)
         && atmospheres[i].medium.top_radius > atmospheres[i].medium.bottom_radius
         && atmospheres[i].medium.bottom_radius > 0.0;
 }
@@ -645,7 +648,7 @@ fn sky_along(o: vec3<f32>, d: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
 fn sky_view_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     if !atmosphere_active() || any(vec2<f32>(id.xy) >= SKY_VIEW_SIZE) { return; }
     let p = frame.params;
-    let eye = frame.eye.xyz;
+    let eye = sky_eye(p, frame.eye.xyz);
     let r = length(eye);
     let uv = (vec2<f32>(id.xy) + 0.5) / SKY_VIEW_SIZE;
     let angles = sky_view_angles(p, r, uv);
@@ -695,7 +698,7 @@ fn aerial_kernel(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation
     let camera = cameras[0];
     let uv = (vec2<f32>(id.xy) + 0.5) / AERIAL_SLICES;
     let d = normalize(sky_view_ray(camera.view, camera.proj, vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0)));
-    let eye = frame.eye.xyz;
+    let eye = sky_eye(frame.params, frame.eye.xyz);
     let range = frame.sun_illuminance.w;
     // Geometry the volume is sampled for may lie below the analytic ground.
     let segment = sky_segment(frame.params, eye, d, false);
@@ -752,7 +755,7 @@ fn aerial_kernel(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation
 var<workgroup> partial: array<array<vec3<f32>, 9>, 64>;
 
 fn sky_radiance(d: vec3<f32>) -> vec3<f32> {
-    let r = length(frame.eye.xyz);
+    let r = length(sky_eye(frame.params, frame.eye.xyz));
     let angles = sky_view_direction_angles(frame, d);
     let uv = sky_view_uv(frame.params, r, angles.x, angles.y);
     return textureSampleLevel(sky_view_lut, lut_sampler, uv, 0.0).rgb;

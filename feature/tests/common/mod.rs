@@ -320,6 +320,8 @@ pub struct Frames {
     target: wgpu::TextureView,
     depth: wgpu::TextureView,
     view: View,
+    /// The scene's light, before the sky draws over it.
+    pub scene: [f32; 3],
     /// Draws the planet's ground into the depth, where the test has one.
     ground: Option<(wgpu::RenderPipeline, wgpu::BindGroup)>,
     atmospheres: wgpu::Buffer,
@@ -399,6 +401,7 @@ impl Frames {
             target: texture(TARGET),
             depth: texture(wgpu::TextureFormat::Depth32Float),
             view,
+            scene: [0.0; 3],
             ground: None,
             atmospheres: storage(gpu, "atmospheres", bytemuck::bytes_of(&row)),
             directional: storage(gpu, "directional", bytemuck::bytes_of(&lights)),
@@ -630,13 +633,17 @@ impl Frames {
             .gpu
             .device
             .create_command_encoder(&Default::default());
+        let [r, g, b] = self.scene.map(f64::from);
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Unlit scene"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &self.target,
                 resolve_target: None,
                 depth_slice: None,
-                ops: Default::default(),
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 0.0 }),
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             ..Default::default()
         });
