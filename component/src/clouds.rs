@@ -19,7 +19,7 @@ use helio_pass_sky::changes::{self, CloudState, CloudStateRow};
 use helio_pass_sky::weather::{self, Carried};
 use helio_pass_sky::{AtmosphereRow, MORE_DECKS, placement};
 use pulsar_air::clouds::Clouds;
-use pulsar_air::weather::Weather;
+use pulsar_air::weather::{Drops, Weather};
 use pulsar_class::replication::has_authority;
 use pulsar_component_lifecycle::{ActorCx, WorldActor};
 use pulsar_scene_model::attachments;
@@ -442,26 +442,75 @@ pub fn rain_by_substance(world: &World, place: DVec3) -> Vec<(String, f64)> {
         .collect()
 }
 
+/// What the drops of each substance of the sky `instance` look like.
+fn looks(world: &World, instance: Entity) -> Vec<Drops> {
+    let climate = climate::beside(world, instance)
+        .map_or_else(weather_sim::World::earth, ClimateComponent::world)
+        .climate;
+    let looks = climate.substances.iter().map(|substance| {
+        let drops = substance.drops;
+        Drops {
+            colour: Vec3::from_array(drops.colour.map(|v| v as f32)),
+            size: drops.size as f32,
+            speed: drops.speed as f32,
+        }
+    });
+    looks.collect()
+}
+
+/// The drops of a rain in which each substance has its `shares`.
+fn mixed(looks: &[Drops], shares: &[f64]) -> Drops {
+    let mut all = 0.0;
+    let mut sum = Drops {
+        colour: Vec3::ZERO,
+        size: 0.0,
+        speed: 0.0,
+    };
+    for (look, share) in looks.iter().zip(shares) {
+        let share = *share as f32;
+        all += share;
+        sum.colour += look.colour * share;
+        sum.size += look.size * share;
+        sum.speed += look.speed * share;
+    }
+    if all <= 0.0 {
+        return looks.first().copied().unwrap_or_default();
+    }
+    Drops {
+        colour: sum.colour / all,
+        size: sum.size / all,
+        speed: sum.speed / all,
+    }
+}
+
 /// The simulated weather at each of `places`, for `pulsar_air`.
 pub fn weather_at(world: &World, places: &[DVec3], into: &mut Vec<Option<Weather>>) {
-    let skies: Vec<_> = Sky::all(world).collect();
+    let skies: Vec<_> = Sky::all(world)
+        .map(|sky| {
+            let looks = looks(world, sky.instance);
+            (sky, looks)
+        })
+        .collect();
     // Before a game is played nothing carried the clouds or changed them.
     let none = CloudsInPlay::default();
     into.extend(places.iter().map(|place| {
-        let nearest = |a: &&Sky, b: &&Sky| {
-            let away = |sky: &Sky| sky.height(*place).abs();
-            away(a).total_cmp(&away(b))
-        };
-        let sky = skies.iter().min_by(nearest)?;
+        let away = |sky: &Sky| sky.height(*place).abs();
+        let nearest =
+            |a: &&(Sky, Vec<Drops>), b: &&(Sky, Vec<Drops>)| away(&a.0).total_cmp(&away(&b.0));
+        let (sky, looks) = skies.iter().min_by(nearest)?;
         let weather = sky.weather.as_ref()?;
         let up = sky.point(*place).normalize();
+        let drops = mixed(looks, &weather.shares(up));
         if !sky.has_clouds() {
-            return Some(weather.near(up, sky.height(*place), None, None));
+            let mut near = weather.near(up, sky.height(*place), None, None);
+            near.drops = drops;
+            return Some(near);
         }
         let clouds = world.get::<CloudsInPlay>(sky.instance).unwrap_or(&none);
         let (cover, whole, storms) = sky.with_storms(clouds, *place);
         let covers = Some((cover, whole.around));
         let mut near = weather.near(up, sky.height(*place), covers, storms);
+        near.drops = drops;
         if !sky.is_under(*place) {
             (near.rain, near.snow, near.cover) = (0.0, 0.0, 0.0);
         }
@@ -881,6 +930,22 @@ mod tests {
                 cover(*a).total_cmp(&cover(*b))
             })
             .unwrap()
+    }
+
+    #[test]
+    fn a_rain_of_two_looks_as_both_do_by_their_shares() {
+        let water = Drops::default();
+        let slow = Drops {
+            colour: Vec3::ZERO,
+            size: 3.0,
+            speed: 0.5,
+        };
+        assert_eq!(mixed(&[water, slow], &[0.0, 1.0]), slow);
+        let half = mixed(&[water, slow], &[0.5, 0.5]);
+        assert_eq!((half.size, half.speed), (2.0, 0.75));
+        assert_eq!(half.colour, Vec3::splat(0.5));
+        // Where nothing falls it is the first's.
+        assert_eq!(mixed(&[slow, water], &[0.0, 0.0]), slow);
     }
 
     #[test]

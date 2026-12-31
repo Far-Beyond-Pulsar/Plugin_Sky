@@ -168,6 +168,26 @@ pub struct Substance {
     /// other way round, 0 it rises everywhere.
     pub in_belts: f64,
     pub deck: Deck,
+    /// How its rain looks. The weather does not read it.
+    pub drops: Drops,
+}
+
+/// How the drops of a substance look beside those of water.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drops {
+    /// Linear.
+    pub colour: [f64; 3],
+    /// How many times as large, and as fast in the same gravity.
+    pub size: f64,
+    pub speed: f64,
+}
+
+impl Drops {
+    pub const WATER: Self = Self {
+        colour: [1.0; 3],
+        size: 1.0,
+        speed: 1.0,
+    };
 }
 
 /// How high the clouds of a substance are, m.
@@ -217,6 +237,7 @@ impl Substance {
                 heap: 1700.0,
                 tower: 7000.0,
             },
+            drops: Drops::WATER,
         }
     }
 
@@ -244,6 +265,7 @@ impl Substance {
                 heap: 1500.0,
                 tower: 0.0,
             },
+            drops: Drops::WATER,
         }
     }
 

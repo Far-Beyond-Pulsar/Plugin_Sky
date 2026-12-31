@@ -2,7 +2,7 @@
 //! where the model has only one layer for what is many, what makes that layer
 //! behave alike.
 
-use crate::physics::{Climate, Deck, Ground, Source, Stream, Substance, Sun};
+use crate::physics::{Climate, Deck, Drops, Ground, Source, Stream, Substance, Sun};
 use crate::weather::Planet;
 
 /// A planet, its weather and what is under it where nobody says otherwise.
@@ -119,6 +119,13 @@ impl World {
                         heap: 5000.0,
                         tower: 15_000.0,
                     },
+                    // Titan's thick air and weak pull let large drops down
+                    // slowly (Lorenz 1993).
+                    drops: Drops {
+                        colour: [0.8, 0.9, 1.0],
+                        size: 1.8,
+                        speed: 0.45,
+                    },
                 }],
                 storm_size: 2.5e6,
                 storm_push: 2.0e-5,
@@ -183,6 +190,10 @@ impl World {
                         heap: 6000.0,
                         tower: 0.0,
                     },
+                    drops: Drops {
+                        colour: [1.0, 0.82, 0.3],
+                        ..Drops::WATER
+                    },
                 }],
                 storm_size: 6.0e6,
                 storm_push: 1.0e-4,
@@ -201,7 +212,8 @@ impl World {
                    heat: f64,
                    hides: f64,
                    in_belts: f64,
-                   base: f64| {
+                   base: f64,
+                   colour: [f64; 3]| {
             Substance {
                 name: name.into(),
                 source: Source::Rises(6.0),
@@ -220,6 +232,10 @@ impl World {
                     sheet: 4000.0,
                     heap: 8000.0,
                     tower: 20_000.0,
+                },
+                drops: Drops {
+                    colour,
+                    ..Drops::WATER
                 },
             }
         };
@@ -252,7 +268,16 @@ impl World {
                 colder: 0.001,
                 // Ammonia, ammonium hydrosulphide and water, from the top.
                 substances: vec![
-                    ice("ammonia", 4.0, 0.12, 1.4e6, 0.05, -0.6, 45_000.0),
+                    ice(
+                        "ammonia",
+                        4.0,
+                        0.12,
+                        1.4e6,
+                        0.05,
+                        -0.6,
+                        45_000.0,
+                        [0.95, 0.95, 0.85],
+                    ),
                     ice(
                         "ammonium hydrosulphide",
                         6.0,
@@ -261,8 +286,9 @@ impl World {
                         0.1,
                         0.0,
                         20_000.0,
+                        [1.0, 0.8, 0.55],
                     ),
-                    ice("water", 60.0, 0.065, 2.5e6, 0.5, 0.6, 0.0),
+                    ice("water", 60.0, 0.065, 2.5e6, 0.5, 0.6, 0.0, [1.0; 3]),
                 ],
                 storm_size: 1.4e7,
                 storm_push: 1.2e-4,
