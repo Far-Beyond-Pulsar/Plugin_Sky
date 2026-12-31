@@ -92,7 +92,8 @@ struct SkyLayers {
     aerial_start_km: f32,
     // The clouds keep their own wind (`cloud_wind_of`).
     cloud_own_wind: u32,
-    aerial_pad2: f32,
+    // The coordinate-space slot it is in (0: the world).
+    space: u32,
     // One-based scene light-list row (`row + 1`) of the sky's sun (`0` = brightest default).
     sun_light: u32,
     // How the night sky (stars, shooting stars, panorama) is turned in the
@@ -423,3 +424,21 @@ fn cloud_deck_wisps(deck: CloudDeck) -> f32 {
 // layer: seen from above, a volume lying along it shows as rows of the same
 // clouds, and one of few cells as a weave over their tops.
 const CLOUD_TURN: mat3x3<f32> = CLOUD_MESO_TURN_B;
+
+// A camera below the planet's ground, in a deep valley or a cave, sees the sky
+// as from the ground over it: from under the sphere no ray meets the ground,
+// and the sky under the horizon would be what lies behind the planet. A few
+// steps of a float over the sphere, so that the point is outside it.
+fn sky_eye(p: SkyMedium, eye: vec3<f32>) -> vec3<f32> {
+    let r = length(eye);
+    let ground = p.bottom_radius * (1.0 + 4e-7);
+    if r >= ground || r <= 0.0 { return eye; }
+    return eye * (ground / r);
+}
+
+// Whether the planet's ground of radius `ground` lies on the ray from `o`
+// along `d`: for a point below it (`sky_eye`), under its level.
+fn sky_meets_ground(ground: f32, o: vec3<f32>, d: vec3<f32>) -> bool {
+    if length(o) <= ground { return dot(o, d) < 0.0; }
+    return ray_sphere(o, d, ground).x > 0.0;
+}

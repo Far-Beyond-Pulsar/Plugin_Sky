@@ -587,8 +587,7 @@ fn cloud_layer_segment(c: CloudLayerParams, o: vec3<f32>, d: vec3<f32>) -> vec2<
     let inner = ray_sphere(o, d, c.inner);
     let r = length(o);
     if r < c.inner {
-        let ground = ray_sphere(o, d, c.planet_radius);
-        if ground.x > 0.0 { return vec2<f32>(0.0, -1.0); }
+        if sky_meets_ground(c.planet_radius, o, d) { return vec2<f32>(0.0, -1.0); }
         return vec2<f32>(inner.y, outer.y);
     }
     let start = select(0.0, outer.x, r > c.outer);
@@ -602,8 +601,7 @@ fn cirrus_crossing(c: CloudLayerParams, o: vec3<f32>, d: vec3<f32>) -> f32 {
     let sheet = ray_sphere(o, d, c.cirrus_radius);
     if sheet.y <= 0.0 { return -1.0; }
     if length(o) < c.cirrus_radius {
-        let ground = ray_sphere(o, d, c.planet_radius);
-        if ground.x > 0.0 { return -1.0; }
+        if sky_meets_ground(c.planet_radius, o, d) { return -1.0; }
         return sheet.y;
     }
     return sheet.x;
