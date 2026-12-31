@@ -11,7 +11,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use pulsar_class::replication::{MAX_PIECE, has_authority};
 use pulsar_scene_model::attachments;
-use pulsar_scenedb::{Entity, World};
+use pulsar_scenedb::World;
 
 use super::{DAY, WeatherInPlay};
 

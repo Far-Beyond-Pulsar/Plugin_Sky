@@ -12,7 +12,7 @@ use helio_pass_sky::changes;
 use helio_pass_sky::weather::Carried;
 use pulsar_class::replication::has_authority;
 use pulsar_scene_model::attachments;
-use pulsar_scenedb::{Entity, World};
+use pulsar_scenedb::World;
 use pulsar_world_registry::SessionScope;
 
 use super::{Change, CloudsInPlay};
