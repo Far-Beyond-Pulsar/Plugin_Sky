@@ -778,6 +778,7 @@ fn a_turned_sky_carries_its_stars_its_shooting_stars_and_its_panorama() {
                 let back = Eye {
                     at_km: at,
                     axes: world_from_sky.transpose() * look.axes,
+                    space: None,
                 };
                 let expected = picture(gpu, row, back, sun);
                 let light = mean(&expected);
@@ -1143,21 +1144,22 @@ fn a_camera_below_the_ground_sees_the_sky_of_the_ground() {
         (low(-12.0), low(-12.0)),
         (low(-12.0), Vec3::Y),
     ] {
-        let on_it = picture(gpu, row, Eye::looking(Vec3::Y * 0.004, look), sun);
+        let on_it = picture(gpu, row, Eye::looking(Vec3::ZERO, look), sun);
         for depth_km in [0.02, 0.4, 4.0, 11.0] {
             let below = picture(gpu, row, Eye::looking(Vec3::Y * -depth_km, look), sun);
             let (worst, mean) = apart(&on_it, &below);
-            // Of a pixel at the horizon, which moves by the eye's metres.
+            // The light at the horizon changes with every metre of height at
+            // dusk, and the planet's radius in floats has steps of half a metre.
             let off = on_it
                 .iter()
                 .zip(&below)
                 .filter(|(a, b)| {
-                    !b.is_finite()
-                        || (**a - **b).abs().max_element() > 0.03 * a.max_element().max(0.02)
+                    let allowed = 0.03 * a.max_element() + 0.01 * mean;
+                    !b.is_finite() || (**a - **b).abs().max_element() > allowed
                 })
                 .count();
             println!("{depth_km} km below, sun {sun}, towards {look}: worst {worst}, mean {mean}, {off} pixels off");
-            if off > 2 * SIDE as usize {
+            if off > SIDE as usize {
                 faults.push((depth_km, sun, look, off));
             }
         }

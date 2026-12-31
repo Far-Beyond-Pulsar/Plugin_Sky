@@ -212,8 +212,4 @@ fn the_scene_and_a_surface_over_it_have_the_same_air() {
         );
         assert!(worst < 0.01, "{eye_m} m up: {worst} of the scene apart");
     }
-    for eye_m in [200_000.0, 400_000.0, 2_000_000.0] {
-        let (worst, pixels, far) = apart(eye_m, -1.4);
-        println!("SPACE {eye_m} m up: {worst} apart over {pixels} pixels, {far:?} km away");
-    }
 }
