@@ -135,9 +135,18 @@ impl Asked {
         Day::new(&self.planet.planet, &self.planet.climate, sun?)
     }
 
-    /// Whether weather of `other` can go on as this one's.
+    /// Whether weather of `other` can go on as this one's. How warm the planet
+    /// is and how deep its air may differ: it drifts there
+    /// ([`Weather::drift_towards`]).
     fn goes_on(&self, other: &Self) -> bool {
-        self.planet.planet == other.planet.planet
+        let ours = &self.planet.planet;
+        let drifted = weather_sim::Planet {
+            warmest: ours.warmest,
+            warmer: ours.warmer,
+            air: ours.air,
+            ..other.planet.planet.clone()
+        };
+        *ours == drifted
             && self.planet.climate.substances.len() == other.planet.climate.substances.len()
             && self.seed == other.seed
     }
@@ -680,7 +689,9 @@ fn run(shared: &Shared, ctx: &TaskContext) {
         }
         weather.climate = asked.planet.climate;
         weather.day = day;
-        weather.step(weather.longest_step());
+        let seconds = weather.longest_step();
+        weather.drift_towards(&asked.planet.planet, seconds);
+        weather.step(seconds);
         let from = std::mem::replace(last, Arc::new(Moment::of(weather, asked.room, asked.decks)));
         let fine = Fine {
             // From one low to the next there are two of them.
@@ -1594,6 +1605,30 @@ mod tests {
                 assert!(full > clear + 1.0, "deck {deck} of {decks}: {full} {clear}");
             }
         }
+    }
+
+    #[test]
+    fn a_planet_that_warms_during_play_keeps_its_weather() {
+        let (mut world, sky) = level();
+        let mut session = scope(SessionKind::Standalone);
+        let owner = attachments::owner_of(&world, sky).unwrap();
+        let mut custom = ClimateComponent::default();
+        custom.kind = crate::ClimateKind::Custom;
+        let climate = world.spawn();
+        world.insert(climate, attachments::ComponentOwner::new(owner, true));
+        world.insert(climate, custom);
+        world.insert(owner, attachments::ComponentAttachments(vec![sky, climate]));
+        until(&mut world, &mut session, 0.02, |world| {
+            now(world, sky) > 0.0
+        });
+        let before = now(&world, sky);
+        world
+            .get_mut::<ClimateComponent>(climate)
+            .unwrap()
+            .warmest_c += 20.0;
+        go_on(&mut world, &mut session, 0.02);
+        assert!(now(&world, sky) >= before, "it began anew");
+        assert!(is_there(&world, sky));
     }
 
     #[test]
