@@ -12,7 +12,7 @@ use pulsar_scene_model::attachments;
 use pulsar_scenedb::{Entity, World as Level};
 use serde::{Deserialize, Serialize};
 use weather_sim::{
-    Climate, Deck, Ground, Planet, SUBSTANCES, Source, Stream, Substance, Sun, World,
+    Climate, Deck, Drops as Look, Ground, Planet, SUBSTANCES, Source, Stream, Substance, Sun, World,
 };
 
 /// The class's name.
@@ -135,6 +135,15 @@ pub struct ClimateSubstance {
     pub heap_km: f32,
     #[property(min = 0.0, max = 1000.0, step = 0.1)]
     pub tower_km: f32,
+    /// The colour of the drops of its rain (linear), how many times as large
+    /// as water's they are, and how many times as fast they fall in the same
+    /// gravity.
+    #[property]
+    pub drop_colour: [f32; 3],
+    #[property(min = 0.1, max = 10.0, step = 0.1)]
+    pub drop_size: f32,
+    #[property(min = 0.05, max = 10.0, step = 0.05)]
+    pub fall_speed: f32,
 }
 
 /// 0 degrees Celsius.
@@ -173,6 +182,9 @@ impl ClimateSubstance {
             sheet_km: km(deck.sheet),
             heap_km: km(deck.heap),
             tower_km: km(deck.tower),
+            drop_colour: substance.drops.colour.map(|v| v as f32),
+            drop_size: substance.drops.size as f32,
+            fall_speed: substance.drops.speed as f32,
         }
     }
 
@@ -202,6 +214,11 @@ impl ClimateSubstance {
                 sheet: m(self.sheet_km),
                 heap: m(self.heap_km),
                 tower: m(self.tower_km),
+            },
+            drops: Look {
+                colour: self.drop_colour.map(f64::from),
+                size: self.drop_size.into(),
+                speed: self.fall_speed.into(),
             },
         }
     }
