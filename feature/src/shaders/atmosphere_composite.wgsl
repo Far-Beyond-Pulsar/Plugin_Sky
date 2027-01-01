@@ -738,9 +738,7 @@ fn fs_composite_add(in: VertexOut) -> @location(0) vec4<f32> {
 
 // Lightning, over the finished picture (blend `dst + src`): what it lights of the
 // clouds, and its bolt under them.
-const FLASH_WORDS: u32 = 2u;
-// Its light is that of air at 25,000 K.
-const FLASH_COLOUR = vec3<f32>(0.75, 0.84, 1.0);
+const FLASH_WORDS: u32 = 3u;
 // Of its light so much comes out of a cloud, less with each km through it; it is
 // spread over so many km at least.
 const FLASH_THROUGH: f32 = 0.3;
@@ -752,6 +750,7 @@ struct FlashOut {
     @location(0) uv: vec2<f32>,
     // From the eye, km, and the light.
     @location(1) @interpolate(flat) flash: vec4<f32>,
+    @location(2) @interpolate(flat) colour: vec3<f32>,
 }
 
 @vertex
@@ -763,6 +762,7 @@ fn vs_flash(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> F
     out.position = vec4<f32>(select(vec2<f32>(2.0), p * 2.0 - 1.0, row.w > 0.0), 0.0, 1.0);
     out.uv = vec2<f32>(p.x, 1.0 - p.y);
     out.flash = vec4<f32>(row.xyz - frame.eye.xyz, row.w);
+    out.colour = flashes[i * FLASH_WORDS + 2u].xyz;
     return out;
 }
 
@@ -796,7 +796,7 @@ fn fs_flash(in: FlashOut) -> @location(0) vec4<f32> {
     let arrives = in.flash.w * 1e-6 / (away * away + FLASH_WIDE * FLASH_WIDE);
     let leaves = arrives * FLASH_THROUGH * exp(-away / FLASH_REACH) / SKY_PI;
     let air = own_air(in.uv, pixel.direction, front).transmittance;
-    return vec4<f32>(leaves * clouds * FLASH_COLOUR * air, 0.0);
+    return vec4<f32>(leaves * clouds * in.colour * air, 0.0);
 }
 
 // A bolt: a crooked way from the cloud to the ground in so many pieces, and
@@ -820,6 +820,7 @@ struct BoltOut {
     // km from the eye.
     @location(2) away: f32,
     @location(3) radiance: f32,
+    @location(4) @interpolate(flat) colour: vec3<f32>,
 }
 
 // Three numbers of 0 to 1 for `what` of a bolt.
@@ -904,6 +905,7 @@ fn vs_bolt(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Bo
     let clip = ends[end];
     out.position = vec4<f32>(clip.xy + off * 2.0 / size * clip.w, 0.0, clip.w);
     out.across = side * drawn;
+    out.colour = flashes[i * FLASH_WORDS + 2u].xyz;
     out.away = away[end];
     // cd over the m² that one sees of it.
     out.radiance = left * light / (long * 1000.0 * 2.0 * half_width * 1000.0);
@@ -918,7 +920,7 @@ fn fs_bolt(in: BoltOut) -> @location(0) vec4<f32> {
     let clear = 1.0 - clouds_in_front(uv, pixel.direction, in.away).a;
     let air = own_air(uv, pixel.direction, in.away).transmittance;
     let shown = hairline(abs(in.across), in.half_width, 1.0);
-    return vec4<f32>(in.radiance * shown * clear * FLASH_COLOUR * air, 0.0);
+    return vec4<f32>(in.radiance * shown * clear * in.colour * air, 0.0);
 }
 
 struct ShellOut {

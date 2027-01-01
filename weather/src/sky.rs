@@ -201,7 +201,8 @@ impl Weather {
                 let warmer = RISES_WARMER
                     + self.stirs(cell).max(0.0) * self.planet.rises_by(substance, holds);
                 let frees = self.planet.gravity * icy * warmer / warmth.max(1.0);
-                sky.flashes += FLASHES * 1.0e6 * falls * towers * (1.0 - snow) * frees;
+                sky.flashes += substance.lightning.amount.max(0.0)
+                    * (FLASHES * 1.0e6 * falls * towers * (1.0 - snow) * frees);
             }
             sky.decks[i] = Clouds {
                 form,

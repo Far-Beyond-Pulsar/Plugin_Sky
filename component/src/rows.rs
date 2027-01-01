@@ -140,7 +140,7 @@ pub const FLASH_SOURCES_BUFFER: &str = "sky_flash_sources";
 #[repr(C)]
 #[gpu(layout = packed, buffer = "sky_flash_sources")]
 pub struct FlashSource {
-    /// Two flashes each. Their seeds are `u32`s, kept as bits.
+    /// The rows of eight flashes. Their seeds are `u32`s, kept as bits.
     #[gpu]
     pub first: [f32; 16],
     #[gpu]
@@ -149,6 +149,10 @@ pub struct FlashSource {
     pub third: [f32; 16],
     #[gpu]
     pub fourth: [f32; 16],
+    #[gpu]
+    pub fifth: [f32; 16],
+    #[gpu]
+    pub sixth: [f32; 16],
 }
 
 impl FlashSource {

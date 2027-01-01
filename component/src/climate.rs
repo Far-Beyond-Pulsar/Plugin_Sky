@@ -12,7 +12,7 @@ use pulsar_scene_model::attachments;
 use pulsar_scenedb::{Entity, World as Level};
 use serde::{Deserialize, Serialize};
 use weather_sim::{
-    Climate, Deck, Drops as Look, Ground, Planet, SUBSTANCES, Source, Stream, Substance, Sun, World,
+    Climate, Deck, Drops as Look, Ground, Lightning, Planet, SUBSTANCES, Source, Stream, Substance, Sun, World,
 };
 
 /// The class's name.
@@ -144,6 +144,12 @@ pub struct ClimateSubstance {
     pub drop_size: f32,
     #[property(min = 0.05, max = 10.0, step = 0.05)]
     pub fall_speed: f32,
+    /// The colour of its storms' lightning (linear), and how many times as many
+    /// flashes they have as water's. 0 has none.
+    #[property]
+    pub lightning_colour: [f32; 3],
+    #[property(min = 0.0, max = 10.0, step = 0.05)]
+    pub lightning_amount: f32,
 }
 
 /// 0 degrees Celsius.
@@ -185,6 +191,8 @@ impl ClimateSubstance {
             drop_colour: substance.drops.colour.map(|v| v as f32),
             drop_size: substance.drops.size as f32,
             fall_speed: substance.drops.speed as f32,
+            lightning_colour: substance.lightning.colour.map(|v| v as f32),
+            lightning_amount: substance.lightning.amount as f32,
         }
     }
 
@@ -219,6 +227,10 @@ impl ClimateSubstance {
                 colour: self.drop_colour.map(f64::from),
                 size: self.drop_size.into(),
                 speed: self.fall_speed.into(),
+            },
+            lightning: Lightning {
+                colour: self.lightning_colour.map(f64::from),
+                amount: self.lightning_amount.into(),
             },
         }
     }

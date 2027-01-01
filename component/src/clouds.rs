@@ -31,6 +31,7 @@ use crate::AtmosphereComponent;
 use crate::climate::{self, ClimateComponent};
 use crate::storms::Storms;
 use crate::weather::{Seen, WeatherInPlay};
+use weather_sim::Lightning;
 
 /// Seconds between two words on where the clouds are.
 const TOLD_EVERY: f64 = 10.0;
@@ -527,6 +528,36 @@ fn mixed(looks: &[Drops], shares: &[f64]) -> Drops {
         size: sum.size / all,
         speed: sum.speed / all,
     }
+}
+
+/// What the lightning of each substance of the sky `instance` is like.
+pub(crate) fn lightnings(world: &World, instance: Entity) -> Vec<Lightning> {
+    let climate = climate::beside(world, instance)
+        .map_or_else(weather_sim::World::earth, ClimateComponent::world)
+        .climate;
+    let all = climate.substances.iter().map(|substance| substance.lightning);
+    all.collect()
+}
+
+/// The colour of lightning where each substance has its `shares` of the rain.
+/// One that flashes more often counts for more.
+pub(crate) fn lightning_colour(all: &[Lightning], shares: &[f64]) -> [f32; 3] {
+    let (mut sum, mut weights) = ([0.0; 3], 0.0);
+    for (lightning, share) in all.iter().zip(shares) {
+        let weight = share * lightning.amount.max(0.0);
+        weights += weight;
+        for (sum, part) in sum.iter_mut().zip(lightning.colour) {
+            *sum += part * weight;
+        }
+    }
+    let colour = if weights > 0.0 {
+        sum.map(|sum| sum / weights)
+    } else {
+        // The rain here makes none: what flashes is of a storm nearby.
+        let flashes = all.iter().find(|lightning| lightning.amount > 0.0);
+        flashes.unwrap_or(&Lightning::WATER).colour
+    };
+    colour.map(|part| part as f32)
 }
 
 /// The simulated weather at each of `places`, for `pulsar_air`.
@@ -1030,6 +1061,26 @@ mod tests {
         assert_eq!(half.colour, Vec3::splat(0.5));
         // Where nothing falls it is the first's.
         assert_eq!(mixed(&[slow, water], &[0.0, 0.0]), slow);
+    }
+
+    #[test]
+    fn lightning_is_coloured_by_what_flashes_where_it_is() {
+        let water = Lightning::WATER;
+        let red = Lightning {
+            colour: [1.0, 0.0, 0.0],
+            amount: 3.0,
+        };
+        let none = Lightning {
+            amount: 0.0,
+            ..red
+        };
+        assert_eq!(lightning_colour(&[water, red], &[0.0, 1.0]), [1.0, 0.0, 0.0]);
+        // Of equal rain the one that flashes thrice as often weighs so.
+        let [r, g, _] = lightning_colour(&[water, red], &[0.5, 0.5]);
+        assert!((r - 0.9375).abs() < 1e-6 && (g - 0.21).abs() < 1e-6, "{r} {g}");
+        // Where only one without lightning rains, a flash is another's.
+        let blue = [0.75, 0.84, 1.0];
+        assert_eq!(lightning_colour(&[none, water], &[1.0, 0.0]), blue);
     }
 
     #[test]

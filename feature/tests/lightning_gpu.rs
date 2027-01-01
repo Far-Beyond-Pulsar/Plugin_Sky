@@ -84,6 +84,8 @@ fn lightning_lights_the_clouds_and_has_a_bolt() {
         light: LIGHT,
         ground: [0.0; 3],
         seed: 9,
+        colour: [0.75, 0.84, 1.0],
+        _pad: 0,
     };
     let ground = FlashRow {
         ground: [0.3, radius - AWAY * AWAY / (2.0 * radius), -AWAY],

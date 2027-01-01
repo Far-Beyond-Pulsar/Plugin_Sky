@@ -19,6 +19,9 @@ use pulsar_world_registry::pulsar_script_vm::{EventDecl, EventField, Type};
 use pulsar_world_registry::{SystemContext, queue_component_event};
 use weather_sim::Dice;
 
+#[cfg(feature = "gpu")]
+use crate::clouds;
+
 use crate::clouds::Sky;
 use crate::storms::{EACH_KM2, Places, Storm, Storms, dice};
 
@@ -265,10 +268,8 @@ struct InSight {
 /// Where the light of `flash` comes from that lights the ground: the clouds
 /// under it, or its bolt.
 #[cfg(feature = "gpu")]
-fn lamp_of(flash: &Flash) -> (DVec3, helio_light_api::LiveLight) {
+fn lamp_of(flash: &Flash, colour: [f32; 3]) -> (DVec3, helio_light_api::LiveLight) {
     let light = flash.light();
-    // As blue as it is in the clouds (`FLASH_COLOUR` of the shader).
-    let colour = [0.75, 0.84, 1.0];
     let (at, light, radius) = match flash.ground {
         Some(ground) => (flash.at.lerp(ground, 0.5), light, 30.0),
         None => (flash.at, light * UNDER_CLOUDS, 500.0),
@@ -297,18 +298,24 @@ pub fn brightest(flashes: impl Iterator<Item = Flash>, eye: DVec3) -> Vec<Flash>
     lit.into_iter().map(|(_, flash)| flash).collect()
 }
 
-/// The first of `flashes` as the passes draw them, over a planet with this
-/// `centre`.
+/// The first of `flashes` as the passes draw them, each in its colour of
+/// `colours`, over a planet with this `centre`.
 #[cfg(feature = "gpu")]
-pub fn rows_of(flashes: &[Flash], centre: DVec3) -> helio_pass_sky::flashes::Flashes {
+pub fn rows_of(
+    flashes: &[Flash],
+    colours: &[[f32; 3]],
+    centre: DVec3,
+) -> helio_pass_sky::flashes::Flashes {
     let km = |place: DVec3| ((place - centre) * 0.001).as_vec3().to_array();
     let mut rows = helio_pass_sky::flashes::Flashes::default();
-    for (row, flash) in rows.0.iter_mut().zip(flashes) {
+    for ((row, flash), colour) in rows.0.iter_mut().zip(flashes).zip(colours) {
         *row = helio_pass_sky::flashes::FlashRow {
             at: km(flash.at),
             light: flash.light(),
             ground: flash.ground.map_or([0.0; 3], km),
             seed: (flash.seed >> 20) as u32,
+            colour: *colour,
+            _pad: 0,
         };
     }
     rows
@@ -317,14 +324,17 @@ pub fn rows_of(flashes: &[Flash], centre: DVec3) -> helio_pass_sky::flashes::Fla
 /// Lights the ground with the first of `flashes`. An object that did stays, dark,
 /// between two strokes.
 #[cfg(feature = "gpu")]
-pub fn shine(world: &mut World, flashes: &[Flash]) {
+pub fn shine(world: &mut World, flashes: &[Flash], colours: &[[f32; 3]]) {
     use pulsar_scene_model::{Transform, Transient, Visibility};
     let mut objects = [None; LAMPS];
     for (object, lamp) in world.query::<&Lamp>() {
         objects[lamp.0] = Some(object);
     }
     for (which, object) in objects.into_iter().enumerate() {
-        let lamp = flashes.get(which).map(lamp_of);
+        let lamp = flashes
+            .get(which)
+            .zip(colours.get(which))
+            .map(|(flash, colour)| lamp_of(flash, *colour));
         let place = lamp.map(|(at, _)| {
             let mut place = Transform::default().load();
             place.position = at.to_array();
@@ -373,6 +383,7 @@ pub(crate) fn draw(world: &mut World, scope: &mut SessionScope) {
     let sky = storms.as_ref().map(|(_, storms)| storms.sky.instance);
     let mut rows = Flashes::default();
     let mut lit = Vec::new();
+    let mut colours = Vec::new();
     if let Some((eye, storms)) = &storms {
         profiling::profile_scope!("Weather::Lightning");
         let now = storms.slice(0.0);
@@ -393,12 +404,22 @@ pub(crate) fn draw(world: &mut World, scope: &mut SessionScope) {
             ..*flash
         });
         lit = brightest(now, *eye);
-        rows = rows_of(&lit, storms.sky.centre);
+        let all = clouds::lightnings(world, storms.sky.instance);
+        colours = lit
+            .iter()
+            .map(|flash| {
+                let up = storms.sky.point(flash.at).normalize();
+                let weather = storms.sky.weather.as_ref();
+                let shares = weather.map_or_else(Default::default, |weather| weather.shares(up));
+                clouds::lightning_colour(&all, &shares)
+            })
+            .collect();
+        rows = rows_of(&lit, &colours, storms.sky.centre);
     }
     if seen.flashes.is_empty() {
         put_out(world);
     } else {
-        shine(world, &lit);
+        shine(world, &lit, &colours);
     }
     if seen.sky != sky {
         if let Some(was) = seen.sky.filter(|was| world.is_alive(*was)) {

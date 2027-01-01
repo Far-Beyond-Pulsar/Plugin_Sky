@@ -170,6 +170,23 @@ pub struct Substance {
     pub deck: Deck,
     /// How its rain looks. The weather does not read it.
     pub drops: Drops,
+    pub lightning: Lightning,
+}
+
+/// The lightning of a substance's storms beside that of water's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lightning {
+    /// Linear. Water's is that of air at 25,000 K.
+    pub colour: [f64; 3],
+    /// How many times as many flashes. 0 has none.
+    pub amount: f64,
+}
+
+impl Lightning {
+    pub const WATER: Self = Self {
+        colour: [0.75, 0.84, 1.0],
+        amount: 1.0,
+    };
 }
 
 /// How the drops of a substance look beside those of water.
@@ -238,6 +255,7 @@ impl Substance {
                 tower: 7000.0,
             },
             drops: Drops::WATER,
+            lightning: Lightning::WATER,
         }
     }
 
@@ -266,6 +284,7 @@ impl Substance {
                 tower: 0.0,
             },
             drops: Drops::WATER,
+            lightning: Lightning::WATER,
         }
     }
 

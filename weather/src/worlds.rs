@@ -2,7 +2,9 @@
 //! where the model has only one layer for what is many, what makes that layer
 //! behave alike.
 
-use crate::physics::{Climate, Deck, Drops, Ground, Source, Stream, Substance, Sun};
+use crate::physics::{
+    Climate, Deck, Drops, Ground, Lightning, Source, Stream, Substance, Sun,
+};
 use crate::weather::Planet;
 
 /// A planet, its weather and what is under it where nobody says otherwise.
@@ -126,6 +128,11 @@ impl World {
                         size: 1.8,
                         speed: 0.45,
                     },
+                    // None was found on Titan (Fischer et al. 2007).
+                    lightning: Lightning {
+                        amount: 0.0,
+                        ..Lightning::WATER
+                    },
                 }],
                 storm_size: 2.5e6,
                 storm_push: 2.0e-5,
@@ -194,6 +201,11 @@ impl World {
                         colour: [1.0, 0.82, 0.3],
                         ..Drops::WATER
                     },
+                    // What has been heard of it on Venus is rare.
+                    lightning: Lightning {
+                        colour: [1.0, 0.85, 0.6],
+                        amount: 0.25,
+                    },
                 }],
                 storm_size: 6.0e6,
                 storm_push: 1.0e-4,
@@ -237,6 +249,7 @@ impl World {
                     colour,
                     ..Drops::WATER
                 },
+                lightning: Lightning::WATER,
             }
         };
         Self {
