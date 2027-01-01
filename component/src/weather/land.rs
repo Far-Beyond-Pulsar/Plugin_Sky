@@ -49,6 +49,8 @@ pub(super) struct Under {
     source: Arc<dyn SolidSource>,
     /// How often all of it was replaced.
     anew: u64,
+    /// How its ground is turned: in the world as it is found, and against the
+    /// sky's planet once it is [`seen_from`](Self::seen_from) that.
     turn: DQuat,
     /// From its middle to its sea, m.
     sea: Option<f64>,
@@ -56,7 +58,9 @@ pub(super) struct Under {
 
 impl PartialEq for Under {
     fn eq(&self, other: &Self) -> bool {
-        self.is_ground_of(other) && (self.turn, self.sea) == (other.turn, other.sea)
+        // Turned back by its planet's turn it is not to the bit what it was.
+        let turned = self.turn.dot(other.turn).abs() > 1.0 - 1e-9;
+        self.is_ground_of(other) && turned && self.sea == other.sea
     }
 }
 
@@ -67,6 +71,14 @@ impl std::fmt::Debug for Under {
 }
 
 impl Under {
+    /// The same in the axes of a planet that is turned so in the world.
+    pub fn seen_from(self, planet: DQuat) -> Self {
+        Self {
+            turn: planet.inverse() * self.turn,
+            ..self
+        }
+    }
+
     /// Whether what was read of the other one's ground is this one's too.
     pub fn is_ground_of(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.source, &other.source) && self.anew == other.anew

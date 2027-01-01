@@ -99,7 +99,7 @@ pub const SKY_LAYERS_BYTES: u64 =
     SKY_LAYERS_PARAMS_BYTES + (7 + 2 * crate::MORE_DECKS as u64) * 16 + 2 * 48;
 /// Bytes of the row's layers (`SkyLayers`): what follows the frame's medium
 /// in an [`AtmosphereRow`].
-pub const SKY_LAYERS_PARAMS_BYTES: u64 = 416;
+pub const SKY_LAYERS_PARAMS_BYTES: u64 = 432;
 /// Bytes of the frame's medium (`SkyMedium`) at the head of an
 /// [`AtmosphereRow`].
 pub const SKY_MEDIUM_BYTES: u64 = 112;
@@ -290,7 +290,7 @@ pub const WEATHER_HANDLES: helio_core::BufferContract<[u32; 2]> =
 /// The pool of [`WEATHER_CELLS`].
 pub const WEATHER_CELLS_BUFFER: &str = "sky_weather_cells";
 
-const _: () = assert!(std::mem::size_of::<AtmosphereRow>() == 528);
+const _: () = assert!(std::mem::size_of::<AtmosphereRow>() == 544);
 
 /// The row's words `resolve` hashes to know whether the tables built from it
 /// still hold: all but how the night sky is turned and what follows it (the

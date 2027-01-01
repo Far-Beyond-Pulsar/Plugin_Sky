@@ -14,7 +14,7 @@ pub use kept::{before_save, hear, news};
 
 use std::sync::atomic::AtomicU64;
 
-use glam::{DVec3, Vec3};
+use glam::{DQuat, DVec3, EulerRot, Vec3};
 use helio_pass_sky::changes::{self, CloudState, CloudStateRow};
 use helio_pass_sky::weather::{self, Carried};
 use helio_pass_sky::{AtmosphereRow, MORE_DECKS, placement};
@@ -75,7 +75,7 @@ pub struct CloudsInPlay {
 /// What was done to the clouds somewhere.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Change {
-    /// Its middle, from the planet's centre (km).
+    /// Its middle, from the planet's centre, in the planet's axes (km).
     pub at: DVec3,
     /// km.
     pub radius: f64,
@@ -89,7 +89,7 @@ pub struct Change {
 /// is all heights of the layer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hole {
-    /// Its middle, from the planet's centre (km).
+    /// Its middle, from the planet's centre, in the planet's axes (km).
     pub at: DVec3,
     /// km. As narrow as one likes; the clouds' own billows are its edge.
     pub radius: f64,
@@ -106,6 +106,9 @@ pub(crate) struct Sky {
     pub row: AtmosphereRow,
     /// World metres.
     pub centre: DVec3,
+    /// How the planet is turned in the world. Its weather, clouds and storms are
+    /// in its own axes, and so turn with its ground.
+    pub turn: DQuat,
     /// m³ in a m³ of cloud.
     water: f64,
     /// m/s under clouds without gaps, and the cover that it begins with.
@@ -129,17 +132,42 @@ pub(crate) fn middle(world: &World, instance: Entity, row: &AtmosphereRow) -> Op
     }
 }
 
+/// How the planet of the sky `instance` is turned in the world: as the object
+/// that it is the sky of. A level's own ground does not turn.
+pub(crate) fn turned(world: &World, instance: Entity, row: &AtmosphereRow) -> DQuat {
+    let owner = (row.placement == placement::CENTER)
+        .then(|| attachments::owner_of(world, instance))
+        .flatten();
+    let rotation = owner.and_then(|owner| world_transform_of(world, owner));
+    rotation.map_or(DQuat::IDENTITY, |transform| {
+        let [pitch, yaw, roll] = transform.rotation.map(|v| f64::from(v).to_radians());
+        DQuat::from_euler(EulerRot::YXZ, yaw, pitch, roll)
+    })
+}
+
 impl Sky {
+    /// `place` from the planet's centre, in the planet's axes (m).
+    pub fn local(&self, place: DVec3) -> DVec3 {
+        self.turn.inverse() * (place - self.centre)
+    }
+
+    /// Where `local` ([`Self::local`]) is in the world.
+    pub fn in_world(&self, local: DVec3) -> DVec3 {
+        self.centre + self.turn * local
+    }
+
     fn of(world: &World, instance: Entity, sky: &AtmosphereComponent) -> Option<Self> {
         if !sky.enabled || !attachments::is_enabled(world, instance) {
             return None;
         }
         let row = sky.to_row();
         let centre = middle(world, instance, &row)?;
+        let turn = turned(world, instance, &row);
         Some(Self {
             instance,
             row,
             centre,
+            turn,
             water: f64::from(sky.cloud_water_g_per_m3.max(0.0)) * 1e-6,
             rain: f64::from(sky.rain_mm_per_hour.max(0.0)) * 0.001 / 3600.0,
             rain_from: f64::from(sky.rain_cloud_cover.clamp(0.0, 1.0)),
@@ -179,10 +207,10 @@ impl Sky {
         place.distance(self.centre) * 0.001 <= self.shell()
     }
 
-    /// The point of the clouds' bottom over `place`, from the planet's centre
-    /// (km).
+    /// The point of the clouds' bottom over `place`, from the planet's centre,
+    /// in its axes (km).
     pub fn point(&self, place: DVec3) -> DVec3 {
-        let up = (place - self.centre).try_normalize().unwrap_or(DVec3::Y);
+        let up = self.local(place).try_normalize().unwrap_or(DVec3::Y);
         up * self.shell()
     }
 
@@ -260,7 +288,7 @@ impl Sky {
     /// leave open.
     fn open_beside(&self, carried: &Carried, place: DVec3) -> f64 {
         let regions = self.weather.as_ref().map(Seen::regions);
-        let up = place - self.centre;
+        let up = self.local(place);
         let height = self.height(place) * 0.001;
         let over = |deck: &usize| {
             let bottom = f64::from(self.row.cloud_decks[*deck - 1].bottom);
@@ -521,6 +549,7 @@ pub fn weather_at(world: &World, places: &[DVec3], into: &mut Vec<Option<Weather
         let drops = mixed(looks, &weather.shares(up));
         if !sky.has_clouds() {
             let mut near = weather.near(up, sky.height(*place), None, None);
+            near.wind = (sky.turn * near.wind.as_dvec3()).as_vec3();
             near.drops = drops;
             return Some(near);
         }
@@ -528,6 +557,7 @@ pub fn weather_at(world: &World, places: &[DVec3], into: &mut Vec<Option<Weather
         let (cover, whole, storms) = sky.with_storms(clouds, *place);
         let covers = Some((cover, whole.around));
         let mut near = weather.near(up, sky.height(*place), covers, storms);
+        near.wind = (sky.turn * near.wind.as_dvec3()).as_vec3();
         near.drops = drops;
         if !sky.is_under(*place) {
             (near.rain, near.snow, near.cover) = (0.0, 0.0, 0.0);
@@ -696,10 +726,12 @@ impl CloudsInPlay {
 }
 
 /// The wind that carries `sky`'s clouds, m/s.
-fn wind_of(sky: &AtmosphereComponent, level: Option<pulsar_air::Wind>) -> DVec3 {
+/// The wind of the clouds in the planet's axes (m/s). The level's blows in the
+/// world; the sky's own is over the planet, and turns with it.
+fn wind_of(sky: &AtmosphereComponent, level: Option<pulsar_air::Wind>, turn: DQuat) -> DVec3 {
     match level {
         Some(wind) if sky.cloud_use_global_wind => {
-            wind.velocity.as_dvec3() * f64::from(weather::WIND_ALOFT)
+            turn.inverse() * wind.velocity.as_dvec3() * f64::from(weather::WIND_ALOFT)
         }
         _ => DVec3::from_array(sky.cloud_wind.map(f64::from)),
     }
@@ -917,7 +949,9 @@ pub fn step(ctx: &mut SystemContext<'_>) {
         .query::<&AtmosphereComponent>()
         .filter_map(|(instance, sky)| {
             let last = f64::from(sky.changed_clouds_minutes.max(0.0)) * 60.0;
-            Some((Sky::of(world, instance, sky)?, wind_of(sky, level), last))
+            let of = Sky::of(world, instance, sky)?;
+            let wind = wind_of(sky, level, of.turn);
+            Some((of, wind, last))
         })
         .collect();
     for (sky, wind, last) in skies {

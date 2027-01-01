@@ -120,6 +120,8 @@ struct SkyLayers {
     // (`SkyFrame.directional_light_count.z`).
     miss_ground_black: u32,
     night_pad2: f32,
+    // The planet's turn in the world, a unit quaternion; all zeros: none.
+    planet_turn: vec4<f32>,
 }
 
 // The air aerial perspective looks through: `air` with its scattering and

@@ -1002,9 +1002,16 @@ fn go_on(world: &mut World, scope: &mut SessionScope, frame: f64) {
         let star = stars.entry(sky).or_default();
         let middle = around.map(|(middle, _)| middle);
         let sun = sun_of(world, sky, middle, star, seconds as f32).or(level_sun);
+        // The weather is worked out in the planet's axes: its sun goes round as
+        // it turns, and its ground stays where it is.
+        let turn = world
+            .get::<AtmosphereComponent>(sky)
+            .map(|of| clouds::turned(world, sky, &of.to_row()))
+            .unwrap_or_default();
+        let sun = sun.map(|sun| (turn.inverse() * DVec3::from_array(sun)).to_array());
         let comes = matches!(below, Below::Coming);
         if let Below::Planet(under) = below {
-            asked.under = Some(under);
+            asked.under = Some(under.seen_from(turn));
         }
         let before = world.get::<WeatherInPlay>(sky);
         let is_ours = |weather: &&WeatherInPlay| Arc::ptr_eq(&weather.shared, &shared);
@@ -1121,6 +1128,48 @@ mod tests {
     use crate::clouds::{self, CloudsInPlay};
 
     /// A level with a sky whose weather goes 1000 times as fast as real time.
+    /// A planet that turns takes its weather with it: over where a place went
+    /// to there is what was over it, and its wind has turned too.
+    #[test]
+    fn a_planet_takes_its_weather_round_as_it_turns() {
+        use pulsar_scene_model::Transform;
+
+        let ((mut world, sky), mut session) = (level(), scope(SessionKind::Standalone));
+        let owner = attachments::owner_of(&world, sky).unwrap();
+        world.insert(owner, Transform::default());
+        world
+            .get_mut::<AtmosphereComponent>(sky)
+            .unwrap()
+            .placement = crate::AtmospherePlacement::PlanetAtOwner;
+        until(&mut world, &mut session, 0.0, |world| is_there(world, sky));
+        // Round the planet's middle, which is the world's origin here.
+        let radius = f64::from(AtmosphereComponent::default().planet_radius_km) * 1000.0;
+        let places: Vec<DVec3> = places()
+            .into_iter()
+            .map(|place| (place + DVec3::Y * 6.36e6).normalize() * (radius + 10.0))
+            .collect();
+        let mut was = Vec::new();
+        clouds::weather_at(&world, &places, &mut was);
+
+        world
+            .get_mut::<Transform>(owner)
+            .unwrap()
+            .get_mut()
+            .rotation = [0.0, 90.0, 0.0];
+        let turn = glam::DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+        go_on(&mut world, &mut session, 0.0);
+        let went: Vec<DVec3> = places.iter().map(|place| turn * *place).collect();
+        let mut is = Vec::new();
+        clouds::weather_at(&world, &went, &mut is);
+        for (was, is) in was.iter().zip(&is) {
+            let (was, is) = (was.unwrap(), is.unwrap());
+            assert!((was.cover - is.cover).abs() < 1e-3, "{was:?} {is:?}");
+            assert!((was.rain - is.rain).abs() <= 1e-3 * was.rain);
+            let wind = (turn * was.wind.as_dvec3()).as_vec3();
+            assert!(wind.distance(is.wind) < 0.05, "{} {}", wind, is.wind);
+        }
+    }
+
     fn level() -> (World, Entity) {
         let mut world = World::default();
         let (owner, sky) = (world.spawn(), world.spawn());

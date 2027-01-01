@@ -206,6 +206,10 @@ pub struct AtmosphereRow {
     /// returns black (a zeroed row: the sunlit ground, `ground_albedo`).
     pub miss_ground_black: u32,
     pub night_pad2: f32,
+    /// How the planet is turned in the world: a unit quaternion (x, y, z, w),
+    /// all zeros for not at all. Its clouds and their weather turn with it. The
+    /// join of the rows writes it from the owner's transform.
+    pub planet_turn: [f32; 4],
 }
 
 /// How many decks of clouds a sky has at most beside its cloud layer
