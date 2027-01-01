@@ -121,6 +121,24 @@ asks for them.
   shine.
 - **For scripts**: the event `AtmosphereComponent.lightning_struck`.
 
+## Holes in the clouds
+
+What a game takes from the clouds (`Change`) is a column's: it is gone at all heights of the layer. What flies through
+them leaves a `Hole` instead, round where it is, and holes that go on to each other are a tube
+(`CloudsInPlay::cut` in `component/src/clouds.rs`).
+
+- **For the look alone**: no water is taken, `cloud_cover` and the rain stay, and nothing is saved or sent. A game says
+  every frame which holes there are, and opens and closes them as it likes.
+- **Rows as the changes have** (`CloudStateRow::tall` below 0), so the march, the shadow maps, the light grid and the rays
+  have the same ones: all read them in `cloud_densities_under`. `helio_pass_sky::changes::hole` is the CPU twin.
+- **Empty to 0.7 of the radius**, with the clouds' own billows as the edge: a hole that thins them evenly from its middle
+  can't be seen, as a little of a thick cloud hides as much as all of it.
+- **The march** takes the part of a ray from the first hole it meets to the last by itself, in steps of half the narrowest
+  one's radius as far as a march has them (`CLOUD_MAX_STEPS`): holes far apart along one ray are drawn coarser.
+
+Changes, holes and storms share the 47 rows of a sky (`changes::MOST`). `feature/tests/cloud_weather_gpu.rs` holds the
+clouds beside, over and under a hole to being the same as without it.
+
 ## The light under clouds
 
 What the clouds take from the sun they give to the air below in part, from every way down. The clouds' shadow map says

@@ -14,7 +14,7 @@ pub use kept::{before_save, hear, news};
 
 use std::sync::atomic::AtomicU64;
 
-use glam::{DVec3, Vec3};
+use glam::{DQuat, DVec3, EulerRot, Vec3};
 use helio_pass_sky::changes::{self, CloudState, CloudStateRow};
 use helio_pass_sky::weather::{self, Carried};
 use helio_pass_sky::{AtmosphereRow, MORE_DECKS, placement};
@@ -53,6 +53,8 @@ const BILLOWS: f64 = 0.5;
 pub struct CloudsInPlay {
     pub carried: Carried,
     pub changes: Vec<Change>,
+    /// What flies through them now ([`Self::cut`]).
+    holes: Vec<Hole>,
     /// The last word on where they are.
     word: Carried,
     epoch: u32,
@@ -74,7 +76,7 @@ pub struct CloudsInPlay {
 /// What was done to the clouds somewhere.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Change {
-    /// Its middle, from the planet's centre (km).
+    /// Its middle, from the planet's centre, in the planet's axes (km).
     pub at: DVec3,
     /// km.
     pub radius: f64,
@@ -83,12 +85,31 @@ pub struct Change {
     pub amount: f64,
 }
 
+/// A round hole in the clouds at its own height, for the look alone: where a ship
+/// flies through. Nothing is taken: a [`Change`] is what a game collects, and one
+/// is all heights of the layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hole {
+    /// Its middle, from the planet's centre, in the planet's axes (km).
+    pub at: DVec3,
+    /// km. As narrow as one likes; the clouds' own billows are its edge.
+    pub radius: f64,
+    /// How much of the clouds in it is gone (0 to 1): all of that to 0.7 of the
+    /// radius, and less from there to its edge.
+    pub amount: f64,
+    /// It goes on to the next hole of the list: the two are a tube.
+    pub goes_on: bool,
+}
+
 /// A sky with clouds, and where its planet is.
 pub(crate) struct Sky {
     pub instance: Entity,
     pub row: AtmosphereRow,
     /// World metres.
     pub centre: DVec3,
+    /// How the planet is turned in the world. Its weather, clouds and storms are
+    /// in its own axes, and so turn with its ground.
+    pub turn: DQuat,
     /// m³ in a m³ of cloud.
     water: f64,
     /// m/s under clouds without gaps, and the cover that it begins with.
@@ -112,17 +133,42 @@ pub(crate) fn middle(world: &World, instance: Entity, row: &AtmosphereRow) -> Op
     }
 }
 
+/// How the planet of the sky `instance` is turned in the world: as the object
+/// that it is the sky of. A level's own ground does not turn.
+pub(crate) fn turned(world: &World, instance: Entity, row: &AtmosphereRow) -> DQuat {
+    let owner = (row.placement == placement::CENTER)
+        .then(|| attachments::owner_of(world, instance))
+        .flatten();
+    let rotation = owner.and_then(|owner| world_transform_of(world, owner));
+    rotation.map_or(DQuat::IDENTITY, |transform| {
+        let [pitch, yaw, roll] = transform.rotation.map(|v| f64::from(v).to_radians());
+        DQuat::from_euler(EulerRot::YXZ, yaw, pitch, roll)
+    })
+}
+
 impl Sky {
+    /// `place` from the planet's centre, in the planet's axes (m).
+    pub fn local(&self, place: DVec3) -> DVec3 {
+        self.turn.inverse() * (place - self.centre)
+    }
+
+    /// Where `local` ([`Self::local`]) is in the world.
+    pub fn in_world(&self, local: DVec3) -> DVec3 {
+        self.centre + self.turn * local
+    }
+
     fn of(world: &World, instance: Entity, sky: &AtmosphereComponent) -> Option<Self> {
         if !sky.enabled || !attachments::is_enabled(world, instance) {
             return None;
         }
         let row = sky.to_row();
         let centre = middle(world, instance, &row)?;
+        let turn = turned(world, instance, &row);
         Some(Self {
             instance,
             row,
             centre,
+            turn,
             water: f64::from(sky.cloud_water_g_per_m3.max(0.0)) * 1e-6,
             rain: f64::from(sky.rain_mm_per_hour.max(0.0)) * 0.001 / 3600.0,
             rain_from: f64::from(sky.rain_cloud_cover.clamp(0.0, 1.0)),
@@ -162,10 +208,10 @@ impl Sky {
         place.distance(self.centre) * 0.001 <= self.shell()
     }
 
-    /// The point of the clouds' bottom over `place`, from the planet's centre
-    /// (km).
+    /// The point of the clouds' bottom over `place`, from the planet's centre,
+    /// in its axes (km).
     pub fn point(&self, place: DVec3) -> DVec3 {
-        let up = (place - self.centre).try_normalize().unwrap_or(DVec3::Y);
+        let up = self.local(place).try_normalize().unwrap_or(DVec3::Y);
         up * self.shell()
     }
 
@@ -243,7 +289,7 @@ impl Sky {
     /// leave open.
     fn open_beside(&self, carried: &Carried, place: DVec3) -> f64 {
         let regions = self.weather.as_ref().map(Seen::regions);
-        let up = place - self.centre;
+        let up = self.local(place);
         let height = self.height(place) * 0.001;
         let over = |deck: &usize| {
             let bottom = f64::from(self.row.cloud_decks[*deck - 1].bottom);
@@ -534,6 +580,7 @@ pub fn weather_at(world: &World, places: &[DVec3], into: &mut Vec<Option<Weather
         let drops = mixed(looks, &weather.shares(up));
         if !sky.has_clouds() {
             let mut near = weather.near(up, sky.height(*place), None, None);
+            near.wind = (sky.turn * near.wind.as_dvec3()).as_vec3();
             near.drops = drops;
             return Some(near);
         }
@@ -541,6 +588,7 @@ pub fn weather_at(world: &World, places: &[DVec3], into: &mut Vec<Option<Weather
         let (cover, whole, storms) = sky.with_storms(clouds, *place);
         let covers = Some((cover, whole.around));
         let mut near = weather.near(up, sky.height(*place), covers, storms);
+        near.wind = (sky.turn * near.wind.as_dvec3()).as_vec3();
         near.drops = drops;
         if !sky.is_under(*place) {
             (near.rain, near.snow, near.cover) = (0.0, 0.0, 0.0);
@@ -583,6 +631,21 @@ fn moved(world: &mut World, sky: &Sky, place: DVec3, radius: f64, water: f64) ->
 }
 
 impl CloudsInPlay {
+    /// The holes there are in the clouds from now on, in place of the ones before.
+    /// The wind carries them, and they stay until the next call: what opens or closes
+    /// is told anew every frame. They are this machine's picture, neither saved nor
+    /// told to others. With the changes and storms, which go first, there are at most
+    /// [`changes::MOST`] a sky: the last holes past that are not drawn.
+    pub fn cut(&mut self, holes: Vec<Hole>) {
+        self.changed |= !(holes.is_empty() && self.holes.is_empty());
+        self.holes = holes;
+    }
+
+    /// The holes there are now.
+    pub fn holes(&self) -> &[Hole] {
+        &self.holes
+    }
+
     /// A change in the place of the one at `index`, or a new one.
     fn put(&mut self, index: Option<usize>, new: Change) {
         self.changed = true;
@@ -616,6 +679,10 @@ impl CloudsInPlay {
                 change.amount -= fades.copysign(change.amount);
             }
         }
+        for hole in &mut self.holes {
+            // Round the planet, as high as it was.
+            hole.at = (hole.at + way).normalize_or(DVec3::Y) * hole.at.length();
+        }
         self.changes.retain(|change| change.amount.abs() > 1e-3);
         self.since_word += seconds;
         self.since_picture += seconds;
@@ -633,7 +700,9 @@ impl CloudsInPlay {
         let word = self.epoch == 0 || self.since_word >= TOLD_EVERY;
         // Back at 0 it is with another map, in this same frame.
         let on = later < self.later || later - self.later >= LATER_STEP;
-        if !word && !self.changed && !on && !(faded && self.since_picture >= FADES_EVERY) {
+        // The passes carry a hole straight on, and it goes round the planet.
+        let goes = faded || !self.holes.is_empty();
+        if !word && !self.changed && !on && !(goes && self.since_picture >= FADES_EVERY) {
             return None;
         }
         let towers = towers(self);
@@ -660,12 +729,23 @@ impl CloudsInPlay {
         let own = self
             .changes
             .iter()
-            .map(|change| (change, change.amount, 0.0));
-        let all = own.chain(towers.iter().map(|tower| (tower, 0.0, tower.amount)));
-        for (row, (change, amount, tall)) in rows[1..].iter_mut().zip(all) {
+            .map(|change| (change.at, change.radius, change.amount, 0.0));
+        let holes = self.holes.iter().map(|hole| {
+            let tall = if hole.goes_on {
+                changes::HOLE_GOES_ON
+            } else {
+                changes::HOLE
+            };
+            (hole.at, hole.radius, -hole.amount, f64::from(tall))
+        });
+        let towers = towers
+            .iter()
+            .map(|tower| (tower.at, tower.radius, 0.0, tower.amount));
+        let all = own.chain(towers).chain(holes);
+        for (row, (at, radius, amount, tall)) in rows[1..].iter_mut().zip(all) {
             *row = CloudStateRow {
-                at: (change.at - since).as_vec3().to_array(),
-                radius: change.radius as f32,
+                at: (at - since).as_vec3().to_array(),
+                radius: radius as f32,
                 amount: amount as f32,
                 tall: tall as f32,
                 sky,
@@ -677,10 +757,12 @@ impl CloudsInPlay {
 }
 
 /// The wind that carries `sky`'s clouds, m/s.
-fn wind_of(sky: &AtmosphereComponent, level: Option<pulsar_air::Wind>) -> DVec3 {
+/// The wind of the clouds in the planet's axes (m/s). The level's blows in the
+/// world; the sky's own is over the planet, and turns with it.
+fn wind_of(sky: &AtmosphereComponent, level: Option<pulsar_air::Wind>, turn: DQuat) -> DVec3 {
     match level {
         Some(wind) if sky.cloud_use_global_wind => {
-            wind.velocity.as_dvec3() * f64::from(weather::WIND_ALOFT)
+            turn.inverse() * wind.velocity.as_dvec3() * f64::from(weather::WIND_ALOFT)
         }
         _ => DVec3::from_array(sky.cloud_wind.map(f64::from)),
     }
@@ -898,7 +980,9 @@ pub fn step(ctx: &mut SystemContext<'_>) {
         .query::<&AtmosphereComponent>()
         .filter_map(|(instance, sky)| {
             let last = f64::from(sky.changed_clouds_minutes.max(0.0)) * 60.0;
-            Some((Sky::of(world, instance, sky)?, wind_of(sky, level), last))
+            let of = Sky::of(world, instance, sky)?;
+            let wind = wind_of(sky, level, of.turn);
+            Some((of, wind, last))
         })
         .collect();
     for (sky, wind, last) in skies {
@@ -1151,6 +1235,72 @@ mod tests {
             .0;
         assert_eq!((word[0].epoch, word[0].at[0]), (2, 1.0));
         assert!((word[1].at[0] - 7.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn holes_are_told_at_once_where_the_wind_has_them_and_until_there_are_none() {
+        let row = AtmosphereComponent::default().to_row();
+        let mut clouds = CloudsInPlay::default();
+        clouds.picture(3, false, 0.0, none);
+        let hole = |x: f64, goes_on| Hole {
+            at: DVec3::new(x, 6362.5, 0.0),
+            radius: 0.1,
+            amount: 0.8,
+            goes_on,
+        };
+        clouds.cut(vec![hole(0.0, true), hole(0.2, false)]);
+        let told = clouds.picture(3, false, 0.0, none).expect("two holes").0;
+        assert_eq!(
+            (told[1].tall, told[2].tall),
+            (changes::HOLE_GOES_ON, changes::HOLE)
+        );
+        assert_eq!(
+            (told[1].amount, told[1].at[1], told[1].sky),
+            (-0.8, 6362.5, 3)
+        );
+        assert!(told[3..].iter().all(|row| row.sky == 0));
+        assert!(clouds.picture(3, false, 0.0, none).is_none(), "nothing new");
+        // Nobody else hears of them, and nothing was taken.
+        assert!(clouds.changes.is_empty());
+
+        clouds.go_on(&row, DVec3::X * 100.0, 600.0, 5.0);
+        assert!((clouds.holes[0].at.x - 0.5).abs() < 1e-6 && clouds.holes[0].amount == 0.8);
+        // Straight up from the ground too it stays as high as it was, and the passes
+        // hear of that: they carry it straight on.
+        clouds.go_on(&row, DVec3::Y * 100.0, 600.0, 5.0);
+        assert!((clouds.holes[0].at.length() - 6362.5).abs() < 1e-6);
+        let told = clouds.picture(3, false, 0.0, none).expect("carried").0;
+        let since = clouds.carried.drift - clouds.word.drift;
+        let there = DVec3::from(Vec3::from(told[1].at).as_dvec3()) + since;
+        assert!((there.length() - 6362.5).abs() < 1e-3, "{there}");
+        clouds.cut(Vec::new());
+        let none_left = clouds.picture(3, false, 0.0, none).expect("they are gone");
+        assert!(none_left.0[1..].iter().all(|row| row.sky == 0));
+        clouds.cut(Vec::new());
+        assert!(clouds.picture(3, false, 0.0, none).is_none(), "still none");
+    }
+
+    #[test]
+    fn holes_leave_room_for_storms() {
+        let mut clouds = CloudsInPlay::default();
+        let at = DVec3::Y * 6362.5;
+        let (radius, amount) = (0.1, 1.0);
+        clouds.cut(vec![
+            Hole {
+                at,
+                radius,
+                amount,
+                goes_on: true
+            };
+            changes::MOST
+        ]);
+        let storms = |_: &CloudsInPlay| vec![Change { at, radius, amount }; 5];
+        let told = clouds.picture(3, false, 0.0, storms).expect("both").0;
+        assert_eq!(told[1..].iter().filter(|row| row.tall > 0.0).count(), 5);
+        assert_eq!(
+            told[1..].iter().filter(|row| row.tall < 0.0).count(),
+            changes::MOST - 5
+        );
     }
 
     #[test]

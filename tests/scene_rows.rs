@@ -211,6 +211,22 @@ fn atmospheres_follow_their_owner_and_their_enabled_state() {
     assert_eq!(row.enabled, 1, "ground air placed");
     assert_eq!(row.center, [0.0; 3], "the ground is at the world origin");
 
+    // A planet is turned as its owner, as glam has it; the level's ground is not.
+    scene
+        .world
+        .get_mut::<Transform>(world_object)
+        .unwrap()
+        .get_mut()
+        .rotation = [20.0, 70.0, -35.0];
+    let out = join.run(&mut scene);
+    let turned: AtmosphereRow = join.row(&out, "atmospheres", planet);
+    let [pitch, yaw, roll] = [20.0f32, 70.0, -35.0].map(f32::to_radians);
+    let meant = glam::Quat::from_euler(glam::EulerRot::YXZ, yaw, pitch, roll);
+    let dot = glam::Quat::from_array(turned.planet_turn).dot(meant);
+    assert!(dot.abs() > 0.99999, "{:?} for {meant}", turned.planet_turn);
+    let row: AtmosphereRow = join.row(&out, "atmospheres", ground);
+    assert_eq!(row.planet_turn, [0.0; 4]);
+
     // The space its owner is in, also when that alone changes.
     assert_eq!(row.space, 0, "the world's");
     for space in [3, 1] {

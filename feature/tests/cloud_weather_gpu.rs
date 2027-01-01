@@ -4,9 +4,9 @@
 
 use std::sync::atomic::Ordering;
 
-use glam::{DQuat, DVec3};
+use glam::{DQuat, DVec3, EulerRot};
 use helio_frame_api::rays::stream::SceneRay;
-use helio_pass_sky::changes::{changed, raised, CloudStateRow};
+use helio_pass_sky::changes::{changed, hole, raised, CloudStateRow, HOLE, HOLE_GOES_ON};
 use helio_pass_sky::weather::{deck_over, over, Carried, Weather};
 use helio_pass_sky::weather_map::{Faces, Fine, Region, WeatherMap};
 use helio_pass_sky::{AtmosphereRow, CloudDeck, CloudLayer, PlanetWeather, MORE_DECKS};
@@ -134,6 +134,28 @@ fn a_game_knows_the_weather_that_is_drawn() {
     }
 }
 
+/// What is drawn over a place of a planet stays with it as it turns: over where
+/// the place went to there is what was over it.
+#[test]
+fn a_turned_planet_takes_its_clouds_with_it() {
+    if gpu().is_none() {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    }
+    let turn = DQuat::from_euler(EulerRot::YXZ, 1.9, 0.7, -0.4);
+    for sky in skies() {
+        let places = places(&sky);
+        let known: Vec<_> = places
+            .iter()
+            .map(|at| over(&sky, &Carried::default(), None, *at))
+            .collect();
+        let mut turned = sky;
+        turned.planet_turn = turn.as_quat().to_array();
+        let went: Vec<_> = places.iter().map(|at| turn * *at).collect();
+        agree(&drawn(turned, 0, &went, &[], &[]), &known);
+    }
+}
+
 /// A sky that is closed by itself has no gaps, for the game and in the picture.
 #[test]
 fn a_closed_sky_is_drawn_without_gaps() {
@@ -218,6 +240,167 @@ fn the_clouds_are_drawn_as_the_game_says() {
             .collect();
         agree(&drawn(sky, 0, &places, &rows, &[]), &known);
     }
+}
+
+/// What the holes leave of the cover at each point, as the passes work it out.
+const LEFT: &str = r#"
+@compute @workgroup_size(64)
+fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.y * 64u + id.x;
+    clouds = cloud_layer_params(sky_frame.params);
+    let x = rays[i].origin;
+    let whole = vec4<f32>(1.0, 1.0, 0.0, 0.0);
+    depth[i] = vec4<f32>(cloud_holes_leave(x, 0.0),
+        cloud_density_under(clouds, x, cloud_height(clouds, x), whole, 0.0, false), 0.0, 0.0);
+}
+"#;
+
+/// The wind blows straight on, up from the ground in one place and down on it in
+/// another. A row says where its hole was at the last word, and it is where the wind
+/// has carried it since, so a game can say its height.
+#[test]
+fn a_hole_is_as_high_as_the_game_says_whatever_the_wind() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut sky = skies()[0];
+    (sky.cloud_wind, sky.cloud_own_wind) = ([0.0, 20.0, 0.0], 1);
+    let bottom = f64::from(sky.bottom_radius + sky.cloud_bottom);
+    let word = CloudStateRow {
+        sky: 1,
+        epoch: 1,
+        ..CloudStateRow::default()
+    };
+    let hole = CloudStateRow {
+        at: [0.0, bottom as f32, 0.0],
+        radius: 0.1,
+        amount: -1.0,
+        tall: HOLE,
+        sky: 1,
+        ..CloudStateRow::default()
+    };
+    // Every 10 m up from under it.
+    let points: Vec<_> = (0..512)
+        .map(|i| {
+            SceneRay::new(
+                [0.0, bottom as f32 + 0.01 * i as f32 - 0.2, 0.0],
+                1.0,
+                [0.0, 1.0, 0.0],
+                0,
+            )
+        })
+        .collect();
+    let points = storage(gpu, "places", bytemuck::cast_slice(&points));
+    let mut pass = Quadrature::of(&gpu.device, Some(&points), LEFT, &[], [1, 8], 512);
+    pass.unused = &[4, 7, 8, 15, 16, 17];
+    let (out, ran) = (pass.depth.clone(), pass.ran.clone());
+    let mut frames = Frames::new(gpu, sky, 2.0, &[sun(50.0, 0.0, [1.0; 3])], |graph| {
+        graph.add_pass(Box::new(pass));
+    });
+    frames.say_of_clouds(&[word, hole]);
+    frames.every(1.0);
+    frames.until(|| ran.load(Ordering::Acquire) > 0);
+    let mut height = || {
+        frames.frame(|_| ());
+        let gone: Vec<_> = read(gpu, &out).iter().map(|at| 1.0 - at[0]).collect();
+        let all: f32 = gone.iter().sum();
+        assert!(all > 5.0, "the hole is among the places");
+        let over = gone.iter().enumerate();
+        over.map(|(i, gone)| 0.01 * i as f32 * gone).sum::<f32>() / all
+    };
+    let first = height();
+    for _ in 0..19 {
+        height();
+    }
+    // Twenty seconds of 20 m/s.
+    let risen = height() - first;
+    assert!((risen - 0.4).abs() < 0.03, "{risen} km");
+}
+
+/// A hole is at its own height: the clouds over and under it stay. Two that go on
+/// to each other are a tube.
+#[test]
+fn a_hole_leaves_the_clouds_over_and_under_it() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let sky = skies()[0];
+    let bottom = f64::from(sky.bottom_radius + sky.cloud_bottom);
+    let thick = f64::from(sky.cloud_top - sky.cloud_bottom);
+    let middle = DVec3::new(0.0, bottom + 0.5 * thick, 0.0);
+    // Two round ones 0.4 km apart joined, and one by itself 3 km on.
+    let (radius, amount) = (0.1f32, -0.9f32);
+    let holes = [
+        (middle, HOLE_GOES_ON),
+        (middle + DVec3::X * 0.4, HOLE),
+        (middle + DVec3::X * 3.0, HOLE),
+    ];
+    let mut rows = vec![CloudStateRow {
+        sky: 1,
+        epoch: 1,
+        ..CloudStateRow::default()
+    }];
+    rows.extend(holes.map(|(at, tall)| CloudStateRow {
+        at: at.as_vec3().to_array(),
+        radius,
+        amount,
+        tall,
+        sky: 1,
+        ..CloudStateRow::default()
+    }));
+    // Along the row, across it and through all heights.
+    let places: Vec<DVec3> = (0..512)
+        .map(|i| {
+            let along = f64::from(i % 64) / 63.0 * 3.4 - 0.2;
+            let up = [-0.4, -0.12, -0.05, 0.0, 0.03, 0.08, 0.15, 0.45][i as usize / 64];
+            middle + DVec3::new(along, up * thick, 0.02)
+        })
+        .collect();
+    let points: Vec<_> = places
+        .iter()
+        .map(|at| SceneRay::new(at.as_vec3().to_array(), 1.0, [0.0, 1.0, 0.0], 0))
+        .collect();
+    let points = storage(gpu, "places", bytemuck::cast_slice(&points));
+    let seen = |rows: &[CloudStateRow]| {
+        let mut pass = Quadrature::of(&gpu.device, Some(&points), LEFT, &[], [1, 8], 512);
+        // The camera and the weather.
+        pass.unused = &[4, 7, 8, 15, 16, 17];
+        let (out, ran) = (pass.depth.clone(), pass.ran.clone());
+        let mut frames = Frames::new(gpu, sky, 2.0, &[sun(50.0, 0.0, [1.0; 3])], |graph| {
+            graph.add_pass(Box::new(pass));
+        });
+        frames.say_of_clouds(rows);
+        frames.every(0.0);
+        frames.until(|| ran.load(Ordering::Acquire) > 0);
+        for _ in 0..30 {
+            frames.frame(|_| ());
+        }
+        read(gpu, &out)
+    };
+    let (cut, whole) = (seen(&rows), seen(&rows[..1]));
+    let mut inside = 0;
+    for ((at, cut), whole) in places.iter().zip(&cut).zip(&whole) {
+        let x = at.x.clamp(0.0, 0.4);
+        let tube = at
+            .distance(middle + DVec3::X * x)
+            .min(at.distance(holes[2].0));
+        let known = hole(tube as f32 / radius, amount);
+        assert!(
+            (cut[0] - known).abs() < 0.03,
+            "{at}: {} is not {known}",
+            cut[0]
+        );
+        assert_eq!(whole[0], 1.0, "no holes");
+        if known == 1.0 {
+            assert_eq!(cut[1], whole[1], "{at}: the clouds beside a hole stay");
+        } else if known < 0.2 && whole[1] > 0.05 {
+            assert!(cut[1] < 0.5 * whole[1], "{at}: {} of {}", cut[1], whole[1]);
+            inside += 1;
+        }
+    }
+    assert!(inside > 3, "no cloud in the hole's way: nothing was tried");
 }
 
 /// A game that simulates the weather sees the clouds where they are drawn:

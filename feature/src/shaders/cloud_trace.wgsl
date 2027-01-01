@@ -112,6 +112,9 @@ const CLOUD_LEAP_COVER: f32 = 1e-3;
 const CLOUD_LEAP_STEPS: f32 = 16.0;
 // Primary steps from one lookup of the weather to the next.
 const CLOUD_WEATHER_REUSE: f32 = 3.0;
+// Primary steps for the radius of the narrowest hole, on the way through where
+// the holes are.
+const CLOUD_HOLE_STEPS: f32 = 2.0;
 // How much of the history a traced pixel keeps: each pixel is traced every
 // fourth frame, so it averages about 4 / (1 - weight) frames.
 const CLOUD_HISTORY_WEIGHT: f32 = 0.85;
@@ -309,10 +312,11 @@ fn see_sheet(seen: ptr<function, CloudSeen>, sheet: vec4<f32>, t: f32) {
 }
 
 // Deck `c` along `d` over `segment` (km), as far as `limit`, after what is
-// `seen`.
+// `seen`, in `finest` steps a km at least where they can be seen. `share`: how much
+// of the way through the deck this is.
 fn march_deck(
     seen: ptr<function, CloudSeen>, c: CloudLayerParams, segment: vec2<f32>, d: vec3<f32>, limit: f32, jitter: f32,
-    pixel_angle: f32,
+    pixel_angle: f32, finest: f32, share: f32,
 ) {
     let eye = sky_frame.eye.xyz;
     let thickness = 1.0 / c.inv_thickness;
@@ -324,9 +328,11 @@ fn march_deck(
     // No finer than half the footprint of a pixel where the layer begins:
     // from afar the noise under a pixel is its mean (the mips' spread).
     let resolved = ceil(span / max(0.5 * t0 * pixel_angle, 1e-4));
-    let wanted = max(min(ceil(span * c.inv_thickness * CLOUD_STEPS_PER_THICKNESS), resolved), per_cell);
-    let fewest = clamp(resolved, CLOUD_FEWEST_STEPS, CLOUD_MIN_STEPS);
-    let steps = clamp(wanted, fewest, CLOUD_MAX_STEPS);
+    let wanted = max(min(ceil(span * max(c.inv_thickness * CLOUD_STEPS_PER_THICKNESS, finest)), resolved), per_cell);
+    let fewest = clamp(resolved, CLOUD_FEWEST_STEPS, max(CLOUD_MIN_STEPS * share, CLOUD_FEWEST_STEPS));
+    // Beside the holes no more than that much of the way has without them.
+    let most = select(CLOUD_MAX_STEPS, max(CLOUD_MAX_STEPS * share, fewest), finest <= 0.0);
+    let steps = clamp(wanted, fewest, most);
     let dt = span / steps;
     // The sky's light on the deck, from its middle along the ray: above
     // (dimmed towards the base, under the cloud) and below (the ground's).
@@ -397,6 +403,60 @@ fn march_deck(
         (*seen).weight_sum += weight;
         (*seen).transmittance *= step_t;
         if (*seen).transmittance < CLOUD_ENOUGH { break; }
+    }
+}
+
+// Where the way along `d` from `t0` to `t1` km meets holes in the clouds: from the
+// first to the last. None: `t1` to `t1`.
+fn holes_met(d: vec3<f32>, t0: f32, t1: f32) -> vec2<f32> {
+    let eye = sky_frame.eye.xyz;
+    let none = vec2<f32>(t1);
+    let around = ray_sphere(eye - cloud_changes.holes_around.xyz, d, sqrt(cloud_changes.holes_around.w));
+    if around.y <= t0 || around.x >= t1 { return none; }
+    var met = vec2<f32>(t1, t0);
+    for (var i = 1u; i <= cloud_changes.holes; i++) {
+        // The ball round it, and round the next one that it goes on to.
+        let hole = cloud_changes.list[MOST_CLOUD_CHANGES - i];
+        var middle = hole.at;
+        var radius = inverseSqrt(hole.inverse_square);
+        if hole.tall > 0.0 {
+            let next = cloud_changes.list[MOST_CLOUD_CHANGES - i - 1u];
+            middle = 0.5 * (hole.at + next.at);
+            radius = max(radius, inverseSqrt(next.inverse_square)) + 0.5 * distance(hole.at, next.at);
+        }
+        let through = ray_sphere(eye - middle, d, radius);
+        if through.y <= t0 || through.x >= t1 { continue; }
+        met = vec2<f32>(min(met.x, max(through.x, t0)), max(met.y, min(through.y, t1)));
+    }
+    return select(none, met, met.y > met.x);
+}
+
+// The same past the holes in the clouds: a long way through the layer has steps
+// that are longer than a hole is wide, so the part from the first hole it meets to
+// the last is marched by itself, in steps of its own.
+fn march_deck_and_holes(
+    seen: ptr<function, CloudSeen>, c: CloudLayerParams, segment: vec2<f32>, d: vec3<f32>, limit: f32, jitter: f32,
+    pixel_angle: f32,
+) {
+    let end = min(min(segment.y, limit), segment.x + CLOUD_MAX_SPAN_THICKNESSES / c.inv_thickness);
+    let span = end - segment.x;
+    var holes = vec2<f32>(end);
+    var finest = 0.0;
+    if cloud_changes.holes > 0u && span > 0.0 {
+        finest = CLOUD_HOLE_STEPS / cloud_changes.narrowest;
+        // The steps it has anyway are often as short.
+        let own = min(c.inv_thickness * CLOUD_STEPS_PER_THICKNESS, CLOUD_MAX_STEPS / span);
+        if own < 0.75 * finest { holes = holes_met(d, segment.x, end); }
+    }
+    if holes.y <= holes.x {
+        march_deck(seen, c, segment, d, limit, jitter, pixel_angle, 0.0, 1.0);
+        return;
+    }
+    let parts = vec4<f32>(segment.x, holes, end);
+    for (var i = 0u; i < 3u; i++) {
+        let part = vec2<f32>(parts[i], parts[i + 1u]);
+        march_deck(seen, c, part, d, limit, jitter, pixel_angle, select(0.0, finest, i == 1u), (part.y - part.x) / span);
+        if (*seen).transmittance < CLOUD_ENOUGH { return; }
     }
 }
 
@@ -474,7 +534,7 @@ fn trace_clouds(d: vec3<f32>, limit: f32, uv: vec2<f32>, jitter: f32, pixel_angl
         }
         begins[k] = CLOUD_NOWHERE;
         let c = cloud_deck_params(sky_frame.params, k);
-        march_deck(&seen, c, cloud_layer_segment(c, eye, d), d, limit, jitter, pixel_angle);
+        march_deck_and_holes(&seen, c, cloud_layer_segment(c, eye, d), d, limit, jitter, pixel_angle);
         if seen.transmittance < CLOUD_ENOUGH { break; }
     }
     if cirrus {

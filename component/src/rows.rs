@@ -19,7 +19,8 @@ pub const ATMOSPHERE_SOURCES_BUFFER: &str = "atmosphere_sources";
 /// layer (`clouds`) and its weather
 /// (`weather`), followed by the night-sky controls (`night`), the aerial
 /// density (`air`), the sun and the sky's turn (`sun_and_turn`), and the
-/// shooting stars' style and the constellation lines (`meteors_and_lines`).
+/// shooting stars' style and the constellation lines (`meteors_and_lines`), and
+/// how the planet is turned (`planet_turn`, zero: the join writes it).
 /// The placement
 /// and enabled words are `u32`s, kept as bits.
 #[derive(SceneStore, bytemuck::Pod, bytemuck::Zeroable, Clone, Copy, Debug, PartialEq)]
@@ -60,6 +61,8 @@ pub struct AtmosphereSourceRow {
     /// selectivity), then padding.
     #[gpu]
     pub meteors_and_lines: [f32; 12],
+    #[gpu]
+    pub planet_turn: [f32; 4],
 }
 
 impl AtmosphereSourceRow {
@@ -306,10 +309,10 @@ mod tests {
 
     #[test]
     fn rows_have_the_documented_word_counts() {
-        assert_eq!(std::mem::size_of::<AtmosphereSourceRow>(), 132 * 4);
+        assert_eq!(std::mem::size_of::<AtmosphereSourceRow>(), 136 * 4);
         assert_eq!(
             std::mem::size_of::<helio_pass_sky::AtmosphereRow>(),
-            132 * 4
+            136 * 4
         );
         assert_eq!(
             std::mem::size_of::<AtmosphereSourceRow>() as u64,
