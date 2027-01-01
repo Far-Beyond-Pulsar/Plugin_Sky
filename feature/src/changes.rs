@@ -9,6 +9,11 @@ use bytemuck::{Pod, Zeroable};
 /// they are 48 rows, one stored field of them.
 pub const MOST: usize = 47;
 
+/// [`CloudStateRow::tall`] of a hole at its own height, and of one that goes on to
+/// the next row's as a tube.
+pub const HOLE: f32 = -1.0;
+pub const HOLE_GOES_ON: f32 = -2.0;
+
 /// One row: a sky's own word, or one change of its clouds. A zeroed one is
 /// neither.
 #[repr(C)]
@@ -31,7 +36,8 @@ pub struct CloudStateRow {
     pub epoch: u32,
     /// A change: a tower of cloud, which fills so much of the clear sky in its
     /// middle and all heights of the layer. What the game took is taken from it
-    /// too.
+    /// too. [`HOLE`] and [`HOLE_GOES_ON`]: no change of all heights but a hole,
+    /// round where it is.
     pub tall: f32,
 }
 
@@ -61,6 +67,15 @@ pub fn changed(cover: f32, changes: impl Iterator<Item = (f32, f32)>) -> f32 {
         clear *= 1.0 - amount.max(0.0);
     }
     1.0 - (1.0 - cover * left) * clear
+}
+
+/// How much of the cover a hole in the clouds leaves at a place: `cloud_holes_leave`
+/// in `shaders/clouds_common.wgsl`, where a point is seen as one. `away` is how far
+/// it is from the hole's middle as a share of its radius: all of `amount` is gone
+/// to 0.7 of it.
+pub fn hole(away: f32, amount: f32) -> f32 {
+    let inside = (2.0 * (1.0 - away * away)).clamp(0.0, 1.0);
+    1.0 + amount.min(0.0) * inside * inside * (3.0 - 2.0 * inside)
 }
 
 /// How much of the sky towers fill at a place (0 to 1), and how near to the tallest

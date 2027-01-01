@@ -100,7 +100,7 @@ impl Storms<'_> {
     /// The flashes of `slice` up to `reach` metres from `place`, each with the time
     /// that it begins at.
     fn struck(&self, place: DVec3, reach: f64, slice: i64, mut each: impl FnMut(f64, Flash)) {
-        let from_centre = place - self.sky.centre;
+        let from_centre = self.sky.local(place);
         let deck = [self.sky.row.cloud_bottom, self.sky.row.cloud_top];
         let deck = deck.map(|km| f64::from(km) * 1000.0);
         // A storm does not end within a part of the time.
@@ -114,8 +114,8 @@ impl Storms<'_> {
                 continue;
             };
             if flash.at.distance(from_centre) <= reach {
-                flash.at += self.sky.centre;
-                flash.ground = flash.ground.map(|ground| ground + self.sky.centre);
+                flash.at = self.sky.in_world(flash.at);
+                flash.ground = flash.ground.map(|ground| self.sky.in_world(ground));
                 each(begins, flash);
             }
         }

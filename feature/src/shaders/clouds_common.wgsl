@@ -333,14 +333,23 @@ fn cloud_meso_field(t: vec4<f32>, cells: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(mix(t.r, cell, w), (1.0 - w) * (1.0 - w) * t.g * t.g + w * w * t.a * t.a);
 }
 
+// Planet-relative `x` of the world in the planet's own axes: the clouds and
+// their weather stay with its ground as it turns.
+fn cloud_planet_frame(x: vec3<f32>) -> vec3<f32> {
+    let q = layers.params.planet_turn;
+    let t = cross(q.xyz, x);
+    return x - 2.0 * q.w * t + 2.0 * cross(q.xyz, t);
+}
+
 // How much cloud the weather allows over `anchor` (the point's direction at
 // the layer's bottom, km) under a footprint of `footprint` km: x the
 // probability of a cloud there (0 clear sky, 1 the billows' full extent),
 // y the local form, z how much the probability differs from place to place
 // under the footprint: 0 not at all, near a half as much as over the whole
 // planet (`cloud_cloudy_part`), w how far up the layer the clouds' base is.
-fn cloud_weather_at(c: CloudLayerParams, anchor: vec3<f32>, footprint: f32) -> vec4<f32> {
+fn cloud_weather_at(c: CloudLayerParams, world_anchor: vec3<f32>, footprint: f32) -> vec4<f32> {
     if !c.covered { return vec4<f32>(0.0, c.kind, 0.0, 0.0); }
+    let anchor = cloud_planet_frame(world_anchor);
     let stands = cloud_planet_stands_at(anchor);
     var share = stands.a;
     if c.deck < 3u { share = cloud_planet_amounts_at(anchor)[c.deck]; }
@@ -405,6 +414,39 @@ fn cloud_changed(anchor: vec3<f32>, cover: f32) -> vec2<f32> {
     }
     let there = 1.0 - (1.0 - cover) * low;
     return vec2<f32>(1.0 - (1.0 - there * left) * clear, 1.0 - low);
+}
+
+// How much of the cover the holes in the clouds leave at planet-relative point
+// `x`, for a footprint of `footprint` km: the least of any, so that a row of
+// them that go on to each other is one smooth tube. `changes::hole` is its CPU
+// twin.
+fn cloud_holes_leave(x: vec3<f32>, footprint: f32) -> f32 {
+    let holes = cloud_changes.holes;
+    if holes == 0u { return 1.0; }
+    let away = x - cloud_changes.holes_around.xyz;
+    if dot(away, away) >= cloud_changes.holes_around.w { return 1.0; }
+    var leave = 1.0;
+    for (var i = 1u; i <= holes; i++) {
+        let hole = cloud_changes.list[MOST_CLOUD_CHANGES - i];
+        var off = x - hole.at;
+        var inverse_square = hole.inverse_square;
+        var amount = hole.amount;
+        if hole.tall > 0.0 {
+            let next = cloud_changes.list[MOST_CLOUD_CHANGES - i - 1u];
+            let way = next.at - hole.at;
+            let along = clamp(dot(off, way) / max(dot(way, way), 1e-12), 0.0, 1.0);
+            off -= way * along;
+            inverse_square = mix(inverse_square, next.inverse_square, along);
+            amount = mix(amount, next.amount, along);
+        }
+        // Under a footprint as wide as the hole its mean: wider and fainter.
+        let wider = 1.0 / (1.0 + inverse_square * footprint * footprint);
+        // Empty to 0.7 of its radius: a little of a thick cloud hides as much as
+        // all of it, and a hole that thins it evenly outwards shows as none.
+        let inside = smoothstep(0.0, 0.5, 1.0 - dot(off, off) * inverse_square * wider);
+        leave = min(leave, 1.0 + amount * wider * inside);
+    }
+    return leave;
 }
 
 // E[max(Y, 0)] for Y about `mean` with standard deviation `sigma` (a
@@ -477,7 +519,11 @@ fn cloud_density_under(c: CloudLayerParams, x: vec3<f32>, h: f32, weather: vec4<
 
 // The same, and the density within the billows alone (y): more, where they are
 // smaller than the footprint and there is clear air between them.
-fn cloud_densities_under(c: CloudLayerParams, x: vec3<f32>, h: f32, weather: vec4<f32>, footprint: f32, detail: bool) -> vec2<f32> {
+fn cloud_densities_under(c: CloudLayerParams, world_x: vec3<f32>, h: f32, over: vec4<f32>, footprint: f32, detail: bool) -> vec2<f32> {
+    // From here on in the planet's axes: noise, holes and voxels turn with it.
+    let x = cloud_planet_frame(world_x);
+    // The weather is a column's, and a hole has a height.
+    let weather = vec4<f32>(over.x * cloud_holes_leave(x, footprint), over.yzw);
     if c.voxel <= 0.0 { return cloud_smooth_density(c, x, h, weather, footprint, detail); }
     // Voxels: the smooth density at the cell's centre, filled or empty
     // where the cells are large enough to see, blending into it where they
@@ -555,8 +601,9 @@ fn cloud_density(c: CloudLayerParams, point: vec3<f32>, footprint: f32, detail: 
 // The cirrus sheet's optical depth straight through it over planet-relative
 // point `x` (on the sheet), for a footprint of `footprint` km: the
 // weather's cirrus, streaked along the jets (east, round the pole).
-fn cirrus_depth(c: CloudLayerParams, x: vec3<f32>, footprint: f32) -> f32 {
+fn cirrus_depth(c: CloudLayerParams, world_x: vec3<f32>, footprint: f32) -> f32 {
     if c.cirrus <= 0.0 { return 0.0; }
+    let x = cloud_planet_frame(world_x);
     let up = normalize(x);
     let amount = cloud_planet_amounts_at(up).a * c.cirrus;
     if amount <= 1e-3 { return 0.0; }
