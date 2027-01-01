@@ -33,8 +33,8 @@ fn the_mirrored_atmosphere_row_is_as_large_as_the_contract_row() {
     AtmosphereComponent::register_gpu_columns_growable(&store, 4, &device);
 
     let id = AtmosphereComponent::packed_gpu_component_id();
-    let rows = u64::from(store.growable_capacity_for_id(id).expect("registered"));
+    let rows = 4u64;
     let mut bytes = 0;
-    store.with_growable_buffer_for_id(id, &mut |buffer| bytes = buffer.size());
+    store.with_dirty_tracked_buffer_for_id(id, &mut |buffer| bytes = buffer.size());
     assert_eq!(bytes / rows, std::mem::size_of::<AtmosphereRow>() as u64);
 }
