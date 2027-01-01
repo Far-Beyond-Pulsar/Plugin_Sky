@@ -1002,9 +1002,16 @@ fn go_on(world: &mut World, scope: &mut SessionScope, frame: f64) {
         let star = stars.entry(sky).or_default();
         let middle = around.map(|(middle, _)| middle);
         let sun = sun_of(world, sky, middle, star, seconds as f32).or(level_sun);
+        // The weather is worked out in the planet's axes: its sun goes round as
+        // it turns, and its ground stays where it is.
+        let turn = world
+            .get::<AtmosphereComponent>(sky)
+            .map(|of| clouds::turned(world, sky, &of.to_row()))
+            .unwrap_or_default();
+        let sun = sun.map(|sun| (turn.inverse() * DVec3::from_array(sun)).to_array());
         let comes = matches!(below, Below::Coming);
         if let Below::Planet(under) = below {
-            asked.under = Some(under);
+            asked.under = Some(under.seen_from(turn));
         }
         let before = world.get::<WeatherInPlay>(sky);
         let is_ours = |weather: &&WeatherInPlay| Arc::ptr_eq(&weather.shared, &shared);

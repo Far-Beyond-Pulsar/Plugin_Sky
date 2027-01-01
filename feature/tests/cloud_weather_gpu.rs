@@ -4,7 +4,7 @@
 
 use std::sync::atomic::Ordering;
 
-use glam::{DQuat, DVec3};
+use glam::{DQuat, DVec3, EulerRot};
 use helio_frame_api::rays::stream::SceneRay;
 use helio_pass_sky::changes::{changed, hole, raised, CloudStateRow, HOLE, HOLE_GOES_ON};
 use helio_pass_sky::weather::{deck_over, over, Carried, Weather};
@@ -131,6 +131,28 @@ fn a_game_knows_the_weather_that_is_drawn() {
             .map(|at| over(&sky, &Carried::default(), None, *at))
             .collect();
         agree(&drawn(sky, 0, &places, &[], &[]), &known);
+    }
+}
+
+/// What is drawn over a place of a planet stays with it as it turns: over where
+/// the place went to there is what was over it.
+#[test]
+fn a_turned_planet_takes_its_clouds_with_it() {
+    if gpu().is_none() {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    }
+    let turn = DQuat::from_euler(EulerRot::YXZ, 1.9, 0.7, -0.4);
+    for sky in skies() {
+        let places = places(&sky);
+        let known: Vec<_> = places
+            .iter()
+            .map(|at| over(&sky, &Carried::default(), None, *at))
+            .collect();
+        let mut turned = sky;
+        turned.planet_turn = turn.as_quat().to_array();
+        let went: Vec<_> = places.iter().map(|at| turn * *at).collect();
+        agree(&drawn(turned, 0, &went, &[], &[]), &known);
     }
 }
 
