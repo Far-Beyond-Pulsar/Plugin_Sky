@@ -144,8 +144,10 @@ pub const ATMOSPHERE_CLOUD_CHANGES: Contract<Buffer> = Contract::buffer(
         stride: CLOUD_CHANGES_BYTES,
     },
 );
-/// Bytes of `CloudChanges`: the sphere round them and their count, then each.
-const CLOUD_CHANGES_BYTES: u64 = 32 + 32 * crate::changes::MOST as u64;
+/// Bytes of `CloudChanges`: the spheres round them and their counts, then each.
+const CLOUD_CHANGES_BYTES: u64 = 48 + 32 * crate::changes::MOST as u64;
+/// Where its two counts are, of the changes and of the holes.
+const CLOUD_CHANGES_COUNTS: u64 = 32;
 
 /// A texture the clouds size themselves.
 pub(crate) const fn cloud_image(
@@ -573,7 +575,7 @@ impl Changes {
         let Some(rows) = rows.filter(|rows| self.rows.maybe_live(rows)) else {
             // The game that said something is over: its changes go with it.
             if self.group.take().is_some() {
-                ctx.write_buffer(&self.list, 16, &[0; 4]);
+                ctx.write_buffer(&self.list, CLOUD_CHANGES_COUNTS, &[0; 8]);
             }
             return;
         };
