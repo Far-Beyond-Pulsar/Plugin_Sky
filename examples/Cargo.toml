@@ -8,6 +8,10 @@ description = "The sky plugin's standalone hosts on Helio: Earth's atmosphere ov
 [features]
 default = ["gpu"]
 gpu = []
+# Let the `scenedb_inspector` client read an example's scene (`--features scenedb-inspector`).
+# Off by default: the agent turns on SceneDB's telemetry, which Cargo would then turn on for every
+# crate of a workspace build, and `scenedb_impl` does not compile that way.
+scenedb-inspector = ["dep:scenedb-inspector-agent"]
 
 [[bin]]
 name = "render_v2_sky"
@@ -36,7 +40,7 @@ log = { workspace = true }
 pollster = { workspace = true }
 # `#[derive(SceneStore)]` expands to reflection paths.
 pulsar_scenedb = { workspace = true }
-scenedb-inspector-agent = { workspace = true }
+scenedb-inspector-agent = { workspace = true, optional = true }
 wgpu = { workspace = true }
 winit = { workspace = true }
 
