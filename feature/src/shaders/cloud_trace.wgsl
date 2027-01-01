@@ -883,5 +883,7 @@ fn sun_visibility(@builtin(global_invocation_id) id: vec3<u32>) {
     let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(params.full);
     let ray = sky_view_ray(cameras[0].view, cameras[0].proj, helio_uv_to_ndc(uv));
     let p = ray * helio_view_depth(cameras[0].proj, depth);
-    textureStore(sun_visibility_out, pixel, vec4<f32>(arrives * sun_transmittance_at(p), listed));
+    // Probe, never merged: green where this reader has no haze, black where it has.
+    let probe = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), sun_transmittance_frame.haze.toward.w > 0.5);
+    textureStore(sun_visibility_out, pixel, vec4<f32>(probe, listed));
 }
