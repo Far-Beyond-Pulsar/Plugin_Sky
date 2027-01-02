@@ -815,7 +815,7 @@ fn a_miss_under_closed_clouds_takes_the_sky_that_is_drawn() {
         let taken = read(gpu, &out);
         let taken = level(
             (0..DIRECTIONS as usize)
-                .map(|i| (f64::from(direction(i)[1]), 1.0, taken[i * OUTPUTS + 1]))
+                .map(|i| (direction(i)[1], 1.0, taken[i * OUTPUTS + 1]))
                 .collect(),
         );
         println!("{name}: {taken:.4} by a miss, {drawn:.4} drawn");

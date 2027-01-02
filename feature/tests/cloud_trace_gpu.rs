@@ -117,7 +117,7 @@ fn drawn_after(
 }
 
 /// The same of frames made `ready`, `each` changed before it is drawn.
-#[allow(clippy::too_many_arguments)] // A view of a sky, and how it is drawn.
+#[expect(clippy::too_many_arguments)] // A view of a sky, and how it is drawn.
 fn drawn_with(
     settled: u32,
     row: AtmosphereRow,

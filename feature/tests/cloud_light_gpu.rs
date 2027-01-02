@@ -164,7 +164,7 @@ fn fit_the_networks() {
             "Made by `just test-crate helio-pass-sky --test cloud_light_gpu -- --ignored`.",
         );
         let path = format!("{}/src/shaders/{name}.wgsl", env!("CARGO_MANIFEST_DIR"));
-        #[allow(clippy::disallowed_methods)] // this repository's source, not a project
+        #[expect(clippy::disallowed_methods)] // this repository's source, not a project
         std::fs::write(path, shader).expect("writing the network's shader");
     }
 }
