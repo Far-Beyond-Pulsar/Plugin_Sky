@@ -4,7 +4,7 @@ Give a level a sky with air, a sun and moon, clouds and weather.
 
 ## Getting started
 
-Choose **Create > Sky**, or open the **World** tab next to Properties, expand **Sky** and click **Create Sky**. A level has one sky. The sky brings its own sun and moon light.
+Open the **World** tab next to Properties, expand **Sky** and click **Create Sky**. With the Lights plugin on, this also adds a sun. **Create > Sky** adds the sky alone, which stays black until a directional light shines. A level has one sky.
 
 ## What you need
 
