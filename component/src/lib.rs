@@ -53,11 +53,10 @@ pub const ONE_GROUND_SKY: &str = "This level already has a sky over its ground (
 /// Every attached [`AtmosphereComponent`] instance, enabled or not, in
 /// level order (a level file's order).
 pub fn atmospheres(world: &World) -> Vec<Entity> {
-    let instances: Vec<Entity> = world
+    let instances = world
         .query::<&AtmosphereComponent>()
-        .map(|(instance, _)| instance)
-        .collect();
-    engine_backend::scene::level_rules::attached_in_level_order(world, instances.into_iter())
+        .map(|(instance, _)| instance);
+    engine_backend::scene::level_rules::attached_in_level_order(world, instances)
 }
 
 /// Whether `sky` is the sky over the level's ground, of which a level has at

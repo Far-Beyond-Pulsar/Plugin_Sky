@@ -154,6 +154,10 @@ mod tests {
             out
         };
         let slices: Vec<_> = std::thread::scope(|scope| {
+            #[expect(
+                clippy::needless_collect,
+                reason = "every slice starts before the first is waited for"
+            )]
             let tasks: Vec<_> = (0..side).map(|z| scope.spawn(move || slice(z))).collect();
             tasks.into_iter().map(|task| task.join().unwrap()).collect()
         });
