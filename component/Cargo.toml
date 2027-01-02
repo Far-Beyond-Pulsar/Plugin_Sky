@@ -16,7 +16,6 @@ default = ["gpu"]
 # server builds the components without it.
 gpu = [
     "dep:wgpu",
-    "dep:helio",
     "dep:helio-feature-api",
     "dep:helio-scene-join",
     "dep:helio-light-api",
@@ -56,7 +55,6 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 bytemuck = { workspace = true, features = ["derive"] }
 wgpu = { workspace = true, optional = true }
-helio = { workspace = true, optional = true }
 helio-feature-api = { workspace = true, optional = true }
 helio-scene-join = { workspace = true, optional = true }
 # The light of lightning on the ground (`LiveLight`).

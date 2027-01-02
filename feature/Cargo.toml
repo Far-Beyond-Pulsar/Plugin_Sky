@@ -5,6 +5,10 @@ edition = "2021"
 description = "Helio atmosphere (sky) passes"
 license = "MPL-2.0"
 
+[package.metadata.cargo-shear]
+# Named only by what the macros expand to.
+ignored = ["pulsar_reflection"]
+
 [features]
 default = ["gpu"]
 # The passes. Without it the crate is its rows' plain data: what a dedicated
@@ -19,7 +23,6 @@ gpu = [
     "dep:pulsar_reflection",
     "dep:helio-core",
     "dep:wgpu",
-    "dep:serde_json",
     "dep:image",
     "dep:half",
 ]
@@ -45,7 +48,6 @@ glam = { workspace = true }
 # The cells round the planet that a simulated weather comes in.
 weather_sim = { workspace = true }
 pulsar_scenedb = { workspace = true }
-serde_json = { workspace = true, optional = true }
 image = { workspace = true, features = ["hdr", "exr"], optional = true }
 half = { workspace = true, optional = true }
 tracing = { workspace = true }

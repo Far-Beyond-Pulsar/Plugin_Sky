@@ -4,6 +4,8 @@
 //! difference between the same frame with and without them. Skipped without
 //! a GPU.
 
+#![expect(clippy::disallowed_methods)]
+
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
