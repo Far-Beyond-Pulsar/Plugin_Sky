@@ -4,6 +4,7 @@
 //! session (the menu, the notifications, the asset picker, frames) is not
 //! covered here.
 #![cfg(feature = "editor")]
+#![expect(clippy::disallowed_methods)]
 
 use std::io::{Read, Write};
 use std::net::TcpListener;

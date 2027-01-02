@@ -1,5 +1,8 @@
 //! Runs the sky texture loader and the composite pipeline on a real device.
 //! Skipped (with a message) when no GPU adapter is available.
+
+#![expect(clippy::disallowed_methods)]
+
 use helio_pass_sky::sky_texture::{self, source, SkyTextureCache};
 use helio_pass_sky::AtmosphereCompositePass;
 

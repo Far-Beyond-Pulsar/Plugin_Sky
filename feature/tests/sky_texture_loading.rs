@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use helio_pass_sky::sky_texture::{source, SkyTextureCache};
+use helio_pass_sky::sky_texture::SkyTextureCache;
 
 mod common;
 

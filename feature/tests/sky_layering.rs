@@ -1,5 +1,8 @@
 //! Regression coverage for the sky texture layer's place in the composite
 //! shader, and for the lights the sky keeps honouring.
+
+#![expect(clippy::disallowed_methods)]
+
 use helio_pass_sky::sky_texture::{
     build_image, decode, direction_to_uv, file_path, file_source, rotation, source, MAX_WIDTH,
 };

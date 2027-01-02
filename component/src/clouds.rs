@@ -1220,7 +1220,7 @@ mod tests {
         assert!((clouds.holes[0].at.length() - 6362.5).abs() < 1e-6);
         let told = clouds.picture(3, false, 0.0, none).expect("carried").0;
         let since = clouds.carried.drift - clouds.word.drift;
-        let there = DVec3::from(Vec3::from(told[1].at).as_dvec3()) + since;
+        let there = Vec3::from(told[1].at).as_dvec3() + since;
         assert!((there.length() - 6362.5).abs() < 1e-3, "{there}");
         clouds.cut(Vec::new());
         let none_left = clouds.picture(3, false, 0.0, none).expect("they are gone");
