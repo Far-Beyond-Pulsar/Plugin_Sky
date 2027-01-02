@@ -1,13 +1,28 @@
-# Plugin_Sky
+# Sky
 
-The level's sky: the atmosphere component (air, sun disc, clouds and weather), its row and the renderer feature that draws it and publishes the sky's lighting inputs.
+Give a level a sky with air, a sun and moon, clouds and weather.
+
+## Getting started
+
+Open the **World** tab next to Properties, expand **Sky** and click **Create Sky**. With the Lights plugin on, this also adds a sun. **Create > Sky** adds the sky alone, which stays black until a directional light shines. A level has one sky.
+
+## What you need
+
+Pulsar. The plugin comes with the engine and is on by default, so there is nothing to install. A project can turn it off in its `Pulsar.toml`:
+
+```toml
+[plugins]
+"pulsar.sky" = false
+```
+
+## For developers
 
 `pulsar.sky` ("Sky") is a plugin of
 [Pulsar-Native](https://github.com/Far-Beyond-Pulsar/Pulsar-Native), the engine and editor that renders with
 [Helio](https://github.com/Far-Beyond-Pulsar/Helio). Pulsar-Native vendors this repository as a git submodule
 at `plugins/vendor/sky`.
 
-## What it owns
+### What it owns
 
 Every object kind is a plugin. A plugin owns its SceneDB components (their
 data and scriptable methods; the editor calls the same methods scripts do),
@@ -39,7 +54,7 @@ draw phases and api crates.
 - **Its standalone hosts also compose**: `helio-pass-gi` (gi); `helio-light-api, helio-light-host` (lights); `helio-mats` (materials); `helio-mesh-api, helio-mesh-host, helio-pass-forward-lit` (meshes) (demos and GPU tests
   draw a whole scene; the plugin itself does not depend on these).
 
-## Render graph nodes
+### Render graph nodes
 
 Every pass the plugin's feature adds to the default pipeline is a node of `.rendergraph` assets, registered from its feature (`registrar.node`, so only while the plugin is enabled) with generated pins, an `Enabled` parameter and the default placement below. A graph naming one while `pulsar.sky` is disabled fails validation with the plugin named. Test: `tests/graph_node.rs`; see Pulsar-Native's `.agents/RENDER_GRAPH.md` ("Plugin nodes").
 
@@ -49,7 +64,7 @@ Every pass the plugin's feature adds to the default pipeline is a node of `.rend
 | `helio.pass.cloud_trace` | Sky: Cloud Trace | Lighting-inputs slot, order 10 |
 | `helio.pass.atmosphere_composite` | Sky: Composite | Lighting slot |
 
-## Lighting inputs it publishes
+### Lighting inputs it publishes
 
 The atmosphere pass (`feature/src/atmosphere.rs`, `atmosphere_luts.wgsl`)
 publishes the frame's sky contracts (Helio's `helio-frame-api`
@@ -63,7 +78,7 @@ table). Both tables are rebuilt only when the atmosphere's rows change. The
 contract that a miss's sky equals the drawn sky over the whole sphere is
 `feature/tests/sky_radiance_gpu.rs`.
 
-## Where the clouds are
+### Where the clouds are
 
 One density (`cloud_density` in `feature/src/shaders/clouds_common.wgsl`) serves the march, the light grid, the shadow
 maps and the rays, from the ground to orbit:
@@ -75,7 +90,7 @@ maps and the rays, from the ground to orbit:
   (`cloud_wave`). Read along the ground they would show the same clouds a few kilometres away, and rings from orbit.
   `feature/tests/cloud_copies_gpu.rs` holds both. `feature/src/weather.rs` is the CPU's twin of the cover.
 
-## Several decks of clouds
+### Several decks of clouds
 
 A sky has its cloud layer and up to three more decks (`AtmosphereRow::cloud_decks`, **More Cloud Decks** in the
 inspector), each a substance that condenses at its own height: sheets over cumulus, or the ammonia, ammonium
@@ -92,7 +107,7 @@ hydrosulphide and water of a gas giant.
 The tests of `decks_drawn_as_path_traced` in `feature/tests/cloud_trace_gpu.rs` hold six skies to path traced ones: they
 are 10% to 22% off. Rain, what a game takes from the clouds and the weather it asks for are those of the layer alone.
 
-## The sizes of clouds
+### The sizes of clouds
 
 Clouds have no favourite size: their variance falls with the wave number as k^(-5/3), from storms to single heaps. So
 `patterned` in `cloud_planet_weather.wgsl` lays a pattern between the weather's systems and the mesoscale's cells, and
@@ -101,7 +116,7 @@ a region keeps the mean cover that the weather gave it. Each pattern keeps the s
 changes its climate the clouds go over into the new sizes without a jump. `feature/tests/cloud_weather_gpu.rs` holds what a game knows of
 it to what is drawn.
 
-## Storms and lightning
+### Storms and lightning
 
 The simulated weather says how much of a country's rain falls as showers and how often lightning strikes there.
 `component/src/storms.rs` puts both into storms, which follow from their place, the weather's seed, its clock and the drift
@@ -121,7 +136,7 @@ asks for them.
   shine.
 - **For scripts**: the event `AtmosphereComponent.lightning_struck`.
 
-## Holes in the clouds
+### Holes in the clouds
 
 What a game takes from the clouds (`Change`) is a column's: it is gone at all heights of the layer. What flies through
 them leaves a `Hole` instead, round where it is, and holes that go on to each other are a tube
@@ -139,7 +154,7 @@ them leaves a `Hole` instead, round where it is, and holes that go on to each ot
 Changes, holes and storms share the 47 rows of a sky (`changes::MOST`). `feature/tests/cloud_weather_gpu.rs` holds the
 clouds beside, over and under a hole to being the same as without it.
 
-## The light under clouds
+### The light under clouds
 
 What the clouds take from the sun they give to the air below in part, from every way down. The clouds' shadow map says
 how deep they are over each step of the air (`air_under_clouds` in `sky_layers.wgsl`): for the picture in the aerial
@@ -149,14 +164,14 @@ light that the air had from all around. `feature/tests/closed_clouds_gpu.rs` hol
 of nine depths and colours, and the air under an overcast sky to being dim and not black, and
 `feature/tests/sky_radiance_gpu.rs` the sky that rays take to the one that is drawn.
 
-## The skies of the planets
+### The skies of the planets
 
 `feature/src/planets.rs` has the air and the clouds of Venus, Titan, Jupiter, Saturn and Neptune, beside
 `AtmosphereRow::earth` and `mars`. **Sky of** in the inspector (`SkyKind`, `component/src/planets.rs`) and the method
 `begin_from` write one of them into the component, whose numbers an author changes from there: the first change makes it
 Custom.
 
-## How the clouds are lit
+### How the clouds are lit
 
 Light turns hundreds of times inside a thick cloud before it reaches the eye, and most of a cloud's brightness comes
 from that. The march asks three small networks for that light: one for the sun, one for the light of the sky and one for
@@ -211,7 +226,7 @@ just test-crate helio-pass-sky --test cloud_light_gpu -- --ignored
 The networks were fitted to one layer of clouds whose droplets turn light as water's do. The grid follows the two
 brightest lights. For any other light, the share that reaches a cloud is estimated from how open the sky is above it.
 
-## Rays that cross the clouds
+### Rays that cross the clouds
 
 The clouds are a medium on the frame's ray streams (`feature/src/rays.rs`,
 Helio's `rays::stream`): a stream made `through_media`, as the reference path
@@ -224,7 +239,7 @@ and the eye, the night sky's fill and the moon's boost.
 `feature/tests/cloud_rays_gpu.rs` holds the share of rays that get through to
 the density summed along their way.
 
-## Building and testing
+### Building and testing
 
 Like [Plugin_Physics](https://github.com/Far-Beyond-Pulsar/Plugin_Physics), this plugin's crates are members
 of Pulsar-Native's workspace: their dependencies are `workspace = true`, and
@@ -248,7 +263,7 @@ dependency-first: merge here, re-pin `plugins/vendor/sky` in Pulsar-Native to
 this repository's `main`, then merge the Pulsar-Native PR (Pulsar-Native's
 `.agents/CRATES.md`, "Submodule pins").
 
-## Architecture
+### Architecture
 
 - [Every object kind is a plugin](https://github.com/Far-Beyond-Pulsar/Helio/blob/main/docs/architecture/plugin-migration.md): the
   rule, what Helio is, the plugin table and the "As built" notes of each
@@ -264,6 +279,6 @@ History before 2026-11-02 (when the plugin moved into Pulsar-Native) is in
 Helio's repository; this repository's history starts with that move
 (`git subtree split` of `plugins/vendor/sky`).
 
-## License
+### License
 
 MPL-2.0, as the rest of Pulsar (`LICENSE`).
